@@ -51,14 +51,17 @@ from dxtb._src.typing import Tensor
 from dxtb._src.utils import wrap_gather
 
 from .pipeline import (
+    DIPOLE_COMPONENTS,
     OVERLAP_COMPONENTS,
+    QUADRUPOLE_LOWER_COMPONENTS,
     Kernel1D,
     assemble_multipole_1d,
     assemble_overlap_1d,
 )
-from .trafo import TRAFO
+from .trafo import NLM_CART, TRAFO
 
 __all__ = [
+    "AngularGroupPlan",
     "assemble_matrix",
     "PairClass",
     "PairPlan",
@@ -129,6 +132,46 @@ class PairClass(Node):
             )
 
 
+class AngularGroupPlan(Node):
+    r"""
+    Canonical ``lb >= lk`` shell-pair group across unique-shell pairs.
+
+    Why canonical ``lb >= lk`` grouping works:
+    All lower-triangular shell pairs (``ib >= jk``) are evaluated about a
+    common gauge origin ``C``. Because any origin-centered multipole operator
+    satisfies ``<mu_A | (r - C)^e | nu_B> = <nu_B | (r - C)^e | mu_A>``, a
+    lower-triangular pair with ``lb < lk`` can swap ``(bra, ket) -> (ket, bra)``
+    into canonical angular momentum ``(lk, lb)`` as long as its local block
+    axes ``(2*lb+1, 2*lk+1)`` are transposed in ``idx_flat``. This collapses
+    ``O(U^2)`` ordered unique-shell classes into at most ``binom(L_max + 2, 2)``
+    angular groups (<= 6 for ``s, p, d`` bases).
+    """
+
+    lb: int = context()
+    lk: int = context()
+    ub_unique: tuple[int, ...] = context()
+    uk_unique: tuple[int, ...] = context()
+    ub_local: Tensor = child(keep_dtype=True)
+    uk_local: Tensor = child(keep_dtype=True)
+    atom_b: Tensor = child(keep_dtype=True)
+    atom_k: Tensor = child(keep_dtype=True)
+    idx_flat: Tensor = child(keep_dtype=True)
+    weight: Tensor = child()
+    inter_sel: Tensor = child(keep_dtype=True)
+    inter_atom_b: Tensor = child(keep_dtype=True)
+    inter_atom_k: Tensor = child(keep_dtype=True)
+    inter_rows: Tensor = child(keep_dtype=True)
+    inter_cols: Tensor = child(keep_dtype=True)
+    ix: Tensor = child(keep_dtype=True)
+    jx: Tensor = child(keep_dtype=True)
+    iy: Tensor = child(keep_dtype=True)
+    jy: Tensor = child(keep_dtype=True)
+    iz: Tensor = child(keep_dtype=True)
+    jz: Tensor = child(keep_dtype=True)
+    itrafo: Tensor | None = child(default=None)
+    jtrafo_t: Tensor | None = child(default=None)
+
+
 class PairPlan(Node):
     """
     Transform-visible structural data for :func:`assemble_matrix` and multipole
@@ -142,6 +185,8 @@ class PairPlan(Node):
     atom: Tensor = child(keep_dtype=True)
     orbitals_to_atom: Tensor = child(keep_dtype=True)
     classes: tuple[PairClass, ...] = child()
+    groups: tuple[AngularGroupPlan, ...] = child(default=())
+    comp_axes: Tensor | None = child(default=None, keep_dtype=True)
 
     def _validate(self) -> None:
         if self.nao < 0:
@@ -239,11 +284,27 @@ def prepare(
     unique_angular = tuple(_to_ints(ihelp.unique_angular))
 
     # ordered shell pairs with bra >= ket
+    atom_np = np.asarray(_to_ints(atom), dtype=np.int64)
     bra_np, ket_np = np.tril_indices(nsh)
     max_ush = int(ush_np.max()) + 1 if nsh > 0 else 1
     key_np = ush_np[bra_np] * max_ush + ush_np[ket_np]
 
     classes: list[PairClass] = []
+    group_buckets: dict[
+        tuple[int, int],
+        list[
+            tuple[
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                int,
+                int,
+            ]
+        ],
+    ] = {}
     for k in np.unique(key_np).tolist():
         cls_np = np.nonzero(key_np == k)[0]
         first = int(cls_np[0])
@@ -252,6 +313,8 @@ def prepare(
         if lb < 0 or lk < 0:
             continue
 
+        ub = int(ush_np[bra_np[first]])
+        uk = int(ush_np[ket_np[first]])
         rows = (
             off_np[ib_np][:, None, None] + np.arange(2 * lb + 1)[None, :, None]
         )
@@ -259,30 +322,151 @@ def prepare(
             off_np[jk_np][:, None, None] + np.arange(2 * lk + 1)[None, None, :]
         )
         idx = rows * nao + cols  # broadcasts to (npairs, nb, nk)
+        w_np = np.where(ib_np == jk_np, 0.5, 1.0)
 
         classes.append(
             PairClass(
-                ub=int(ush_np[bra_np[first]]),
-                uk=int(ush_np[ket_np[first]]),
+                ub=ub,
+                uk=uk,
                 lb=lb,
                 lk=lk,
                 ib=torch.as_tensor(ib_np, dtype=torch.long, device=dev),
                 jk=torch.as_tensor(jk_np, dtype=torch.long, device=dev),
                 idx=torch.as_tensor(idx, dtype=torch.long, device=dev),
-                weight=torch.as_tensor(
-                    np.where(ib_np == jk_np, 0.5, 1.0),
-                    dtype=dtype,
-                    device=dev,
-                ),
+                weight=torch.as_tensor(w_np, dtype=dtype, device=dev),
             )
         )
 
+        # Fold into canonical l_first >= l_second group: when lb < lk, swap
+        # shell centers and transpose the (2*lb+1, 2*lk+1) block axes in idx_g
+        # so index_copy still writes to the original lower-triangular AO slots
+        # row_orig * nao + col_orig, while inter_rows/inter_cols track the AOs
+        # belonging to canonical centers inter_atom_b and inter_atom_k.
+        at_b_orig = atom_np[ib_np]
+        at_k_orig = atom_np[jk_np]
+        if lb >= lk:
+            g_key = (lb, lk)
+            at_b_g, at_k_g = at_b_orig, at_k_orig
+            idx_g = idx
+            rows_g = np.broadcast_to(rows, idx_g.shape)
+            cols_g = np.broadcast_to(cols, idx_g.shape)
+            ub_g, uk_g = ub, uk
+        else:
+            g_key = (lk, lb)
+            at_b_g, at_k_g = at_k_orig, at_b_orig
+            idx_g = np.swapaxes(idx, -1, -2)
+            rows_g = np.broadcast_to(np.swapaxes(cols, -1, -2), idx_g.shape)
+            cols_g = np.broadcast_to(np.swapaxes(rows, -1, -2), idx_g.shape)
+            ub_g, uk_g = uk, ub
+
+        group_buckets.setdefault(g_key, []).append(
+            (at_b_g, at_k_g, idx_g, w_np, rows_g, cols_g, ub_g, uk_g)
+        )
+
+    groups: list[AngularGroupPlan] = []
+    for (lb_g, lk_g), items in sorted(group_buckets.items()):
+        at_b_all = np.concatenate([it[0] for it in items], axis=0)
+        at_k_all = np.concatenate([it[1] for it in items], axis=0)
+        idx_flat_all = np.concatenate(
+            [it[2].reshape(-1) for it in items], axis=0
+        )
+        w_all = np.concatenate([it[3] for it in items], axis=0)[
+            :, None, None, None
+        ]
+        rows_all = np.concatenate([it[4] for it in items], axis=0)
+        cols_all = np.concatenate([it[5] for it in items], axis=0)
+        ub_pair_all = np.concatenate(
+            [np.full(it[0].shape[0], it[6], dtype=np.int64) for it in items],
+            axis=0,
+        )
+        uk_pair_all = np.concatenate(
+            [np.full(it[0].shape[0], it[7], dtype=np.int64) for it in items],
+            axis=0,
+        )
+        ub_uniq_np, ub_loc_np = np.unique(ub_pair_all, return_inverse=True)
+        uk_uniq_np, uk_loc_np = np.unique(uk_pair_all, return_inverse=True)
+
+        inter_mask = (at_b_all != at_k_all) & (at_b_all >= 0) & (at_k_all >= 0)
+        inter_sel_np = np.nonzero(inter_mask)[0]
+        nlmi = torch.as_tensor(NLM_CART[lb_g], dtype=torch.long, device=dev)
+        nlmj = torch.as_tensor(NLM_CART[lk_g], dtype=torch.long, device=dev)
+        itrafo = (
+            None
+            if lb_g <= 1
+            else torch.as_tensor(TRAFO[lb_g], dtype=dtype, device=dev)
+        )
+        jtrafo_t = (
+            None
+            if lk_g <= 1
+            else torch.as_tensor(
+                TRAFO[lk_g], dtype=dtype, device=dev
+            ).mT.contiguous()
+        )
+
+        groups.append(
+            AngularGroupPlan(
+                lb=lb_g,
+                lk=lk_g,
+                ub_unique=tuple(int(u) for u in ub_uniq_np.tolist()),
+                uk_unique=tuple(int(u) for u in uk_uniq_np.tolist()),
+                ub_local=torch.as_tensor(
+                    ub_loc_np, dtype=torch.long, device=dev
+                ),
+                uk_local=torch.as_tensor(
+                    uk_loc_np, dtype=torch.long, device=dev
+                ),
+                atom_b=torch.as_tensor(at_b_all, dtype=torch.long, device=dev),
+                atom_k=torch.as_tensor(at_k_all, dtype=torch.long, device=dev),
+                idx_flat=torch.as_tensor(
+                    idx_flat_all, dtype=torch.long, device=dev
+                ),
+                weight=torch.as_tensor(w_all, dtype=dtype, device=dev),
+                inter_sel=torch.as_tensor(
+                    inter_sel_np, dtype=torch.long, device=dev
+                ),
+                inter_atom_b=torch.as_tensor(
+                    at_b_all[inter_sel_np], dtype=torch.long, device=dev
+                ),
+                inter_atom_k=torch.as_tensor(
+                    at_k_all[inter_sel_np], dtype=torch.long, device=dev
+                ),
+                inter_rows=torch.as_tensor(
+                    rows_all[inter_sel_np], dtype=torch.long, device=dev
+                ),
+                inter_cols=torch.as_tensor(
+                    cols_all[inter_sel_np], dtype=torch.long, device=dev
+                ),
+                ix=nlmi[:, 0, None],
+                jx=nlmj[None, :, 0],
+                iy=nlmi[:, 1, None],
+                jy=nlmj[None, :, 1],
+                iz=nlmi[:, 2, None],
+                jz=nlmj[None, :, 2],
+                itrafo=itrafo,
+                jtrafo_t=jtrafo_t,
+            )
+        )
+
+    all_10 = (
+        OVERLAP_COMPONENTS + DIPOLE_COMPONENTS + QUADRUPOLE_LOWER_COMPONENTS
+    )
+    comp_axes = torch.tensor(
+        [
+            [c[0] for c in all_10],
+            [c[1] for c in all_10],
+            [c[2] for c in all_10],
+        ],
+        dtype=torch.long,
+        device=dev,
+    )
     return PairPlan(
         nao=nao,
         unique_angular=unique_angular,
         atom=atom,
         orbitals_to_atom=orbitals_to_atom,
         classes=tuple(classes),
+        groups=tuple(groups),
+        comp_axes=comp_axes,
     )
 
 

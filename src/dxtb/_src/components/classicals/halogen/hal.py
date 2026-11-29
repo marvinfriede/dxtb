@@ -23,11 +23,13 @@ from typing import Any
 import torch
 from tad_mctc.batch import pack
 from tad_mctc.data.radii import ATOMIC_RADII
+from tad_mctc.tools import is_compiling
 from tad_mctc.tree import Node, child, context
 from tad_mctc.typing import Tensor, override
 
 from dxtb import IndexHelper
 from dxtb._src.constants import xtb
+from dxtb._src.utils.tensors import unwrap_functorch_tensor
 
 from ..base import Classical
 
@@ -98,6 +100,25 @@ def halogen_energy(setup: HalogenSetup, positions: Tensor) -> Tensor:
         raise RuntimeError("Halogen setup and positions must share a device.")
     if positions.dtype != setup.atomic_radii.dtype:
         raise RuntimeError("Halogen setup and positions must share a dtype.")
+    # Unwrap functorch wrappers (allowing vmap) on the boolean pair mask so
+    # molecules without active halogen-base pairs skip O(N^2) distance/angle
+    # evaluation while preserving output shape, dtype, device, and parameter
+    # AD graph connections via zero-multiplied parameter sums.
+    raw_pair_mask = unwrap_functorch_tensor(
+        setup.pair_type_mask, allow_vmap=True
+    )
+    if (
+        raw_pair_mask is not None
+        and not is_compiling()
+        and not bool(raw_pair_mask.any())
+    ):
+        return (
+            positions.sum(dim=-1)
+            + setup.xbond
+            + setup.atomic_radii
+            + setup.damp
+            + setup.cutoff
+        ) * 0.0
 
     # delta[x, j] is the vector from halogen x to candidate base j.
     delta = positions.unsqueeze(0) - positions.unsqueeze(1)

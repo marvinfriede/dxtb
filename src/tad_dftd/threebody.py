@@ -31,6 +31,7 @@ Supports both geometric-mean :math:`C_9 = \sqrt{|C_{6,ij} C_{6,ik} C_{6,jk}|}`
 (used by D3, D3S, D4, D4S, D4Srev) and Casimir-Polder quadrature of dynamic
 polarizabilities :math:`\alpha_{dd}(i\omega)`.
 """
+
 from __future__ import annotations
 
 import math
@@ -225,6 +226,14 @@ def dispersion_atm(
 
     numbers, positions = structure.numbers, structure.positions
     dd: DD = {"device": positions.device, "dtype": positions.dtype}
+    nat = positions.shape[-2]
+    out_shape = torch.broadcast_shapes(numbers.shape, positions.shape[:-1])
+
+    if c9 is None and nat < 3:
+        zero = positions.sum(dim=-1) * 0.0 + c6.sum(dim=-1) * 0.0
+        if adiw is not None:
+            zero = zero + adiw.sum(dim=-1) * 0.0
+        return zero.expand(out_shape).clone()
 
     radii = pair_radii(
         structure,
@@ -240,23 +249,7 @@ def dispersion_atm(
     )
 
     mask_pairs = real_pairs(numbers, mask_diagonal=True)
-    mask_triples = real_triples(numbers, mask_self=True)
-
     eps = torch.tensor(torch.finfo(positions.dtype).eps, **dd)
-
-    if c9 is None:
-        if adiw is not None and gl_weights is not None:
-            w = gl_weights.to(device=adiw.device, dtype=adiw.dtype)
-            c9 = (3.0 / math.pi) * torch.einsum(
-                "...iw,...jw,...kw,w->...ijk", adiw, adiw, adiw, w
-            )
-        else:
-            c9 = storch.safe_sqrt(
-                torch.abs(
-                    c6.unsqueeze(-1) * c6.unsqueeze(-2) * c6.unsqueeze(-3)
-                )
-            )
-
     distances = torch.pow(
         torch.where(
             mask_pairs,
@@ -266,19 +259,84 @@ def dispersion_atm(
         2.0,
     )
 
-    energy = atm_term(
-        distances.unsqueeze(-1),
-        distances.unsqueeze(-2),
-        distances.unsqueeze(-3),
-        _sides(radii.rdamp),
-        _sides(radii.rvdw),
+    if c9 is not None:
+        mask_triples = real_triples(numbers, mask_self=True)
+        energy = atm_term(
+            distances.unsqueeze(-1),
+            distances.unsqueeze(-2),
+            distances.unsqueeze(-3),
+            _sides(radii.rdamp),
+            _sides(radii.rvdw),
+            damping,
+            param,
+            cutoff,
+            width,
+            mask_triples,
+        )
+        return torch.sum(energy * c9, dim=(-2, -1)) / 6.0
+
+    # When no external dense (nat, nat, nat) C9 tensor is supplied, the ATM
+    # summand is symmetric under all 3! = 6 permutations of (i, j, k) and
+    # vanishes whenever two indices coincide. Evaluating only unique ordered
+    # triples i < j < k cuts work and memory by 6x and scatters 1/3 of each
+    # triangle's energy (equivalent to 6 * (1/6) / 3 = 1/3 per vertex) onto
+    # atoms i, j, and k.
+    combos = torch.combinations(torch.arange(nat, device=positions.device), r=3)
+    ti, tj, tk = combos[:, 0], combos[:, 1], combos[:, 2]
+    rdamp_pair, rvdw_pair = _read_radii(damping, radii)
+    rdamp_tri = (
+        None
+        if rdamp_pair is None
+        else (
+            rdamp_pair[..., ti, tj],
+            rdamp_pair[..., ti, tk],
+            rdamp_pair[..., tj, tk],
+        )
+    )
+    rvdw_tri = (
+        None
+        if rvdw_pair is None
+        else (
+            rvdw_pair[..., ti, tj],
+            rvdw_pair[..., ti, tk],
+            rvdw_pair[..., tj, tk],
+        )
+    )
+    valid_tri = (
+        (numbers[..., ti] > 0) & (numbers[..., tj] > 0) & (numbers[..., tk] > 0)
+    )
+
+    term = atm_term(
+        distances[..., ti, tj],
+        distances[..., ti, tk],
+        distances[..., tj, tk],
+        rdamp_tri,
+        rvdw_tri,
         damping,
         param,
         cutoff,
         width,
-        mask_triples,
+        valid_tri,
     )
-    return torch.sum(energy * c9, dim=(-2, -1)) / 6.0
+
+    if adiw is not None and gl_weights is not None:
+        w = gl_weights.to(device=adiw.device, dtype=adiw.dtype)
+        c9_tri = (3.0 / math.pi) * torch.sum(
+            adiw[..., ti, :] * adiw[..., tj, :] * adiw[..., tk, :] * w,
+            dim=-1,
+        )
+    else:
+        c9_tri = storch.safe_sqrt(
+            torch.abs(c6[..., ti, tj] * c6[..., ti, tk] * c6[..., tj, tk])
+        )
+
+    share = (term * c9_tri / 3.0).expand(*out_shape[:-1], -1)
+    out = share.new_zeros(out_shape)
+    return (
+        out.index_add(-1, ti, share)
+        .index_add(-1, tj, share)
+        .index_add(-1, tk, share)
+    )
 
 
 def dispersion_atm_periodic(
@@ -396,7 +454,10 @@ def dispersion_atm_periodic(
                 legs = vectors.reshape(-1, 3)
                 c6_i = c6_sys[i].unsqueeze(1).expand(nat, n_shift).reshape(-1)
                 radii_i = _map_radii(
-                    lambda t: t[i].unsqueeze(1).expand(nat, n_shift).reshape(-1),
+                    lambda t: t[i]
+                    .unsqueeze(1)
+                    .expand(nat, n_shift)
+                    .reshape(-1),
                     radii_sys,
                 )
                 keep_legs: Tensor | None = keep.reshape(-1)
@@ -523,9 +584,7 @@ def _periodic_block_energy(
         ai = adiw_sys[atom_i]  # (ngrid,)
         aj = adiw_sys.index_select(0, atom_a)  # (A, ngrid)
         ak = adiw_sys.index_select(0, atom_b)  # (B, ngrid)
-        c9 = (3.0 / math.pi) * torch.einsum(
-            "w,aw,bw,w->ab", ai, aj, ak, w
-        )
+        c9 = (3.0 / math.pi) * torch.einsum("w,aw,bw,w->ab", ai, aj, ak, w)
     else:
         c6_prod = torch.where(
             valid_jk,

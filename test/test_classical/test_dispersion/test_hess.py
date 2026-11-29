@@ -28,8 +28,12 @@ from tad_mctc.batch import pack
 from tad_mctc.convert import reshape_fortran
 from torch.func import jacrev
 
-from dxtb import GFN1_XTB
-from dxtb._src.components.classicals.dispersion import new_dispersion
+from dxtb import GFN1_XTB, GFN2_XTB, ParamModule
+from dxtb._src.components.classicals.dispersion import (
+    dispersion_d4_energy,
+    dispersion_d4_hessian,
+    new_dispersion,
+)
 from dxtb._src.typing import DD, Tensor
 
 from ...conftest import DEVICE
@@ -158,3 +162,133 @@ def _numhess(numbers: Tensor, positions: Tensor) -> Tensor:
             hess[:, :, i, j] = 0.5 * (gr - gl) / step
 
     return hess
+
+
+def test_gfn2_d4_fast_hessian_transforms_and_vpt2() -> None:
+    """Verify fast GFN2 D4 ATM Hessian, jacrev/jacfwd parity, VPT2, and param AD."""
+    from torch.func import grad, jacfwd, jvp
+
+    dd: DD = {"dtype": torch.double, "device": DEVICE}
+    sample = samples["C4H5NCS"]
+    numbers = sample["numbers"].to(DEVICE)
+    positions = sample["positions"].to(**dd)
+
+    disp = new_dispersion(numbers, GFN2_XTB, **dd)
+    assert disp is not None
+    setup = disp.get_cache(numbers)
+
+    def total_energy(pos: Tensor) -> Tensor:
+        """Total GFN2 ATM dispersion energy as a function of positions."""
+        return dispersion_d4_energy(setup, pos, 0.0).sum()
+
+    grad_fn = grad(total_energy)
+    h_direct = dispersion_d4_hessian(setup, positions)
+    h_rev = jacrev(grad_fn)(positions)
+    h_fwd = jacfwd(grad_fn)(positions)
+    torch.testing.assert_close(h_direct, h_rev, atol=1e-13, rtol=1e-13)
+    torch.testing.assert_close(h_direct, h_fwd, atol=1e-13, rtol=1e-13)
+
+    # 3rd-order VPT2 directional derivative matches FD of analytical Hessian
+    direction = torch.linspace(-0.2, 0.25, positions.numel(), **dd).reshape_as(
+        positions
+    )
+
+    def hvp_fn(pos: Tensor) -> Tensor:
+        """Directional Hessian-vector product along ``direction``."""
+        return jvp(grad_fn, (pos,), (direction,))[1]
+
+    _, d3_ad = jvp(hvp_fn, (positions,), (direction,))
+    eps = 1.0e-5
+    h_plus = dispersion_d4_hessian(setup, positions + eps * direction)
+    h_minus = dispersion_d4_hessian(setup, positions - eps * direction)
+    dh_dir = (h_plus - h_minus) / (2.0 * eps)
+    d3_fd = torch.einsum("iajb,jb->ia", dh_dir, direction)
+    torch.testing.assert_close(d3_ad, d3_fd, atol=1e-8, rtol=1e-7)
+
+    # Trainable s6 == 0.0 retains active two-body parameter gradient
+    par_mod = ParamModule(GFN2_XTB.model_copy(deep=True), **dd)
+    disp_s6 = new_dispersion(numbers, par_mod, **dd)
+    assert disp_s6 is not None
+    s6_leaf = torch.tensor(0.0, **dd, requires_grad=True)
+    disp_s6 = disp_s6.replace(param={**disp_s6.param, "s6": s6_leaf})
+    setup_s6 = disp_s6.get_cache(numbers)
+    e_s6 = dispersion_d4_energy(setup_s6, positions, 0.0).sum()
+    (grad_s6,) = torch.autograd.grad(e_s6, s6_leaf)
+    assert torch.isfinite(grad_s6) and torch.count_nonzero(grad_s6) > 0
+
+
+@pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
+@pytest.mark.parametrize(
+    "nums_list,pos_list",
+    [
+        pytest.param([8], [[0.1, -0.2, 0.3]], id="nat1"),
+        pytest.param([3, 1], [[0.0, 0.0, 0.0], [0.2, -0.1, 3.0]], id="nat2"),
+        pytest.param(
+            [6, 1, 1, 1, 1],
+            [
+                [0.0, 0.0, 0.0],
+                [1.18, 1.18, 1.18],
+                [-1.18, -1.18, 1.18],
+                [1.18, -1.18, -1.18],
+                [-1.18, 1.18, -1.18],
+            ],
+            id="nat5",
+        ),
+    ],
+)
+def test_gfn2_d4_nested_jacrev_jacfwd_and_small_nat(
+    dtype: torch.dtype,
+    nums_list: list[int],
+    pos_list: list[list[float]],
+) -> None:
+    """Verify jacrev(jacrev), jacrev(jacfwd), jacfwd(jacfwd), and nat = 1, 2."""
+    from torch.func import grad, jacfwd
+
+    from dxtb._src.components.classicals.dispersion.d4 import _eval_d4_general
+
+    dd: DD = {"dtype": dtype, "device": DEVICE}
+    tol = 1e-12 if dtype is torch.float64 else 1e-4
+    numbers = torch.tensor(nums_list, device=DEVICE)
+    positions = torch.tensor(pos_list, **dd)
+
+    disp = new_dispersion(numbers, GFN2_XTB, **dd)
+    assert disp is not None
+    setup = disp.get_cache(numbers)
+
+    def e_sum(pos: Tensor) -> Tensor:
+        """Scalar ATM dispersion energy."""
+        return dispersion_d4_energy(setup, pos, 0.0).sum()
+
+    def e_vec(pos: Tensor) -> Tensor:
+        """Atom-resolved ATM dispersion energy vector."""
+        return dispersion_d4_energy(setup, pos, 0.0)
+
+    def e_sum_ref(pos: Tensor) -> Tensor:
+        """Pure-ATen scalar ATM dispersion reference."""
+        return _eval_d4_general(setup, pos, pos.new_tensor(0.0), None).sum()
+
+    def e_vec_ref(pos: Tensor) -> Tensor:
+        """Pure-ATen atom-resolved ATM dispersion reference."""
+        return _eval_d4_general(setup, pos, pos.new_tensor(0.0), None)
+
+    h_ref = jacrev(grad(e_sum_ref))(positions)
+    hv_ref = jacrev(jacrev(e_vec_ref))(positions)
+
+    torch.testing.assert_close(
+        dispersion_d4_hessian(setup, positions), h_ref, atol=tol, rtol=tol
+    )
+    torch.testing.assert_close(
+        jacrev(jacrev(e_sum))(positions), h_ref, atol=tol, rtol=tol
+    )
+    torch.testing.assert_close(
+        jacfwd(jacrev(e_sum))(positions), h_ref, atol=tol, rtol=tol
+    )
+    torch.testing.assert_close(
+        jacrev(jacfwd(e_sum))(positions), h_ref, atol=tol, rtol=tol
+    )
+    torch.testing.assert_close(
+        jacfwd(jacfwd(e_sum))(positions), h_ref, atol=tol, rtol=tol
+    )
+    torch.testing.assert_close(
+        jacrev(jacrev(e_vec))(positions), hv_ref, atol=tol, rtol=tol
+    )

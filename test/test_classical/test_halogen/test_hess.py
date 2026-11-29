@@ -127,3 +127,45 @@ def skip_test_batch(dtype: torch.dtype, name1: str, name2) -> None:
 
     pos.detach_()
     assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == hess.detach().cpu()
+
+
+def test_zero_halogen_fast_path_preserves_ad_and_vmap() -> None:
+    """Zero-halogen molecules skip evaluation while preserving AD and vmap."""
+    from torch.func import grad, jacfwd, vmap
+
+    dd: DD = {"dtype": torch.double, "device": DEVICE}
+    numbers = samples["SiH4"]["numbers"].to(DEVICE)
+    positions = samples["SiH4"]["positions"].to(**dd)
+
+    xb = new_halogen(torch.unique(numbers), GFN1_XTB, **dd)
+    assert xb is not None
+    xb = xb.replace(
+        damp=xb.damp.detach().clone().requires_grad_(True),
+        rscale=xb.rscale.detach().clone().requires_grad_(True),
+        bond_strength=xb.bond_strength.detach().clone().requires_grad_(True),
+    )
+    ihelp = IndexHelper.from_numbers(numbers, GFN1_XTB)
+    cache = xb.get_cache(numbers, ihelp)
+
+    pos_leaf = positions.clone().requires_grad_(True)
+    energy = xb.get_energy(pos_leaf, cache)
+    assert energy.shape == numbers.shape
+    grads = torch.autograd.grad(
+        energy.sum(),
+        (pos_leaf, xb.damp, xb.rscale, xb.bond_strength),
+    )
+    for g in grads:
+        assert torch.isfinite(g).all()
+        assert torch.count_nonzero(g) == 0
+
+    def total_energy(pos: Tensor) -> Tensor:
+        """Total halogen energy for a zero-halogen molecule."""
+        return xb.get_energy(pos, cache).sum()
+
+    hess_fwd = jacfwd(grad(total_energy))(positions)
+    assert hess_fwd.shape == (*positions.shape, *positions.shape)
+    assert torch.count_nonzero(hess_fwd) == 0
+
+    batch_pos = torch.stack((positions, positions + 0.05))
+    mapped = vmap(total_energy)(batch_pos)
+    assert mapped.shape == (2,) and torch.count_nonzero(mapped) == 0

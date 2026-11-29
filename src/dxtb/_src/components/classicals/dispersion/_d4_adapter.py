@@ -32,6 +32,17 @@ from types import SimpleNamespace
 from typing import Any, Literal, TypedDict, overload
 
 import torch
+from tad_mctc import Structure, storch
+from tad_mctc.autograd import is_functorch_tensor
+from tad_mctc.convert import any_to_tensor
+from tad_mctc.data import VDW_PAIRWISE
+from tad_mctc.math import einsum
+from tad_mctc.ncoord import CNModel, cn_d4, erf_count
+from tad_mctc.tree import Node, child, context
+from tad_mctc.typing import DD, CountingFunction, Tensor, get_default_dtype
+from tad_multicharge import get_eeq_charges
+from typing_extensions import Self
+
 import tad_dftd as _tad_dftd
 from tad_dftd import data, defaults
 from tad_dftd.damping import (
@@ -49,16 +60,6 @@ from tad_dftd.model.d4 import _validate_d4_numbers
 from tad_dftd.model.weights import weight_references_d4
 from tad_dftd.reference.d4 import D4Reference, load_d4
 from tad_dftd.threebody import dispersion_atm
-from tad_mctc import Structure, storch
-from tad_mctc.autograd import is_functorch_tensor
-from tad_mctc.convert import any_to_tensor
-from tad_mctc.data import VDW_PAIRWISE
-from tad_mctc.math import einsum
-from tad_mctc.ncoord import CNModel, cn_d4, erf_count
-from tad_mctc.tree import Node, child, context
-from tad_mctc.typing import DD, CountingFunction, Tensor, get_default_dtype
-from typing_extensions import Self
-from tad_multicharge import get_eeq_charges
 
 
 class Param(TypedDict, total=False):
@@ -74,6 +75,7 @@ class Param(TypedDict, total=False):
     rs8: Tensor
     rs10: Tensor
     alp: Tensor
+
 
 __all__ = [
     "Cutoff",
@@ -566,30 +568,16 @@ def dispersion2(
     elif damping_function.radius_type != "r4r2":
         raise ValueError(f"Unknown radius type: {damping_function.radius_type}")
 
-    cut: Tensor | float = (
-        defaults.D4_DISP2_CUTOFF if cutoff is None else cutoff
-    )
+    cut: Tensor | float = defaults.D4_DISP2_CUTOFF if cutoff is None else cutoff
     s6_val = (
         0.0
-        if (
-            "s6" in param
-            and param["s6"] is None
-            and param.get("rs6") is None
-        )
-        else (
-            defaults.D4_S6
-            if param.get("s6") is None
-            else param["s6"]
-        )
+        if ("s6" in param and param["s6"] is None and param.get("rs6") is None)
+        else (defaults.D4_S6 if param.get("s6") is None else param["s6"])
     )
     s8_val = (
         0.0
         if (param.get("s8") is None and param.get("rs8") is None)
-        else (
-            defaults.D4_S8
-            if param.get("s8") is None
-            else param["s8"]
-        )
+        else (defaults.D4_S8 if param.get("s8") is None else param["s8"])
     )
     param_2b = {**param, "s6": s6_val, "s8": s8_val}
     if type(damping_function) is RationalDamping:
@@ -663,6 +651,42 @@ def get_atm_dispersion(
     )
 
 
+def _is_active_coeff(val: Tensor | float | int | None) -> bool:
+    """Return ``True`` when a damping coefficient is nonzero or tracks AD.
+
+    Checking ``requires_grad`` and ``is_functorch_tensor`` ensures that
+    trainable zero-initialized parameters (e.g. ``s6 = 0.0`` under
+    ``Model.setup_functional``) still execute the differentiable graph and
+    receive exact parameter gradients.
+    """
+    if val is None:
+        return False
+    if isinstance(val, Tensor):
+        if val.requires_grad or is_functorch_tensor(val):
+            return True
+        return bool((val != 0.0).any())
+    return val != 0.0
+
+
+def _needs_twobody(param: Param) -> bool:
+    """Return ``True`` when two-body dispersion or EEQ charges contribute.
+
+    In GFN2-xTB, two-body D4 dispersion is evaluated self-consistently in
+    ``D4SC``, so the classical ``DispersionD4`` component sets ``s6 = s8 = 0``
+    and contributes only the charge-independent three-body ATM term. Skipping
+    two-body evaluation when all 2-body coefficients are inactive avoids both
+    the wasted ``O(N^3)`` EEQ linear solve and ``dispersion2 * 0``.
+    """
+    s6 = defaults.D4_S6 if "s6" not in param else param["s6"]
+    return (
+        _is_active_coeff(s6)
+        or _is_active_coeff(param.get("rs6"))
+        or _is_active_coeff(param.get("s8"))
+        or _is_active_coeff(param.get("rs8"))
+        or _is_active_coeff(param.get("s10"))
+    )
+
+
 def dftd4(
     numbers: Tensor,
     positions: Tensor,
@@ -713,13 +737,23 @@ def dftd4(
             f"consistent with atomic numbers ({numbers.shape})."
         )
 
-    if rvdw is None:
-        rvdw = VDW_PAIRWISE(**dd)[numbers.unsqueeze(-1), numbers.unsqueeze(-2)]
-    elif numbers.shape != rvdw.shape[:-1]:
+    if rvdw is not None and numbers.shape != rvdw.shape[:-1]:
         raise ValueError(
             f"Shape of van der Waals radii ({rvdw.shape}) is not "
             f"consistent with atomic numbers ({numbers.shape})."
         )
+    if q is not None and numbers.shape != q.shape:
+        raise ValueError(
+            f"Shape of atomic charges ({q.shape}) is not consistent "
+            f"with atomic numbers ({numbers.shape})."
+        )
+
+    use_twobody = _needs_twobody(param)
+    s9 = param.get("s9", torch.tensor(defaults.D4_S9, **dd))
+    use_atm = _is_active_coeff(s9)
+
+    if not use_twobody and not use_atm:
+        return (positions.sum(dim=-1) + charge_t * 0.0) * 0.0
 
     if isinstance(cn_function, CNModel):
         cn_model = cn_function
@@ -738,34 +772,31 @@ def dftd4(
             counting_function=counting_function,
         )
 
-    if q is None:
-        q = get_eeq_charges(numbers, positions, charge_t, cutoff=cutoff.cn_eeq)
-    elif numbers.shape != q.shape:
-        raise ValueError(
-            f"Shape of atomic charges ({q.shape}) is not consistent "
-            f"with atomic numbers ({numbers.shape})."
+    if use_twobody:
+        if rvdw is None:
+            rvdw = VDW_PAIRWISE(**dd)[
+                numbers.unsqueeze(-1), numbers.unsqueeze(-2)
+            ]
+        if q is None:
+            q = get_eeq_charges(
+                numbers, positions, charge_t, cutoff=cutoff.cn_eeq
+            )
+        weights = model_inst.weight_references(cn, q)
+        c6 = model_inst.get_atomic_c6(weights)
+        energy = dispersion2(
+            numbers,
+            positions,
+            param,
+            c6,
+            r4r2,
+            rvdw,
+            damping_function,
+            cutoff.disp2,
         )
-
-    weights = model_inst.weight_references(cn, q)
-    c6 = model_inst.get_atomic_c6(weights)
-    energy = dispersion2(
-        numbers,
-        positions,
-        param,
-        c6,
-        r4r2,
-        rvdw,
-        damping_function,
-        cutoff.disp2,
-    )
-
-    s9 = param.get("s9", torch.tensor(defaults.D4_S9, **dd))
-    if isinstance(s9, Tensor):
-        use_atm = s9.requires_grad or is_functorch_tensor(s9)
-        if not use_atm:
-            use_atm = bool(s9 != 0.0)
     else:
-        use_atm = s9 is not None and s9 != 0.0
+        energy = positions.new_zeros(
+            torch.broadcast_shapes(numbers.shape, positions.shape[:-1])
+        )
 
     if use_atm:
         weights_3b = model_inst.weight_references(cn, None)

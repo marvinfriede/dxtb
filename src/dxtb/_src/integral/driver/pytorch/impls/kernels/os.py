@@ -116,10 +116,12 @@ def compute_1d_os(
 
     # small multiples of 1/(2p): `xk[n] = n / (2p)`, so that every recursion
     # term is one fused `addcmul` instead of a multiply and an add
-    xk = [xij * n for n in range(la + lb + emax + 1)]
+    xk = [xij if n <= 1 else xij * n for n in range(la + lb + emax + 1)]
 
     def step(base: Tensor, n: int, prev: Tensor | None) -> Tensor:
-        return base if prev is None else torch.addcmul(base, xk[n], prev)
+        if prev is None or n == 0:
+            return base
+        return torch.addcmul(base, xk[n], prev)
 
     def mul(r: Tensor, key: tuple[int, int, int]) -> Tensor:
         # `t[(0, 0, 0)]` is all ones: skip the multiplication

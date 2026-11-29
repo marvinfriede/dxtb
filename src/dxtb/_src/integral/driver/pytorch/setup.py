@@ -23,6 +23,10 @@ Composition-dependent setup Node for PyTorch integral construction.
 
 from __future__ import annotations
 
+from typing import Sequence
+
+import torch
+import torch.nn.functional as F
 from tad_mctc.tree import Node, child, context
 
 from dxtb._src.basis.bas import CGTOExpansion
@@ -30,9 +34,104 @@ from dxtb._src.basis.indexhelper import IndexHelper
 from dxtb._src.typing import Tensor
 
 from .impls.kernels import DEFAULT_ALGORITHM, get_kernel
-from .impls.pairs import PairPlan, prepare
+from .impls.pairs import PairPlan, _normalized, prepare
+from .impls.pipeline import Kernel1D, sqrtpi3
 
-__all__ = ["PytorchIntegralSetup", "setup_integrals"]
+__all__ = [
+    "GroupPrimitives",
+    "PytorchIntegralSetup",
+    "_build_group_primitives",
+    "setup_integrals",
+]
+
+
+class GroupPrimitives(Node):
+    """Precomputed normalized Gaussian primitive-pair constants per group."""
+
+    xij: Tensor = child()
+    aj_oij: Tensor = child()
+    ai_oij: Tensor = child()
+    mu: Tensor = child()
+    pref: Tensor = child()
+
+
+def _build_group_primitives(
+    kernel: Kernel1D,
+    pair_plan: PairPlan,
+    alphas: Sequence[Tensor],
+    coeffs: Sequence[Tensor],
+) -> tuple[GroupPrimitives, ...]:
+    """Precompute normalized Gaussian pair constants for ``pair_plan.groups``.
+
+    Unique shells sharing the same angular momentum ``l`` may have different
+    contraction lengths ``N_prim``. Padding exponents with ``1.0`` (keeping
+    ``1 / (a_i + a_j)`` finite on unused primitive slots) and normalized
+    contraction coefficients with ``0.0`` (zeroing ``pref`` on unused slots)
+    via out-of-place ``F.pad`` + ``index_select`` enables a single batched
+    primitive recurrence per ``(lb, lk)`` group while preserving parameter AD
+    and ``vmap`` over stacked setups.
+    """
+    if not pair_plan.groups:
+        return ()
+    norm_coeffs = _normalized(kernel, pair_plan, alphas, coeffs)
+    out: list[GroupPrimitives] = []
+    for grp in pair_plan.groups:
+        max_pb = max(alphas[u].shape[-1] for u in grp.ub_unique)
+        max_pk = max(alphas[u].shape[-1] for u in grp.uk_unique)
+
+        ab_tab = torch.stack(
+            [
+                F.pad(alphas[u], (0, max_pb - alphas[u].shape[-1]), value=1.0)
+                for u in grp.ub_unique
+            ],
+            dim=-2,
+        )
+        cb_tab = torch.stack(
+            [
+                F.pad(
+                    norm_coeffs[u],
+                    (0, max_pb - norm_coeffs[u].shape[-1]),
+                    value=0.0,
+                )
+                for u in grp.ub_unique
+            ],
+            dim=-2,
+        )
+        ak_tab = torch.stack(
+            [
+                F.pad(alphas[u], (0, max_pk - alphas[u].shape[-1]), value=1.0)
+                for u in grp.uk_unique
+            ],
+            dim=-2,
+        )
+        ck_tab = torch.stack(
+            [
+                F.pad(
+                    norm_coeffs[u],
+                    (0, max_pk - norm_coeffs[u].shape[-1]),
+                    value=0.0,
+                )
+                for u in grp.uk_unique
+            ],
+            dim=-2,
+        )
+
+        ai = ab_tab.index_select(-2, grp.ub_local).unsqueeze(-1)
+        aj = ak_tab.index_select(-2, grp.uk_local).unsqueeze(-2)
+        ci = cb_tab.index_select(-2, grp.ub_local).unsqueeze(-1)
+        cj = ck_tab.index_select(-2, grp.uk_local).unsqueeze(-2)
+
+        oij = 1.0 / (ai + aj)
+        out.append(
+            GroupPrimitives(
+                xij=(0.5 * oij).unsqueeze(-3),
+                aj_oij=(aj * oij).unsqueeze(-3),
+                ai_oij=(-ai * oij).unsqueeze(-3),
+                mu=ai * aj * oij,
+                pref=sqrtpi3 * torch.pow(oij, 1.5) * ci * cj,
+            )
+        )
+    return tuple(out)
 
 
 class PytorchIntegralSetup(Node):
@@ -52,6 +151,7 @@ class PytorchIntegralSetup(Node):
     alphas: tuple[Tensor, ...] = child()
     coeffs: tuple[Tensor, ...] = child()
     pair_plan: PairPlan = child()
+    groups: tuple[GroupPrimitives, ...] = child(default=())
     algorithm: str = context()
 
     def _validate(self) -> None:
@@ -109,13 +209,17 @@ def setup_integrals(
             f"expanded basis ({expansion.alphas[0].device})."
         )
     # Validate the kernel before creating the setup.
-    _ = get_kernel(algorithm)
+    kernel = get_kernel(algorithm)
     index = ihelp
     dtype = expansion.alphas[0].dtype
     pair_plan = prepare(index, dev, dtype=dtype)
+    groups = _build_group_primitives(
+        kernel, pair_plan, expansion.alphas, expansion.coeffs
+    )
     return PytorchIntegralSetup(
         alphas=expansion.alphas,
         coeffs=expansion.coeffs,
         pair_plan=pair_plan,
+        groups=groups,
         algorithm=algorithm.casefold(),
     )

@@ -26,6 +26,9 @@ from .multipole import (
     build_dipole,
     build_overlap,
     build_quadrupole,
+    contract_libcint_gradients,
+    contract_libcint_hessian,
+    evaluate_libcint_moments_with_derivatives,
     evaluate_moments,
 )
 
@@ -35,5 +38,8 @@ __all__ = [
     "build_overlap",
     "build_dipole",
     "build_quadrupole",
+    "contract_libcint_gradients",
+    "contract_libcint_hessian",
+    "evaluate_libcint_moments_with_derivatives",
     "evaluate_moments",
 ]
