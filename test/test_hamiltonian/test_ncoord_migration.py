@@ -37,9 +37,11 @@ from dxtb._src.components.classicals.shortrangebond import (
     short_range_bond_energy,
 )
 from dxtb._src.components.interactions.coulomb.multipole import build_aes2_cache
-from dxtb._src.xtb.gfn0 import GFN0Hamiltonian
-from dxtb._src.xtb.gfn1 import GFN1Hamiltonian
-from dxtb._src.xtb.gfn2 import GFN2Hamiltonian
+from dxtb._src.xtb.gfn0 import (
+    get_gfn0_cn_model,
+    get_gfn0_coordination_number,
+    get_gfn0_eeq_charges,
+)
 from dxtb._src.xtb.h0 import build_hcore, setup_h0
 from dxtb.config import Config
 
@@ -106,10 +108,10 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
         device="cpu", dtype=torch.float64
     )
 
-    for method, expected_cn, expected_kind, cls in (
-        ("gfn0", None, "erf_count", GFN0Hamiltonian),
-        ("gfn1", cn_d3, "cn_d3", GFN1Hamiltonian),
-        ("gfn2", cn_gfn2, "cn_gfn2", GFN2Hamiltonian),
+    for method, expected_cn in (
+        ("gfn0", None),
+        ("gfn1", cn_d3),
+        ("gfn2", cn_gfn2),
     ):
         par = ParamModule(
             _METHODS[method].model_copy(deep=True),
@@ -121,16 +123,17 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
 
         if expected_cn is None:
             assert core.cn is None
+            cn_model = get_gfn0_cn_model(core)
         else:
             assert type(core.cn) is type(expected_cn)
-        ham = cls(numbers, par, ihelp, dtype=positions.dtype)
-        assert isinstance(ham.cn, CNModel)
-        assert isinstance(ham.cn.cutoff, float)
+            assert isinstance(core.cn, CNModel)
+            cn_model = core.cn
+        assert isinstance(cn_model, CNModel)
+        assert isinstance(cn_model.cutoff, float)
         if method == "gfn0":
             assert isinstance(core.cn_cutoff, float)
-            assert isinstance(ham.cn_cutoff, float)
-            cn_val = ham.get_coordination_number(positions)
-            cn_ref = ham.cn(Structure(numbers=numbers, positions=positions))
+            cn_val = get_gfn0_coordination_number(core, positions)
+            cn_ref = cn_model(Structure(numbers=numbers, positions=positions))
             torch.testing.assert_close(cn_val, cn_ref, rtol=1e-12, atol=1e-13)
             with pytest.raises(ValueError, match="different structure"):
                 stack((core, core.replace(cn_cutoff=core.cn_cutoff + 1.0)))
@@ -140,7 +143,7 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
         batched_pos = torch.stack(
             (positions, positions + _DISP3), dim=0
         ).requires_grad_(True)
-        cn_batch = ham.cn(
+        cn_batch = cn_model(
             Structure(
                 numbers=numbers.unsqueeze(0).expand(2, -1),
                 positions=batched_pos,
@@ -148,10 +151,10 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
         )
         assert not torch.allclose(cn_batch[0], cn_batch[1])
         if method == "gfn0":
-            cn_b = ham.get_coordination_number(batched_pos)
+            cn_b = get_gfn0_coordination_number(core, batched_pos)
             torch.testing.assert_close(cn_b, cn_batch, rtol=1e-12, atol=1e-13)
-            q_b = ham.get_eeq_charges(
-                batched_pos, torch.zeros(2, dtype=positions.dtype), cn_b
+            q_b = get_gfn0_eeq_charges(
+                core, batched_pos, torch.zeros(2, dtype=positions.dtype), cn_b
             )
             assert q_b.shape == (2, numbers.shape[-1])
             assert not torch.allclose(q_b[0], q_b[1])

@@ -120,7 +120,7 @@ def test_reused_setup_independent_position_gradients(driver: str) -> None:
     from dxtb import GFN2_XTB, IndexHelper, ParamModule, labels
     from dxtb._src.calculators.singlepoint import build_integral_matrices
     from dxtb._src.integral.evaluation import setup_integral_evaluation
-    from dxtb._src.xtb.h0 import setup_h0_core
+    from dxtb._src.xtb.h0 import setup_h0
 
     dd: DD = {"dtype": torch.double, "device": DEVICE}
     numbers = samples["H2O"]["numbers"].to(DEVICE)
@@ -145,7 +145,7 @@ def test_reused_setup_independent_position_gradients(driver: str) -> None:
         **dd,
     )
     assert isetup is not None
-    h0 = setup_h0_core(numbers, par, ihelp, **dd)
+    h0 = setup_h0(numbers, par, ihelp, **dd)
 
     p1 = pos1.clone().requires_grad_(True)
     (g1,) = torch.autograd.grad(
@@ -188,7 +188,7 @@ def test_reused_setup_second_parameter_backward_contract(driver: str) -> None:
     from dxtb import GFN1_XTB, IndexHelper, ParamModule, labels
     from dxtb._src.calculators.singlepoint import build_integral_matrices
     from dxtb._src.integral.evaluation import setup_integral_evaluation
-    from dxtb._src.xtb.h0 import setup_h0_core
+    from dxtb._src.xtb.h0 import setup_h0
 
     dd: DD = {"dtype": torch.double, "device": DEVICE}
     numbers = samples["H2O"]["numbers"].to(DEVICE)
@@ -214,7 +214,7 @@ def test_reused_setup_second_parameter_backward_contract(driver: str) -> None:
         **dd,
     )
     assert isetup is not None
-    h0 = setup_h0_core(numbers, par, ihelp, **dd)
+    h0 = setup_h0(numbers, par, ihelp, **dd)
 
     (g_first,) = torch.autograd.grad(
         _integral_objective(
@@ -266,7 +266,7 @@ def test_functional_setup_repeated_slater_gradients_and_transforms(
         method=gfn,
         int_driver=driver,
         exclude=("disp", "hal", "rep"),
-        maxiter=20,
+        maxiter=50,
         x_atol=1e-11,
     )
     model = Model(par=par, config=cfg)

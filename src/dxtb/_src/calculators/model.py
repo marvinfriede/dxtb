@@ -48,7 +48,6 @@ from dxtb._src.components.interactions.base import (
 )
 from dxtb._src.components.interactions.dispersion import (
     DispersionD4SC,
-    new_d4sc,
     setup_d4sc,
 )
 from dxtb._src.components.interactions.field import efield
@@ -66,6 +65,7 @@ from dxtb._src.param import ParamModule
 from dxtb._src.timing import timer
 from dxtb._src.typing import DD, Tensor
 from dxtb._src.utils.tensors import normalize_device, unwrap_functorch_tensor
+from dxtb._src.xtb import assemble_xtb_components
 from dxtb._src.xtb import h0 as _h0
 from dxtb._src.xtb.h0 import H0Setup
 from dxtb.config import Config
@@ -655,7 +655,6 @@ class Model:
 
         exc = set(config.exclude)
         numbers = numbers.clone()
-        uniq = torch.unique(numbers)
 
         if (
             self.auto_int_level
@@ -683,20 +682,15 @@ class Model:
             raise ValueError(
                 "Pass field= or field_grad= instead of storing field interactions on Model."
             )
+        _require_instances(self.classical, Classical, "Classical")
+
+        builtin_cls, builtin_int = assemble_xtb_components(
+            numbers, par, exclude=exc, dd=rdd
+        )
         extra_int = tuple(
             c.to(device=dev, dtype=rdd["dtype"]) for c in self.interaction
         )
-        interactions = InteractionList(
-            None if {"all", "es2"} & exc else _coul.new_es2(uniq, par, **rdd),
-            None if {"all", "aes2"} & exc else _coul.new_aes2(uniq, par, **rdd),
-            None if {"all", "es3"} & exc else _coul.new_es3(uniq, par, **rdd),
-            (
-                None
-                if {"all", "d4sc", "disp"} & exc
-                else new_d4sc(numbers, par, **rdd)
-            ),
-            *extra_int,
-        )
+        interactions = InteractionList(*builtin_int, *extra_int)
         _require_instances(interactions.components, Interaction, "Interaction")
         validate_unique_interaction_labels(interactions.components)
 
@@ -735,32 +729,11 @@ class Model:
         OutputHandler.write_stdout("done", v=4)
 
         OutputHandler.write_stdout_nf(" - Classicals        ... ", v=4)
-        _require_instances(self.classical, Classical, "Classical")
         extra_cls = tuple(
             c.to(device=dev, dtype=rdd["dtype"])
             for c in {id(c): c for c in self.classical}.values()
         )
-        c0 = torch.tensor(defaults.CHRG, **rdd)
-        classicals = ClassicalList(
-            (
-                None
-                if {"all", "hal"} & exc
-                else _cls.new_halogen(uniq, par, **rdd)
-            ),
-            None if {"all", "ies"} & exc else _cls.new_ies(numbers, par, **rdd),
-            (
-                None
-                if {"all", "disp"} & exc
-                else _cls.new_dispersion(numbers, par, charge=c0, **rdd)
-            ),
-            (
-                None
-                if {"all", "rep"} & exc
-                else _cls.new_repulsion(uniq, par, **rdd)
-            ),
-            None if {"all", "srb"} & exc else _cls.new_srb(uniq, par, **rdd),
-            *extra_cls,
-        )
+        classicals = ClassicalList(*builtin_cls, *extra_cls)
         _require_instances(classicals.components, Classical, "Classical")
 
         seen: dict[str, Classical] = {}

@@ -537,7 +537,7 @@ def test_basis_and_setups_keep_parametrization_in_place() -> None:
     )
     from dxtb._src.integral.evaluation import setup_integral_evaluation
     from dxtb._src.typing.exceptions import DeviceError
-    from dxtb._src.xtb.h0 import setup_h0, setup_h0_core
+    from dxtb._src.xtb.h0 import setup_h0
 
     raw_numbers = torch.tensor([8, 1, 1])
     positions = torch.tensor(
@@ -602,15 +602,14 @@ def test_basis_and_setups_keep_parametrization_in_place() -> None:
                 )
             ),
         )
-        eval_sys = calc_f32._prepare_eval_system()
+        eval_sys = calc_f32._active_plan().groups[0].system
     assert eval_sys.h0_setup.selfenergy.dtype == torch.float32
     assert eval_sys.h0_setup.selfenergy.device == torch.device("cpu")
 
     # 4. H0 setups, PyTorch and libcint setups, and gradients
     h0 = setup_h0(raw_numbers, pm, ihelp)
-    h0_core = setup_h0_core(raw_numbers, pm, ihelp)
     assert h0.selfenergy.requires_grad is False
-    assert h0_core.hscale.requires_grad is False
+    assert h0.hscale.requires_grad is False
 
     s_pt = build_overlap_pytorch(pytorch_setup(bas), positions)
     grad_pt_o, grad_pt_h = torch.autograd.grad(

@@ -14,136 +14,167 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""
-General test for Core GFN1Hamiltonian.
-"""
-
-# pylint: disable=protected-access
+"""General validation, conversion, and module-layout tests for xTB H0 setups."""
 
 from __future__ import annotations
+
+import importlib.util
+from dataclasses import FrozenInstanceError
 
 import pytest
 import torch
 from tad_mctc.convert import str_to_device
 from tad_mctc.typing import MockTensor
 
-from dxtb import GFN1_XTB, GFN2_XTB, IndexHelper, Param, ParamModule
-from dxtb._src.xtb.gfn1 import GFN1Hamiltonian
-from dxtb._src.xtb.gfn2 import GFN2Hamiltonian
+from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, IndexHelper, Param, ParamModule
+from dxtb._src.xtb import (
+    H0Setup,
+    assemble_xtb_components,
+    gather_gfn0_hscale,
+    gather_gfn1_hscale,
+    gather_gfn2_hscale,
+    get_occupation,
+    gfn0_components,
+    gfn1_components,
+    gfn2_components,
+    new_gfn0_model,
+    new_gfn1_model,
+    new_gfn2_model,
+    setup_gfn0_h0,
+    setup_gfn1_h0,
+    setup_gfn2_h0,
+    setup_h0,
+)
 
 
-@pytest.mark.parametrize("par", [GFN1_XTB, GFN2_XTB])
+@pytest.mark.parametrize("par", [GFN0_XTB, GFN1_XTB, GFN2_XTB])
 def test_no_h0_fail(par: Param) -> None:
-    """Fail due to missing hamiltonian in constructor."""
-    dummy = torch.tensor([])
+    """Reject parametrizations whose hamiltonian block is missing."""
+    numbers = torch.tensor([1])
     _par = par.model_copy(deep=True)
+    ihelp = IndexHelper.from_numbers(numbers, _par)
     _par.hamiltonian = None
+    pm = ParamModule(_par)
 
-    with pytest.raises(RuntimeError):
-        GFN1Hamiltonian(dummy, _par, dummy)  # type: ignore
-
-    with pytest.raises(RuntimeError):
-        GFN2Hamiltonian(dummy, _par, dummy)  # type: ignore
+    with pytest.raises(RuntimeError, match="Hamiltonian"):
+        setup_h0(numbers, pm, ihelp)
 
 
-def test_no_h0_fail_2() -> None:
-    """Fail due to missing hamiltonian in _get_hscale."""
+def test_no_h0_fail_hscale() -> None:
+    """Reject missing hamiltonian block in per-method gather_hscale helpers."""
     numbers = torch.tensor([1])
-    par_gfn1 = GFN1_XTB.model_copy(deep=True)
-    par_gfn2 = GFN2_XTB.model_copy(deep=True)
-
-    ihelp_gfn1 = IndexHelper.from_numbers(numbers, par_gfn1)
-    ihelp_gfn2 = IndexHelper.from_numbers(numbers, par_gfn2)
-
-    h0_gfn1 = GFN1Hamiltonian(numbers, par_gfn1, ihelp_gfn1)
-    par_gfn1.hamiltonian = None
-    h0_gfn2 = GFN2Hamiltonian(numbers, par_gfn2, ihelp_gfn2)
-    par_gfn2.hamiltonian = None
-
-    with pytest.raises(RuntimeError):
-        h0_gfn1._get_hscale(ParamModule(par_gfn1))
-
-    with pytest.raises(RuntimeError):
-        h0_gfn2._get_hscale(ParamModule(par_gfn2))
+    for par_raw, setup_fn, hscale_fn in (
+        (GFN0_XTB, setup_gfn0_h0, gather_gfn0_hscale),
+        (GFN1_XTB, setup_gfn1_h0, gather_gfn1_hscale),
+        (GFN2_XTB, setup_gfn2_h0, gather_gfn2_hscale),
+    ):
+        par = par_raw.model_copy(deep=True)
+        ihelp = IndexHelper.from_numbers(numbers, par)
+        h0 = setup_fn(numbers, ParamModule(par), ihelp)
+        par.hamiltonian = None
+        dd = {"device": h0.device, "dtype": h0.dtype}
+        with pytest.raises(RuntimeError, match="Hamiltonian"):
+            hscale_fn(h0.unique, ihelp, h0.valence, ParamModule(par), dd)
 
 
-def test_no_h0_fail_3() -> None:
-    """Fail due to missing shell information."""
+def test_missing_shell_parameters_fail() -> None:
+    """Reject missing shell-pair parameters in GFN0 and GFN2 H0 setup."""
     numbers = torch.tensor([1])
-    par_gfn2 = GFN2_XTB.model_copy(deep=True)
-    ihelp_gfn2 = IndexHelper.from_numbers(numbers, par_gfn2)
-
-    assert par_gfn2.hamiltonian is not None
-    par_gfn2.hamiltonian.xtb.shell = {}
-
-    with pytest.raises(KeyError):
-        GFN2Hamiltonian(numbers, par_gfn2, ihelp_gfn2)
+    for par_raw, setup_fn in (
+        (GFN0_XTB, setup_gfn0_h0),
+        (GFN2_XTB, setup_gfn2_h0),
+    ):
+        par = par_raw.model_copy(deep=True)
+        ihelp = IndexHelper.from_numbers(numbers, par)
+        assert par.hamiltonian is not None
+        par.hamiltonian.xtb.shell = {}
+        with pytest.raises(KeyError):
+            setup_fn(numbers, ParamModule(par), ihelp)
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32, torch.float64])
 def test_change_type(dtype: torch.dtype) -> None:
-    """Change type of GFN1Hamiltonian."""
+    """Convert H0Setup floating leaves to requested dtype while keeping index dtypes."""
     numbers = torch.tensor([1])
+    pm = ParamModule(GFN1_XTB)
     ihelp = IndexHelper.from_numbers_angular(numbers, {1: [0]})
-    h0 = GFN1Hamiltonian(numbers, GFN1_XTB, ihelp)
-    assert h0.type(dtype).dtype == dtype
+    h0 = setup_h0(numbers, pm, ihelp)
+    converted = h0.to(dtype=dtype)
+    assert isinstance(converted, H0Setup)
+    assert converted.dtype == dtype
+    assert converted.numbers.dtype == numbers.dtype
+    assert converted.valence.dtype == torch.bool
 
 
-def test_change_type_fail() -> None:
-    """Fail due to wrong type."""
+def test_immutability_and_wrong_device_fail() -> None:
+    """Enforce frozen H0Setup attributes and device uniformity on setup_h0."""
     numbers = torch.tensor([1])
+    pm = ParamModule(GFN1_XTB)
     ihelp = IndexHelper.from_numbers_angular(numbers, {1: [0]})
-    h0 = GFN1Hamiltonian(numbers, GFN1_XTB, ihelp)
+    h0 = setup_h0(numbers, pm, ihelp)
 
-    # trying to use setter
-    with pytest.raises(AttributeError):
-        h0.dtype = torch.float64
+    with pytest.raises((AttributeError, FrozenInstanceError)):
+        h0.hscale = torch.ones_like(h0.hscale)  # type: ignore[misc]
 
-    # passing disallowed dtype
-    with pytest.raises(ValueError):
-        h0.type(torch.bool)
+    mock_numbers = MockTensor(torch.tensor([1], dtype=torch.int64))
+    mock_numbers.device = torch.device("cuda")
+    with pytest.raises(ValueError, match="same device"):
+        setup_h0(mock_numbers, pm, ihelp, device=torch.device("cpu"))
 
 
 @pytest.mark.cuda
 @pytest.mark.parametrize("device_str", ["cpu", "cuda"])
 def test_change_device(device_str: str) -> None:
-    """Change device of GFN1Hamiltonian."""
+    """Move H0Setup across devices cleanly."""
     device = str_to_device(device_str)
-
     numbers = torch.tensor([1], device=device)
+    pm = ParamModule(GFN1_XTB, device=device)
     ihelp = IndexHelper.from_numbers_angular(numbers, {1: [0]})
-    h0 = GFN1Hamiltonian(numbers, GFN1_XTB, ihelp, device=device)
+    h0 = setup_h0(numbers, pm, ihelp, device=device)
 
-    if device_str == "cpu":
-        dev = torch.device("cpu")
-    elif device_str == "cuda":
-        dev = torch.device("cuda:0")
-    else:
-        assert False
-
-    h0 = h0.to(dev)
-    assert h0.device == dev
+    dev = torch.device("cpu") if device_str == "cpu" else torch.device("cuda:0")
+    moved = h0.to(device=dev)
+    assert moved.device == dev
 
 
-def test_change_device_fail() -> None:
-    """Fail due to wrong device."""
-    numbers = torch.tensor([1])
-    ihelp = IndexHelper.from_numbers_angular(numbers, {1: [0]})
-    h0 = GFN1Hamiltonian(numbers, GFN1_XTB, ihelp)
+def test_occupation_per_method_models_and_removed_legacy_classes() -> None:
+    """Verify get_occupation, per-method model/component builders, and legacy removal."""
+    assert importlib.util.find_spec("dxtb._src.xtb.abc") is None
+    assert importlib.util.find_spec("dxtb._src.xtb.base") is None
 
-    # trying to use setter
-    with pytest.raises(AttributeError):
-        h0.device = "cpu"
+    numbers = torch.tensor([8, 1, 1])
+    dd = {"device": torch.device("cpu"), "dtype": torch.float64}
 
+    for method, par_raw, comp_fn, model_fn in (
+        ("gfn0", GFN0_XTB, gfn0_components, new_gfn0_model),
+        ("gfn1", GFN1_XTB, gfn1_components, new_gfn1_model),
+        ("gfn2", GFN2_XTB, gfn2_components, new_gfn2_model),
+    ):
+        model = model_fn(dtype=torch.float64)
+        sys = model.setup(numbers)
+        assert isinstance(sys.h0_setup, H0Setup)
+        assert sys.h0_setup.method == method
 
-def test_wrong_device_fail() -> None:
-    """Fail due to wrong device."""
-    numbers_cpu = torch.tensor([1], device=torch.device("cpu"))
-    ihelp = IndexHelper.from_numbers_angular(numbers_cpu, {1: [0]})
+        occ = get_occupation(sys.h0_setup)
+        torch.testing.assert_close(
+            occ.sum(), torch.tensor(8.0, dtype=torch.float64)
+        )
 
-    numbers = MockTensor(torch.tensor([1], dtype=torch.float32))
-    numbers.device = torch.device("cuda")
+        pm = ParamModule(par_raw, **dd)
+        direct_cls, direct_int = comp_fn(numbers, pm, dd=dd)
+        via_dispatch_cls, via_dispatch_int = assemble_xtb_components(
+            numbers, pm, dd=dd
+        )
+        assert [type(c) for c in direct_cls] == [
+            type(c) for c in via_dispatch_cls
+        ]
+        assert [type(i) for i in direct_int] == [
+            type(i) for i in via_dispatch_int
+        ]
 
-    # numbers is on a different device
-    with pytest.raises(ValueError):
-        GFN1Hamiltonian(numbers, GFN1_XTB, ihelp, device=torch.device("cpu"))
+    # Verify custom cross-method ParamModule block assembly still works cleanly
+    hybrid = GFN1_XTB.model_copy(deep=True)
+    hybrid.multipole = GFN2_XTB.model_copy(deep=True).multipole
+    hybrid_sys = new_gfn1_model(par=hybrid, dtype=torch.float64).setup(numbers)
+    assert hybrid_sys.aes2_setup is not None
+    assert hybrid_sys.halogen_setup is not None

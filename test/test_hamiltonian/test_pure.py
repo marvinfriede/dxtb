@@ -12,10 +12,16 @@ from tad_mctc.batch import pack
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, IndexHelper, ParamModule
 from dxtb._src.integral.driver.pytorch import build_overlap
 from dxtb._src.integral.driver.pytorch.multipole import build_dipole
-from dxtb._src.xtb.gfn0 import GFN0Hamiltonian
-from dxtb._src.xtb.gfn1 import GFN1Hamiltonian
-from dxtb._src.xtb.gfn2 import GFN2Hamiltonian
-from dxtb._src.xtb.h0 import build_hcore, setup_h0
+from dxtb._src.xtb import (
+    build_eht_hcore,
+    build_gfn0_hcore,
+    build_hcore,
+    get_occupation,
+    setup_gfn0_h0,
+    setup_gfn1_h0,
+    setup_gfn2_h0,
+    setup_h0,
+)
 
 from ..utils import make_basis, pytorch_setup
 from .samples import samples
@@ -88,15 +94,17 @@ def test_pure_h0_is_call_history_independent(method: str) -> None:
 
 
 @pytest.mark.parametrize("method", ["gfn0", "gfn1", "gfn2"])
-def test_pure_h0_matches_legacy_and_explicit_refocc(method: str) -> None:
+def test_pure_h0_matches_per_method_builder_and_explicit_refocc(
+    method: str,
+) -> None:
     sample = samples["H2"]
     numbers = sample["numbers"]
     positions = sample["positions"].to(dtype=torch.float64)
     params = {"gfn0": GFN0_XTB, "gfn1": GFN1_XTB, "gfn2": GFN2_XTB}
-    hamiltonians = {
-        "gfn0": GFN0Hamiltonian,
-        "gfn1": GFN1Hamiltonian,
-        "gfn2": GFN2Hamiltonian,
+    setup_fns = {
+        "gfn0": setup_gfn0_h0,
+        "gfn1": setup_gfn1_h0,
+        "gfn2": setup_gfn2_h0,
     }
     par = ParamModule(
         params[method].model_copy(deep=True),
@@ -105,7 +113,16 @@ def test_pure_h0_matches_legacy_and_explicit_refocc(method: str) -> None:
     )
     ihelp = IndexHelper.from_numbers(numbers, par)
     setup = setup_h0(numbers, par, ihelp)
-    overlap = torch.eye(ihelp.nao, dtype=positions.dtype, device=positions.device)
+    method_setup = setup_fns[method](
+        numbers,
+        par,
+        ihelp,
+        device=positions.device,
+        dtype=positions.dtype,
+    )
+    overlap = torch.eye(
+        ihelp.nao, dtype=positions.dtype, device=positions.device
+    )
     # Include nonzero off-diagonal overlap elements so the explicit overlap is
     # observable in the returned H0 matrix.
     overlap = overlap + 0.05 * (torch.ones_like(overlap) - overlap)
@@ -113,18 +130,18 @@ def test_pure_h0_matches_legacy_and_explicit_refocc(method: str) -> None:
     charge_arg = charge if method == "gfn0" else None
 
     hcore, refocc = build_hcore(setup, positions, overlap, charge=charge_arg)
-    legacy = hamiltonians[method](
-        numbers,
-        par,
-        ihelp,
-        device=positions.device,
-        dtype=positions.dtype,
-        setup=setup,
+    direct_hcore, direct_refocc = (
+        build_gfn0_hcore(method_setup, positions, overlap, charge=charge_arg)
+        if method == "gfn0"
+        else build_eht_hcore(method_setup, positions, overlap)
     )
-    legacy_hcore = legacy.build(positions, overlap, charge=charge_arg)
 
-    torch.testing.assert_close(hcore, legacy_hcore)
-    torch.testing.assert_close(refocc, legacy.refocc)
+    torch.testing.assert_close(hcore, direct_hcore)
+    torch.testing.assert_close(refocc, direct_refocc)
+    torch.testing.assert_close(
+        get_occupation(setup).sum(),
+        torch.tensor(2.0, dtype=positions.dtype, device=positions.device),
+    )
     assert refocc.dtype == positions.dtype
     assert refocc.device == positions.device
 
@@ -239,7 +256,9 @@ def test_pure_h0_multispecies_multishell(method: str) -> None:
     )
     ihelp = IndexHelper.from_numbers(numbers, par)
     setup = setup_h0(numbers, par, ihelp)
-    overlap = torch.eye(ihelp.nao, dtype=positions.dtype, device=positions.device)
+    overlap = torch.eye(
+        ihelp.nao, dtype=positions.dtype, device=positions.device
+    )
 
     hcore, refocc = build_hcore(setup, positions, overlap)
 
@@ -263,7 +282,9 @@ def test_pure_gfn0_nonzero_charge_and_charge_gradient() -> None:
     )
     ihelp = IndexHelper.from_numbers(numbers, par)
     setup = setup_h0(numbers, par, ihelp)
-    overlap = torch.eye(ihelp.nao, dtype=positions.dtype, device=positions.device)
+    overlap = torch.eye(
+        ihelp.nao, dtype=positions.dtype, device=positions.device
+    )
     neutral = torch.tensor(0.0, dtype=positions.dtype, device=positions.device)
     charged = torch.tensor(1.0, dtype=positions.dtype, device=positions.device)
 
@@ -304,7 +325,9 @@ def test_h0_parameter_training_rebuilds_setup_per_loss(method: str) -> None:
         overlap = torch.eye(
             setup.ihelp.nao, dtype=positions.dtype, device=positions.device
         )
-        charge = torch.tensor(0.0, dtype=positions.dtype, device=positions.device)
+        charge = torch.tensor(
+            0.0, dtype=positions.dtype, device=positions.device
+        )
         hcore, refocc = build_hcore(
             setup,
             positions,
@@ -376,12 +399,8 @@ def test_h0_parameter_gradients(method: str) -> None:
     assert any(
         grad is not None and torch.isfinite(grad).all() for grad in grads
     )
-    gradients = {
-        name: grad for (name, _), grad in zip(named_parameters, grads)
-    }
-    refocc_gradient = gradients[
-        "parameter_tree.element.H.refocc.param"
-    ]
+    gradients = {name: grad for (name, _), grad in zip(named_parameters, grads)}
+    refocc_gradient = gradients["parameter_tree.element.H.refocc.param"]
     assert refocc_gradient is not None
     assert torch.isfinite(refocc_gradient).all()
     assert torch.any(refocc_gradient != 0)

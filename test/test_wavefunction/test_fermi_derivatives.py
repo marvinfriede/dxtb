@@ -708,9 +708,9 @@ def test_diff_order_invalid(order):
 
 
 def test_diff_order_default():
-    """The default is order 3 (two steps), and the values do not change."""
-    assert defaults.FERMI_DIFF_ORDER == 3
-    assert filling._diff_steps(defaults.FERMI_DIFF_ORDER) == 2
+    """The default is order 4 (three steps), and the values do not change."""
+    assert defaults.FERMI_DIFF_ORDER == 4
+    assert filling._diff_steps(defaults.FERMI_DIFF_ORDER) == 3
 
     case = CASES["fractional"]
     kt = case.kt(5000.0)
@@ -995,9 +995,7 @@ def test_fermi_primal_search_shortcut_matches_fallback_across_regimes(
         dtype=dtype,
         device=DEVICE,
     )
-    nel0 = torch.tensor(
-        [[2.3, 1.0], [2.0, 1.5]], dtype=dtype, device=DEVICE
-    )
+    nel0 = torch.tensor([[2.3, 1.0], [2.0, 1.5]], dtype=dtype, device=DEVICE)
     mask = torch.tensor(
         [
             [[1, 1, 1, 1, 1], [1, 1, 1, 1, 1]],
@@ -1113,4 +1111,3 @@ def test_fermi_primal_search_shortcut_matches_fallback_across_regimes(
             opt_b.status.invalid_temperature, ref_b.status.invalid_temperature
         )
         torch.testing.assert_close(opt_g, ref_g, atol=0.0, rtol=0.0)
-

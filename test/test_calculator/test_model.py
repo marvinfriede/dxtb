@@ -607,15 +607,19 @@ def test_calculator_type_converts_es2_es3_setup() -> None:
 
 
 def test_system_does_not_retain_mutable_integral_layer() -> None:
-    """System retains setup values, not mutable integral builders."""
-    from dxtb._src.xtb.base import BaseHamiltonian
+    """System retains immutable setup nodes, and legacy Hamiltonian classes are gone."""
+    import importlib.util
+
+    from dxtb._src.xtb.h0 import H0Setup
+
+    assert importlib.util.find_spec("dxtb._src.xtb.abc") is None
+    assert importlib.util.find_spec("dxtb._src.xtb.base") is None
 
     system = Model(par=ParamModule(GFN2_XTB, **DD)).setup(
         torch.tensor([3, 1], device=DEVICE)
     )
-    forbidden = (BaseHamiltonian,)
-    for field in dataclasses.fields(system):
-        assert not isinstance(getattr(system, field.name), forbidden)
+    assert isinstance(system.h0_setup, H0Setup)
+    assert not hasattr(system, "integrals")
 
 
 @pytest.mark.parametrize(
@@ -636,7 +640,6 @@ def test_system_integral_setup_is_narrow(driver: str) -> None:
     from dxtb._src.integral.driver.libcint import LibcintIntegralSetup
     from dxtb._src.integral.evaluation import IntegralSetup
     from dxtb._src.param import ParamModule
-    from dxtb._src.xtb.base import BaseHamiltonian
 
     calc = Calculator(
         torch.tensor([1, 1], device=DEVICE),
@@ -651,9 +654,6 @@ def test_system_integral_setup_is_narrow(driver: str) -> None:
     assert isinstance(setup, IntegralSetup)
     assert not isinstance(setup, ParamModule)
     assert not hasattr(setup, "par")
-    legacy_types = (BaseHamiltonian,)
-    assert not isinstance(setup.pytorch, legacy_types)
-    assert not isinstance(setup.libcint, legacy_types)
     if setup.libcint is not None:
         assert isinstance(setup.libcint, LibcintIntegralSetup)
         assert not hasattr(setup.libcint, "ihelp")
@@ -891,16 +891,21 @@ def test_param_module_ownership_and_zero_eval_constructions(
     assert init_calls == 1
 
 
-def test_internal_numerical_setups_reject_raw_param_and_hamiltonians_wrap_once(
+def test_internal_numerical_setups_reject_raw_param_and_models_wrap_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Internal setup nodes require ParamModule; standalone Hamiltonians wrap once."""
+    """Internal setup nodes require ParamModule; per-method Model builders wrap once."""
     from dxtb import GFN0_XTB, IndexHelper, labels
     from dxtb._src.integral.evaluation import setup_integral_evaluation
-    from dxtb._src.xtb.gfn0 import GFN0Hamiltonian
-    from dxtb._src.xtb.gfn1 import GFN1Hamiltonian
-    from dxtb._src.xtb.gfn2 import GFN2Hamiltonian
-    from dxtb._src.xtb.h0 import setup_h0
+    from dxtb._src.xtb import (
+        new_gfn0_model,
+        new_gfn1_model,
+        new_gfn2_model,
+        setup_gfn0_h0,
+        setup_gfn1_h0,
+        setup_gfn2_h0,
+        setup_h0,
+    )
 
     numbers = torch.tensor([8, 1, 1], device=DEVICE)
     ihelp_gfn1 = IndexHelper.from_numbers(numbers, GFN1_XTB)
@@ -914,8 +919,9 @@ def test_internal_numerical_setups_reject_raw_param_and_hamiltonians_wrap_once(
             intlevel=labels.INTLEVEL_OVERLAP,
         )
 
-    with pytest.raises(TypeError, match="ParamModule"):
-        setup_h0(numbers, GFN1_XTB, ihelp_gfn1)  # type: ignore[arg-type]
+    for setup_fn in (setup_h0, setup_gfn0_h0, setup_gfn1_h0, setup_gfn2_h0):
+        with pytest.raises(TypeError, match="ParamModule"):
+            setup_fn(numbers, GFN1_XTB, ihelp_gfn1)  # type: ignore[arg-type]
 
     init_calls = 0
     orig_init = ParamModule.__init__
@@ -927,33 +933,29 @@ def test_internal_numerical_setups_reject_raw_param_and_hamiltonians_wrap_once(
 
     monkeypatch.setattr(ParamModule, "__init__", spy_init)
 
-    for cls, par in (
-        (GFN0Hamiltonian, GFN0_XTB),
-        (GFN1Hamiltonian, GFN1_XTB),
-        (GFN2Hamiltonian, GFN2_XTB),
+    for model_fn, par in (
+        (new_gfn0_model, GFN0_XTB),
+        (new_gfn1_model, GFN1_XTB),
+        (new_gfn2_model, GFN2_XTB),
     ):
         init_calls = 0
-        ihelp = IndexHelper.from_numbers(numbers, par)
-        _ = cls(numbers, par, ihelp, **DD)
+        _ = model_fn(par=par, **DD)
         assert init_calls == 1
 
     pm = ParamModule(GFN1_XTB, **DD)
     init_calls = 0
-    _ = GFN1Hamiltonian(numbers, pm, ihelp_gfn1, **DD)
+    _ = new_gfn1_model(par=pm, **DD).setup(numbers)
     assert init_calls == 0
 
-    # Externally owned float64 ParamModule with explicit float32 target dtype
-    # builds clean float32 Hamiltonians and System setups without mutating pm,
-    # and Calculator(..., pm, dtype=None) inherits pm.dtype.
     pos32 = torch.tensor(
         [[0.0, 0.0, 0.0], [0.0, 0.0, 1.81], [0.0, 1.75, -0.45]],
         device=DEVICE,
         dtype=torch.float32,
     )
-    for cls, par in (
-        (GFN0Hamiltonian, GFN0_XTB),
-        (GFN1Hamiltonian, GFN1_XTB),
-        (GFN2Hamiltonian, GFN2_XTB),
+    for setup_fn, par in (
+        (setup_gfn0_h0, GFN0_XTB),
+        (setup_gfn1_h0, GFN1_XTB),
+        (setup_gfn2_h0, GFN2_XTB),
     ):
         monkeypatch.undo()
         pm64 = ParamModule(par, device=DEVICE, dtype=torch.float64)
@@ -963,8 +965,8 @@ def test_internal_numerical_setups_reject_raw_param_and_hamiltonians_wrap_once(
         init_calls = 0
 
         ih = IndexHelper.from_numbers(numbers, pm64)
-        ham32 = cls(numbers, pm64, ih, device=DEVICE, dtype=torch.float32)
-        assert ham32.dtype == torch.float32
+        h0_32 = setup_fn(numbers, pm64, ih, device=DEVICE, dtype=torch.float32)
+        assert h0_32.dtype == torch.float32
         sys32 = Model(
             par=pm64, config=Config.create(int_driver=labels.INTDRIVER_PYTORCH)
         ).setup(numbers, dd={"device": DEVICE, "dtype": torch.float32})
@@ -988,16 +990,9 @@ def test_internal_numerical_setups_reject_raw_param_and_hamiltonians_wrap_once(
                 not v.is_floating_point() or v.dtype == torch.float64
             )
 
-    from dxtb._src.xtb.h0 import setup_h0
-
     meta_setup = setup_h0(numbers, pm, ihelp_gfn1).to(device="meta")
-    ham_meta = GFN1Hamiltonian(
-        numbers.to(device="meta"),
-        pm,
-        ihelp_gfn1.to(device="meta"),
-        setup=meta_setup,
-    )
-    assert ham_meta.device.type == "meta"
+    assert meta_setup.device.type == "meta"
+    assert meta_setup.numbers.device.type == "meta"
     with pytest.raises(
         ValueError, match="All input tensors must be on the same device"
     ):

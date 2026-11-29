@@ -28,7 +28,8 @@ from tad_mctc.batch import pack
 from dxtb import IndexHelper
 from dxtb._src.integral.driver.pytorch import build_overlap
 from dxtb._src.typing import DD, Callable, Tensor
-from dxtb._src.xtb.gfn1 import GFN1Hamiltonian
+from dxtb._src.xtb.gfn1 import setup_gfn1_h0
+from dxtb._src.xtb.h0 import build_hcore
 
 from ..conftest import DEVICE
 from ..test_overlap.utils import calc_overlap, overlap_setup
@@ -52,7 +53,7 @@ def gradchecker(
 
     par = get_param_module("gfn1", **dd)
     ihelp = IndexHelper.from_numbers(numbers, par)
-    h0 = GFN1Hamiltonian(numbers, par, ihelp, **dd)
+    h0 = setup_gfn1_h0(numbers, par, ihelp, **dd)
     setup = overlap_setup(numbers, par, dd)
 
     # variables to be differentiated
@@ -60,7 +61,7 @@ def gradchecker(
 
     def func(p: Tensor) -> Tensor:
         s = build_overlap(setup, p)
-        return h0.build(p, s)
+        return build_hcore(h0, p, s)[0]
 
     return func, pos
 
@@ -138,14 +139,14 @@ def gradchecker_batch(
 
     par = get_param_module("gfn1", **dd)
     ihelp = IndexHelper.from_numbers(numbers, par)
-    h0 = GFN1Hamiltonian(numbers, par, ihelp, **dd)
+    h0 = setup_gfn1_h0(numbers, par, ihelp, **dd)
 
     # variables to be differentiated
     pos = positions.clone().requires_grad_(True)
 
     def func(p: Tensor) -> Tensor:
         s = calc_overlap(numbers, p, par, dd, mask=mask)
-        return h0.build(p, s)
+        return build_hcore(h0, p, s)[0]
 
     return func, pos
 

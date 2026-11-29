@@ -28,9 +28,10 @@ import torch
 from tad_mctc.batch import pack
 
 from dxtb import GFN2_XTB, IndexHelper
-from dxtb._src.param import Param
+from dxtb._src.param import Param, as_param_module
 from dxtb._src.typing import DD, Tensor
-from dxtb._src.xtb.gfn2 import GFN2Hamiltonian
+from dxtb._src.xtb.gfn2 import setup_gfn2_h0
+from dxtb._src.xtb.h0 import build_hcore, build_hcore_raw
 
 from ..conftest import DEVICE
 from ..test_overlap.utils import calc_overlap
@@ -249,15 +250,15 @@ def run(
 ) -> None:
     tol = sqrt(torch.finfo(dd["dtype"]).eps) * 10
 
-    ihelp = IndexHelper.from_numbers(numbers, par)
-    h0 = GFN2Hamiltonian(numbers, par, ihelp, **dd)
+    pm = as_param_module(par, **dd)
+    ihelp = IndexHelper.from_numbers(numbers, pm)
+    h0 = setup_gfn2_h0(numbers, pm, ihelp, **dd)
 
-    s = (
-        None
-        if skip_overlap is True
-        else calc_overlap(numbers, positions, par, dd)
-    )
-    h = h0.build(positions, s)
+    if skip_overlap is True:
+        h, _ = build_hcore_raw(h0, positions)
+    else:
+        s = calc_overlap(numbers, positions, par, dd)
+        h, _ = build_hcore(h0, positions, s)
     assert pytest.approx(h.cpu(), abs=tol) == h.mT.cpu()
     assert pytest.approx(h.cpu(), abs=tol) == ref.cpu()
 

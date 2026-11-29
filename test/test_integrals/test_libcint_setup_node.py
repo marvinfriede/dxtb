@@ -752,7 +752,7 @@ def test_libcint_noncontiguous_padding_unsorted_masks_and_unstack() -> None:
     """WP3: noncontiguous Z=0 padding, unsorted Fe/Si/H, masks, and unstacking."""
     import copy
 
-    from dxtb._src.xtb.h0 import setup_h0_core
+    from dxtb._src.xtb.h0 import setup_h0
 
     par = ParamModule(GFN2_XTB, dtype=torch.float64)
     nums_pad = torch.tensor([0, 26, 0, 14, 0, 1], dtype=torch.long)
@@ -791,7 +791,7 @@ def test_libcint_noncontiguous_padding_unsorted_masks_and_unstack() -> None:
     assert lc_pad.libcint.active_atoms.tolist() == [1, 3, 5]
     assert all(num > 0 for num, _ in lc_pad.libcint.shell_layout)
 
-    h0_pad = setup_h0_core(
+    h0_pad = setup_h0(
         nums_pad,
         par,
         ihelp_pad,
@@ -813,7 +813,7 @@ def test_libcint_noncontiguous_padding_unsorted_masks_and_unstack() -> None:
         dtype=torch.float64,
     )
     assert lc_act is not None
-    h0_act = setup_h0_core(
+    h0_act = setup_h0(
         nums_act,
         par,
         ihelp_act,
