@@ -113,9 +113,7 @@ def test_gfn1_public_vmap_preserves_classical_and_coulomb_terms() -> None:
     model, numbers = _model()
     system = model.setup(numbers)
     positions = _water_positions()
-    before = [
-        leaf.detach().clone() for leaf in _pytree.tree_leaves(system.exact_core)
-    ]
+    before = [leaf.detach().clone() for leaf in _pytree.tree_leaves(system)]
     parameter_before = {
         name: value.detach().clone()
         for name, value in model.par.named_parameters()
@@ -128,12 +126,12 @@ def test_gfn1_public_vmap_preserves_classical_and_coulomb_terms() -> None:
     serial = [system.singlepoint(position) for position in positions]
 
     _assert_result_matches_serial(mapped, serial)
-    assert [term.kind for term in system.exact_core.classical_terms] == [
+    assert [term.kind for term in system.classical_terms] == [
         "halogen",
         "d3",
         "repulsion",
     ]
-    assert [term.kind for term in system.exact_core.interaction_terms] == [
+    assert [term.kind for term in system.interaction_terms] == [
         "es2",
         "es3",
     ]
@@ -155,9 +153,7 @@ def test_gfn1_public_vmap_preserves_classical_and_coulomb_terms() -> None:
     torch.testing.assert_close(first.energy, repeated.energy)
     torch.testing.assert_close(first.scf, repeated.scf)
     torch.testing.assert_close(first.density, repeated.density)
-    for current, original in zip(
-        _pytree.tree_leaves(system.exact_core), before
-    ):
+    for current, original in zip(_pytree.tree_leaves(system), before):
         torch.testing.assert_close(current, original)
     for name, value in model.par.named_parameters():
         torch.testing.assert_close(value, parameter_before[name])
@@ -182,11 +178,11 @@ def test_gfn2_public_vmap_preserves_aggregate_builtin_families() -> None:
     serial = [system.singlepoint(position) for position in positions]
 
     _assert_result_matches_serial(mapped, serial)
-    assert [term.kind for term in system.exact_core.classical_terms] == [
+    assert [term.kind for term in system.classical_terms] == [
         "d4",
         "repulsion",
     ]
-    assert [term.kind for term in system.exact_core.interaction_terms] == [
+    assert [term.kind for term in system.interaction_terms] == [
         "es2",
         "aes2",
         "es3",
@@ -370,7 +366,7 @@ def test_gfn1_alpb_public_vmap_matches_serial_and_position_gradients() -> None:
     serial = [system.singlepoint(position) for position in positions]
 
     _assert_result_matches_serial(mapped, serial)
-    assert [term.kind for term in system.exact_core.interaction_terms] == [
+    assert [term.kind for term in system.interaction_terms] == [
         "es2",
         "es3",
         "generalized_born",

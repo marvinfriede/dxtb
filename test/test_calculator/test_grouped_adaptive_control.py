@@ -47,7 +47,7 @@ import torch
 from torch.utils._pytree import keystr, tree_leaves_with_path
 
 from dxtb import GFN1_XTB, GFN2_XTB, OutputHandler, ParamModule, labels
-from dxtb._src.calculators.packed_result import evaluate_packed_systems
+from dxtb._src.calculators.batch import evaluate_packed_systems
 from dxtb._src.scf import solver as solver_mod
 from dxtb._src.scf.problem import SCFProblem
 from dxtb._src.utils import tensors as tensors_mod
@@ -134,7 +134,7 @@ _CONFIGS: dict[str, tuple[int, dict[str, Any]]] = {
 def _differentiated_call(
     system: Any,
     numbers: tuple[int, ...],
-    spin: tuple[float, ...] | None,
+    spin: torch.Tensor | None,
     params: tuple[torch.Tensor, ...] = (),
 ) -> tuple[Any, tuple[torch.Tensor | None, ...]]:
     """Run a packed mapped call differentiating every input family."""
@@ -155,7 +155,7 @@ def _differentiated_call(
         chrg=charges if spin is None else torch.zeros(3, dtype=DTYPE),
         spin=spin,
         field=field,
-        field_grad=field_grads,
+        field_grad=torch.stack(field_grads),
     )
     inputs: tuple[torch.Tensor, ...] = (*positions, field, *field_grads)
     if spin is None:
@@ -220,7 +220,9 @@ def test_adaptive_open_shell_explicit_spin(
     outputs = {}
     for static in (True, False):
         _route(monkeypatch, static)
-        outputs[static] = _differentiated_call(system, OH, (1.0, 1.0, 1.0))
+        outputs[static] = _differentiated_call(
+            system, OH, torch.tensor([1.0, 1.0, 1.0], dtype=DTYPE)
+        )
     assert trips[0] == system.config.scf.maxiter
     assert 0 < trips[1] < system.config.scf.maxiter
     _assert_same_leaves(outputs[True][0], outputs[False][0])
@@ -270,15 +272,12 @@ def test_all_terminal_group_runs_no_trips(
     """A group whose lanes all fail at the initial SCF map executes zero trips."""
     system = _setup(_model(), H2)
     positions = tuple(_geometry(H2, seed) for seed in range(2))
+    chrg = torch.tensor([-6.5, -6.5], dtype=DTYPE)
     _route(monkeypatch, True)
-    reference = evaluate_packed_systems(
-        (system,) * 2, positions, chrg=(-6.5, -6.5)
-    )
+    reference = evaluate_packed_systems((system,) * 2, positions, chrg=chrg)
     _route(monkeypatch, False)
     trips = _spy_advance_trips(monkeypatch)
-    adaptive = evaluate_packed_systems(
-        (system,) * 2, positions, chrg=(-6.5, -6.5)
-    )
+    adaptive = evaluate_packed_systems((system,) * 2, positions, chrg=chrg)
     assert trips == [0]
     assert adaptive.converged is not None and not bool(adaptive.converged.any())
     _assert_same_leaves(reference, adaptive)
@@ -365,8 +364,10 @@ def test_failure_semantics_match_static_schedule(
         return evaluate_packed_systems(
             (system,) * 3,
             positions,
-            chrg=0.0 if charges is None else charges,
-            spin=spins,
+            chrg=(
+                0.0 if charges is None else torch.tensor(charges, dtype=DTYPE)
+            ),
+            spin=None if spins is None else torch.tensor(spins, dtype=DTYPE),
             eager_status_policy=eager,
         )
 
@@ -596,7 +597,7 @@ def test_unequal_lane_iterations_match_and_freeze(
 ) -> None:
     """Earlier-converged lanes stay frozen while remaining lanes continue."""
     system = _setup(_model(maxiter=40), H2O)
-    charges = (0.0, 1.2, -1.2)
+    charges = torch.tensor([0.0, 1.2, -1.2], dtype=DTYPE)
 
     def call() -> tuple[Any, tuple[torch.Tensor, ...]]:
         """Evaluate energies and position gradients across heterogeneous lanes."""

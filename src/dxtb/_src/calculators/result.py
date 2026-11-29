@@ -14,51 +14,20 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""
-Calculators: Result
-===================
-
-Immutable values produced by a single-point calculation.
-"""
+"""Immutable values produced by a single-point calculation."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, fields
-from typing import Protocol
 
 from torch.utils import _pytree
 
 from dxtb import OutputHandler
 from dxtb._src.integral.container import IntegralMatrices
-from dxtb._src.typing import Tensor
+from dxtb._src.typing import Any, Tensor
 
 __all__ = ["ChargeResult", "Multipoles", "PotentialResult", "Result"]
-
-
-class ChargeLike(Protocol):
-    """Structural charge values accepted by Result.snapshot."""
-
-    @property
-    def mono(self) -> Tensor: ...
-
-    @property
-    def dipole(self) -> Tensor | None: ...
-
-    @property
-    def quad(self) -> Tensor | None: ...
-
-
-class PotentialLike(Protocol):
-    """Structural potential values accepted by Result.snapshot."""
-
-    @property
-    def mono(self) -> Tensor | None: ...
-
-    @property
-    def dipole(self) -> Tensor | None: ...
-
-    @property
-    def quad(self) -> Tensor | None: ...
 
 
 @dataclass(frozen=True, eq=False)
@@ -89,16 +58,7 @@ class Multipoles:
 
 @dataclass(frozen=True, eq=False)
 class Result:
-    """Immutable outputs of one evaluation of a Structure or a Batch.
-
-    Iterative SCF evaluations provide convergence, residual and solver-status
-    tensors; for a Batch they are reported per Lane. Non-self-consistent
-    evaluations leave those fields ``None``. Fields are
-    never rebound by evaluation, and later evaluations do not mutate a prior
-    Result. Tensor values remain ordinary PyTorch tensors, so callers can still
-    mutate them in place. Charge and potential outputs use plain immutable
-    values whose tensors remain graph-connected.
-    """
+    """Immutable outputs of one evaluation of a Structure or a Batch."""
 
     energy: Tensor
     scf: Tensor | None
@@ -128,43 +88,21 @@ class Result:
         classical: tuple[tuple[str, Tensor], ...],
         fenergy: Tensor | None,
         iterations: Tensor,
-        charges: ChargeLike | None = None,
-        density: Tensor | None = None,
-        coefficients: Tensor | None = None,
-        emo: Tensor | None = None,
-        occupation: Tensor | None = None,
-        potential: PotentialLike | None = None,
-        hamiltonian: Tensor | None = None,
-        overlap: Tensor | None = None,
-        hcore: Tensor | None = None,
-        dipole_integrals: Tensor | None = None,
-        quadrupole_integrals: Tensor | None = None,
-        converged: Tensor | None = None,
-        residual: Tensor | None = None,
+        charges: Any = None,
+        potential: Any = None,
+        **kwargs: Any,
     ) -> Result:
-        """Construct the core Result from call-local evaluation outputs.
-
-        Core evaluation must use this factory. Numeric tensors are retained
-        directly because their producers create per-call outputs and do not
-        mutate them later; this preserves autograd without copying O(nao²)
-        values. Classical energies are stored as an immutable tuple.
-        """
-        result_charges = (
+        """Construct an immutable ``Result`` from call-local evaluation outputs."""
+        ch = (
             None
             if charges is None
-            else ChargeResult(
-                mono=charges.mono,
-                dipole=charges.dipole,
-                quadrupole=charges.quad,
-            )
+            else ChargeResult(charges.mono, charges.dipole, charges.quad)
         )
-        result_potential = (
+        pt = (
             None
             if potential is None
             else PotentialResult(
-                mono=potential.mono,
-                dipole=potential.dipole,
-                quadrupole=potential.quad,
+                potential.mono, potential.dipole, potential.quad
             )
         )
         return cls(
@@ -173,45 +111,28 @@ class Result:
             classical=tuple(classical),
             fenergy=fenergy,
             iterations=iterations,
-            charges=result_charges,
-            density=density,
-            coefficients=coefficients,
-            emo=emo,
-            occupation=occupation,
-            potential=result_potential,
-            hamiltonian=hamiltonian,
-            overlap=overlap,
-            hcore=hcore,
-            dipole_integrals=dipole_integrals,
-            quadrupole_integrals=quadrupole_integrals,
-            converged=converged,
-            residual=residual,
+            charges=ch,
+            potential=pt,
+            **kwargs,
         )
 
     @property
     def multipoles(self) -> Multipoles | None:
         """Expose charge multipoles without duplicating their tensors."""
-        if self.charges is None:
-            return None
-        return Multipoles(
-            dipole=self.charges.dipole,
-            quadrupole=self.charges.quadrupole,
+        return (
+            None
+            if self.charges is None
+            else Multipoles(self.charges.dipole, self.charges.quadrupole)
         )
 
     @property
     def cenergies(self) -> dict[str, Tensor]:
-        """Materialize the immutable classical-energy pairs as a new dict.
-
-        ``Result.classical`` is the authoritative ordered tuple variable
-        and preserves duplicate labels (for example, multiple identity-keyed
-        classical setups). As a dictionary view, ``cenergies`` retains the last
-        occurrence when a label is repeated.
-        """
+        """Materialize classical-energy pairs as a new dictionary."""
         return dict(self.classical)
 
     @property
     def integrals(self) -> IntegralMatrices | None:
-        """Return the immutable integral matrices when they were evaluated."""
+        """Return the immutable integral matrices when evaluated."""
         if self.hcore is None or self.overlap is None:
             return None
         return IntegralMatrices(
@@ -223,146 +144,121 @@ class Result:
 
     def get_energies(self) -> dict[str, dict[str, object]]:
         """Return energy contributions formatted for user-facing output."""
-        key = "value"
         totals: dict[str, int] = {}
         for name, _ in self.classical:
             totals[name] = totals.get(name, 0) + 1
         counts: dict[str, int] = {}
-        classical: dict[str, dict[str, float]] = {}
-        for name, value in self.classical:
+        cls_map: dict[str, dict[str, float]] = {}
+        for name, val in self.classical:
             occ = counts.get(name, 0) + 1
             counts[name] = occ
-            if totals[name] == 1 and name not in classical:
-                display_name = name
-            else:
-                suffix = occ
-                while f"{name} ({suffix})" in classical:
-                    suffix += 1
-                display_name = f"{name} ({suffix})"
-            classical[display_name] = {key: value.sum().item()}
-        ctotal = sum(value.sum().item() for _, value in self.classical)
-        scf_energy = 0.0 if self.scf is None else self.scf.sum().item()
-        free_energy = 0.0 if self.fenergy is None else self.fenergy.sum().item()
+            disp = (
+                name
+                if totals[name] == 1 and name not in cls_map
+                else f"{name} ({occ})"
+            )
+            while disp in cls_map:
+                occ += 1
+                disp = f"{name} ({occ})"
+            cls_map[disp] = {"value": val.sum().item()}
+        ctotal = sum(v.sum().item() for _, v in self.classical)
+        scf_e = 0.0 if self.scf is None else self.scf.sum().item()
+        free_e = 0.0 if self.fenergy is None else self.fenergy.sum().item()
+        elec_sub = {
+            "SCF": {"value": scf_e},
+            "Free Energy (Fermi)": {"value": free_e},
+        }
         return {
-            "total": {key: self.energy.sum().item()},
-            "Classical": {key: ctotal, "sub": classical},
-            "Electronic": {
-                key: scf_energy + free_energy,
-                "sub": {
-                    "SCF": {key: scf_energy},
-                    "Free Energy (Fermi)": {key: free_energy},
-                },
-            },
+            "total": {"value": self.energy.sum().item()},
+            "Classical": {"value": ctotal, "sub": cls_map},
+            "Electronic": {"value": scf_e + free_e, "sub": elec_sub},
         }
 
     def print_energies(self, v: int = 4, precision: int = 14) -> None:
         """Print energy contributions in a table."""
+        cols = ["Contribution", "Energy (Eh)"]
         OutputHandler.write_table(
             self.get_energies(),
             title="Energies",
-            columns=["Contribution", "Energy (Eh)"],
+            columns=cols,
             v=v,
             precision=precision,
         )
 
 
-def _flatten_optional_dataclass(
-    value: object,
-) -> tuple[list[object], tuple[str, ...]]:
-    """Flatten declared, present fields of one immutable result value."""
-    active_names = tuple(
-        field.name
-        for field in fields(value)
-        if getattr(value, field.name) is not None
-    )
-    return [getattr(value, name) for name in active_names], active_names
+def _flatten_opt_dc(val: object) -> tuple[list[object], tuple[str, ...]]:
+    names = tuple(f.name for f in fields(val) if getattr(val, f.name) is not None)  # type: ignore[arg-type]
+    return [getattr(val, n) for n in names], names
 
 
-def _flatten_optional_dataclass_with_keys(
-    value: object,
+def _flatten_opt_dc_keys(
+    val: object,
 ) -> tuple[list[tuple[_pytree.KeyEntry, object]], tuple[str, ...]]:
-    """Flatten present fields with stable dataclass field paths."""
-    children, active_names = _flatten_optional_dataclass(value)
-    return [
-        (_pytree.GetAttrKey(name), child)
-        for name, child in zip(active_names, children)
-    ], active_names
+    ch, names = _flatten_opt_dc(val)
+    return [(_pytree.GetAttrKey(n), c) for n, c in zip(names, ch)], names
 
 
-def _unflatten_optional_dataclass(
+def _make_unflatten_opt_dc(
     cls: type,
-    children: object,
-    active_names: tuple[str, ...],
-) -> object:
-    """Rebuild an immutable result value without inspecting its leaves."""
-    values = {field.name: None for field in fields(cls)}
-    values.update(zip(active_names, children))  # type: ignore[arg-type]
-    return cls(**values)
+) -> Callable[[object, tuple[str, ...]], object]:
+    def unflatten(children: object, active_names: tuple[str, ...]) -> object:
+        vals = {f.name: None for f in fields(cls)}
+        vals.update(zip(active_names, children))  # type: ignore[arg-type]
+        return cls(**vals)
+
+    return unflatten
 
 
-for _result_value_type in (ChargeResult, PotentialResult, Multipoles):
+for _dc_type in (ChargeResult, PotentialResult, Multipoles):
     _pytree.register_pytree_node(
-        _result_value_type,
-        _flatten_optional_dataclass,
-        lambda children, context, cls=_result_value_type: (
-            _unflatten_optional_dataclass(cls, children, context)
-        ),
-        flatten_with_keys_fn=_flatten_optional_dataclass_with_keys,
+        _dc_type,
+        _flatten_opt_dc,
+        _make_unflatten_opt_dc(_dc_type),
+        flatten_with_keys_fn=_flatten_opt_dc_keys,
     )
 
 
 def _flatten_result(
-    result: Result,
+    res: Result,
 ) -> tuple[list[object], tuple[tuple[str, ...], tuple[str, ...]]]:
-    """Flatten Result tensors, keeping classical labels in static context."""
-    active_names: list[str] = []
-    children: list[object] = []
-    labels = tuple(label for label, _ in result.classical)
-    for field in fields(Result):
-        value = getattr(result, field.name)
-        if value is None:
-            continue
-        active_names.append(field.name)
-        children.append(
-            tuple(energy for _, energy in result.classical)
-            if field.name == "classical"
-            else value
-        )
-    return children, (tuple(active_names), labels)
+    names: list[str] = []
+    ch: list[object] = []
+    lbls = tuple(lbl for lbl, _ in res.classical)
+    for f in fields(Result):
+        val = getattr(res, f.name)
+        if val is not None:
+            names.append(f.name)
+            ch.append(
+                tuple(e for _, e in res.classical)
+                if f.name == "classical"
+                else val
+            )
+    return ch, (tuple(names), lbls)
 
 
-def _flatten_result_with_keys(
-    result: Result,
+def _flatten_result_keys(
+    res: Result,
 ) -> tuple[
     list[tuple[_pytree.KeyEntry, object]],
     tuple[tuple[str, ...], tuple[str, ...]],
 ]:
-    """Flatten Result fields with deterministic attribute paths."""
-    children, context = _flatten_result(result)
-    active_names, _ = context
-    return [
-        (_pytree.GetAttrKey(name), child)
-        for name, child in zip(active_names, children)
-    ], context
+    ch, ctx = _flatten_result(res)
+    return [(_pytree.GetAttrKey(n), c) for n, c in zip(ctx[0], ch)], ctx
 
 
 def _unflatten_result(
-    children: object,
-    context: tuple[tuple[str, ...], tuple[str, ...]],
+    children: object, ctx: tuple[tuple[str, ...], tuple[str, ...]]
 ) -> Result:
-    """Rebuild Result fields and ordered classical label/energy pairs."""
-    active_names, labels = context
-    values: dict[str, object] = {field.name: None for field in fields(Result)}
-    for name, child in zip(active_names, children):  # type: ignore[arg-type]
-        values[name] = (
-            tuple(zip(labels, child)) if name == "classical" else child
-        )
-    return Result(**values)  # type: ignore[arg-type]
+    names, lbls = ctx
+    vals: dict[str, object] = {f.name: None for f in fields(Result)}
+    for n, c in zip(names, children):  # type: ignore[arg-type]
+        vals[n] = tuple(zip(lbls, c)) if n == "classical" else c
+    return Result(**vals)  # type: ignore[arg-type]
 
 
 _pytree.register_pytree_node(
     Result,
     _flatten_result,
     _unflatten_result,
-    flatten_with_keys_fn=_flatten_result_with_keys,
+    flatten_with_keys_fn=_flatten_result_keys,
 )

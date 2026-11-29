@@ -62,6 +62,8 @@ Example
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 import torch
 from tad_mctc.tree import Node, context
 
@@ -103,6 +105,9 @@ class Component(Node):
     defaults to the class name. Labels of the components of one Model must be
     unique.
     """
+
+    vmap_compatible: ClassVar[bool] = True
+    """Whether ``torch.func.vmap`` may batch evaluations of this component."""
 
     label: str = context(default="")
     """Label of the component (defaults to the class name)."""

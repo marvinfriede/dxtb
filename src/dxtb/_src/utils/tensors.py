@@ -40,6 +40,7 @@ from dxtb._src.typing import Tensor
 
 __all__ = [
     "disable_functorch",
+    "has_functorch_ad",
     "is_batched",
     "structure_charge",
     "t2int",
@@ -50,6 +51,20 @@ __all__ = [
     "grad_key_matches",
     "normalize_device",
 ]
+
+
+def has_functorch_ad() -> bool:
+    """Return ``True`` when an outer ``torch.func`` AD interpreter is active."""
+    if is_compiling():
+        return True
+    ft = getattr(torch._C, "_functorch", None)
+    if ft is None or not hasattr(ft, "get_interpreter_stack"):
+        return False
+    stack = ft.get_interpreter_stack()
+    if stack is None:
+        return False
+    ad_types = (ft.TransformType.Grad, ft.TransformType.Jvp)
+    return any(ci.key() in ad_types for ci in stack)
 
 
 def disable_functorch() -> AbstractContextManager[Any]:

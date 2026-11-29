@@ -56,6 +56,7 @@ def _system(
                 else "fock" if is_gfn2 else "charge"
             ),
         ),
+        differentiation="unrolled",
         maxiter=maxiter,
         fermi_etemp=temperature,
         x_atol=0.0,
@@ -126,11 +127,11 @@ def test_gfn2_public_forward_and_mapped_derivatives(
     mapped = torch.func.vmap(system.singlepoint, in_dims=(0,))(positions)
     serial = [system.singlepoint(position) for position in positions]
     _assert_result_tree_matches(mapped, serial)
-    assert tuple(term.kind for term in system.exact_core.classical_terms) == (
+    assert tuple(term.kind for term in system.classical_terms) == (
         "d4",
         "repulsion",
     )
-    assert tuple(term.kind for term in system.exact_core.interaction_terms) == (
+    assert tuple(term.kind for term in system.interaction_terms) == (
         "es2",
         "aes2",
         "es3",

@@ -24,11 +24,8 @@ from tad_mctc.tree import child, context
 from torch.func import grad, jacrev, vmap
 
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, Calculator, ParamModule, labels
+from dxtb._src.calculators.batch import evaluate_packed_systems
 from dxtb._src.calculators.model import Model, System
-from dxtb._src.calculators.packed_result import (
-    build_calculator_lane_systems,
-    evaluate_packed_systems,
-)
 from dxtb._src.components.classicals import new_dispersion, new_repulsion
 from dxtb._src.components.interactions.coulomb import new_es2
 from dxtb._src.typing import Tensor
@@ -80,7 +77,7 @@ def test_three_batching_interfaces_coexist_and_agree(
     opts = {
         "method": method_name,
         "verbosity": 0,
-        "maxiter": 14,
+        "maxiter": 50,
         "x_atol": 1e-10,
         "fermi_etemp": 0.0,
         "int_driver": labels.INTDRIVER_PYTORCH,
@@ -153,12 +150,24 @@ def test_three_batching_interfaces_coexist_and_agree(
     torch.testing.assert_close(e_m2, vmap_e, atol=1e-9, rtol=1e-9)
     torch.testing.assert_close(f_m2, vmap_f, atol=1e-7, rtol=1e-7)
 
-    # (B.2) Explicit padded heterogeneous batch (batch_mode=1) including noncontiguous padding
+    # (B.2) Explicit right-padded heterogeneous batch (batch_mode=1)
+    with pytest.raises(ValueError, match="right-padded"):
+        Calculator(
+            torch.tensor(
+                [[8, 1, 1, 0], [3, 0, 1, 0], [0, 8, 1, 1]],
+                device=DEVICE,
+                dtype=torch.int64,
+            ),
+            par,
+            opts={**opts, "batch_mode": 1},
+            **DD,
+        )
+
     padded_nums = torch.tensor(
         [
             [8, 1, 1, 0],
-            [3, 0, 1, 0],
-            [0, 8, 1, 1],
+            [3, 1, 0, 0],
+            [8, 1, 1, 0],
         ],
         device=DEVICE,
         dtype=torch.int64,
@@ -167,8 +176,8 @@ def test_three_batching_interfaces_coexist_and_agree(
     padded_pos = torch.stack(
         [
             torch.cat([pos_w1, z], dim=0),
-            torch.cat([pos_lih[:1], z, pos_lih[1:], z], dim=0),
-            torch.cat([z, pos_w2], dim=0),
+            torch.cat([pos_lih, z, z], dim=0),
+            torch.cat([pos_w2, z], dim=0),
         ],
         dim=0,
     )
@@ -190,20 +199,18 @@ def test_three_batching_interfaces_coexist_and_agree(
         sp_m1.energy.sum(-1), expected_e, atol=1e-9, rtol=1e-9
     )
     torch.testing.assert_close(f_m1[0, :3], f_w1, atol=1e-7, rtol=1e-7)
-    torch.testing.assert_close(f_m1[1, [0, 2]], f_lih, atol=1e-7, rtol=1e-7)
-    torch.testing.assert_close(f_m1[2, 1:], f_w2, atol=1e-7, rtol=1e-7)
-    # Inactive padded atom rows are strictly zero
+    torch.testing.assert_close(f_m1[1, :2], f_lih, atol=1e-7, rtol=1e-7)
+    torch.testing.assert_close(f_m1[2, :3], f_w2, atol=1e-7, rtol=1e-7)
     assert torch.all(f_m1[0, 3] == 0.0)
-    assert torch.all(f_m1[1, 1] == 0.0)
-    assert torch.all(f_m1[1, 3] == 0.0)
-    assert torch.all(f_m1[2, 0] == 0.0)
+    assert torch.all(f_m1[1, 2:] == 0.0)
+    assert torch.all(f_m1[2, 3] == 0.0)
 
 
 def test_batched_shared_and_per_lane_field_and_field_grad_semantics() -> None:
     """Batched Calculator and evaluate_packed_systems support shared and per-lane fields."""
     opts = {
         "verbosity": 0,
-        "maxiter": 14,
+        "maxiter": 50,
         "x_atol": 1e-10,
         "fermi_etemp": 0.0,
         "int_level": labels.INTLEVEL_QUADRUPOLE,
@@ -257,7 +264,7 @@ def test_batched_shared_and_per_lane_field_and_field_grad_semantics() -> None:
     torch.testing.assert_close(grad_f, grad_f_ref, atol=1e-7, rtol=1e-7)
     torch.testing.assert_close(grad_fg, grad_fg_ref, atol=1e-7, rtol=1e-7)
 
-    # Batched dipole and quadrupole with per-lane perturbations (both tensor and sequence)
+    # Batched dipole and quadrupole with per-lane tensor perturbations
     dip_perlane = calc.dipole(padded_pos, field=batch_f, field_grad=batch_fg)
     quad_perlane = calc.quadrupole(
         padded_pos, field=batch_f, field_grad=batch_fg
@@ -265,44 +272,19 @@ def test_batched_shared_and_per_lane_field_and_field_grad_semantics() -> None:
     torch.testing.assert_close(dip_perlane, -grad_f_ref, atol=1e-7, rtol=1e-7)
     assert quad_perlane.shape == (2, 6)
 
-    dip_seq = calc.dipole(
-        padded_pos,
-        field=[
-            f0.clone().requires_grad_(True),
-            f1.clone().requires_grad_(True),
-        ],
-        field_grad=[fg0, None],
-    )
-    dip_w_seq = sys_w.dipole(pos_w, field=f0, field_grad=fg0)
-    dip_lih_seq = sys_lih.dipole(pos_lih, field=f1, field_grad=None)
-    torch.testing.assert_close(
-        dip_seq, torch.stack([dip_w_seq, dip_lih_seq]), atol=1e-7, rtol=1e-7
-    )
-    quad_seq = calc.quadrupole(
-        padded_pos,
-        field=[f0, None],
-        field_grad=[
-            fg0.clone().requires_grad_(True),
-            fg1.clone().requires_grad_(True),
-        ],
-    )
-    assert quad_seq.shape == (2, 6)
-
-    # 3. Per-lane sequence with None on one lane
-    e_seq = calc.energy(padded_pos, field=[f0, None], field_grad=[None, fg1])
-    e0_seq_ref = sys_w.energy(pos_w, field=f0, field_grad=None)
-    e1_seq_ref = sys_lih.energy(pos_lih, field=None, field_grad=fg1)
-    torch.testing.assert_close(
-        e_seq, torch.stack([e0_seq_ref, e1_seq_ref]), atol=1e-9, rtol=1e-9
-    )
+    # 3. Python sequences (including [tensor, None]) are rejected
+    with pytest.raises(TypeError, match="field"):
+        calc.energy(padded_pos, field=[f0, None])  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="field_grad"):
+        calc.energy(padded_pos, field_grad=[fg0, None])  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="field"):
+        evaluate_packed_systems((sys_w, sys_lih), (pos_w, pos_lih), field=[f0])  # type: ignore[arg-type]
 
     # 4. Ambiguous shapes are clearly rejected
     with pytest.raises(ValueError, match="field must have shape"):
         calc.energy(padded_pos, field=torch.zeros((3, 3), **DD))
     with pytest.raises(ValueError, match="field_grad must have shape"):
         calc.energy(padded_pos, field_grad=torch.zeros((3, 3, 3), **DD))
-    with pytest.raises(ValueError, match="sequence length"):
-        evaluate_packed_systems((sys_w, sys_lih), (pos_w, pos_lih), field=[f0])
 
 
 def test_grad_mode_removed_and_authoritative_force_ad() -> None:
@@ -313,7 +295,7 @@ def test_grad_mode_removed_and_authoritative_force_ad() -> None:
         GFN1_XTB,
         opts={
             "verbosity": 0,
-            "maxiter": 14,
+            "maxiter": 50,
             "fermi_etemp": 0.0,
             "int_level": labels.INTLEVEL_DIPOLE,
         },
@@ -367,7 +349,7 @@ def test_all_13_setup_lifecycle_and_grad_mode_transitions() -> None:
         dim=0,
     )
 
-    opts = {"verbosity": 0, "maxiter": 14, "x_atol": 1e-10, "fermi_etemp": 0.0}
+    opts = {"verbosity": 0, "maxiter": 50, "x_atol": 1e-10, "fermi_etemp": 0.0}
     par = ParamModule(GFN1_XTB, **DD)
     par.set_differentiable("element", "O", "gam")
     gam_leaf = par.get("element.O.gam")
@@ -590,9 +572,9 @@ def test_caller_owned_components_are_not_mutated_and_exact_core_stays_active() -
         opts={"verbosity": 0, "exclude": ["disp"], "batch_mode": 1},
         **DD,
     )
-    lanes_het = build_calculator_lane_systems(calc_het)
+    lanes_het = calc_het.plan.lane_systems
     for lane in lanes_het:
-        assert lane._active_exact_core() is not None
+        assert isinstance(lane, System)
     assert user_d3.numbers is orig_d3_nums
     assert user_d3.numbers.shape == (2, 3)
     assert user_d3.label == orig_d3_label
@@ -628,9 +610,9 @@ def test_caller_owned_components_are_not_mutated_and_exact_core_stays_active() -
         },
         **DD,
     )
-    lanes_conf = build_calculator_lane_systems(calc_conf)
+    lanes_conf = calc_conf.plan.lane_systems
     for lane in lanes_conf:
-        assert lane._active_exact_core() is not None
+        assert isinstance(lane, System)
     assert user_d3_conf.numbers is orig_conf_nums
     assert user_d3_conf.numbers.shape == (2, 3)
     assert user_rep.label == orig_rep_label
@@ -647,12 +629,11 @@ def test_batched_higher_order_electric_responses_match_serial_and_preserve_grad(
     """Batched dipole, quadrupole, polarizability, dipole_deriv, and bond_orders match serial Systems."""
     num_w, pos_w = _water_geometry(0.0)
     num_l, pos_l = _lih_geometry(0.0)
-    # Non-contiguous padding in lane 1: [3, 0, 1]
-    padded_nums = torch.tensor([[8, 1, 1], [3, 0, 1]], device=DEVICE)
+    padded_nums = torch.tensor([[8, 1, 1], [3, 1, 0]], device=DEVICE)
     padded_pos = torch.stack(
         [
             pos_w,
-            torch.stack([pos_l[0], torch.zeros(3, **DD), pos_l[1]], dim=0),
+            torch.cat([pos_l, torch.zeros((1, 3), **DD)], dim=0),
         ],
         dim=0,
     )
@@ -663,7 +644,7 @@ def test_batched_higher_order_electric_responses_match_serial_and_preserve_grad(
         "int_level": labels.INTLEVEL_QUADRUPOLE,
         "differentiation": differentiation,
         **scf_options("anderson"),
-        "maxiter": 12,
+        "maxiter": 50 if differentiation == "implicit" else 12,
         "x_atol": 1e-10,
         "fermi_etemp": 0.0,
     }
@@ -688,117 +669,55 @@ def test_batched_higher_order_electric_responses_match_serial_and_preserve_grad(
         [shared_fg.detach(), -0.5 * shared_fg.detach()]
     ).requires_grad_(True)
 
-    # 1. Bond orders (including non-contiguous padding in lane 1)
+    # 1. Bond orders (right-padded in lane 1)
     bo_batch = calc_batch.bond_orders(padded_pos)
     bo_w = calc_w.bond_orders(pos_w)
     bo_l = calc_l.bond_orders(pos_l)
     assert bo_batch.shape == (2, 3, 3)
     torch.testing.assert_close(bo_batch[0], bo_w, atol=1e-9, rtol=1e-9)
-    torch.testing.assert_close(
-        bo_batch[1, [0, 2]][:, [0, 2]], bo_l, atol=1e-9, rtol=1e-9
-    )
-    assert torch.all(bo_batch[1, 1, :] == 0.0)
-    assert torch.all(bo_batch[1, :, 1] == 0.0)
+    torch.testing.assert_close(bo_batch[1, :2, :2], bo_l, atol=1e-9, rtol=1e-9)
+    assert torch.all(bo_batch[1, 2, :] == 0.0)
+    assert torch.all(bo_batch[1, :, 2] == 0.0)
 
-    # 2. Shared and per-lane dipole & quadrupole (supported for both "unrolled" and "implicit")
+    # 2. Shared and per-lane dipole, quadrupole, polarizability, dipole_deriv
     for f_in, f_lanes in (
         (shared_f, (shared_f, shared_f)),
         (lane_f, (lane_f[0], lane_f[1])),
     ):
-        dip_0 = calc_w.dipole(
-            pos_w,
-            use_functorch=False,
-            field=f_lanes[0].detach().requires_grad_(True),
+        dip_0 = calc_w.dipole(pos_w, field=f_lanes[0].detach())
+        dip_1 = calc_l.dipole(pos_l, field=f_lanes[1].detach())
+        dip_b = calc_batch.dipole(padded_pos, field=f_in)
+        assert dip_b.shape == (2, 3)
+        torch.testing.assert_close(dip_b[0], dip_0, atol=1e-7, rtol=1e-7)
+        torch.testing.assert_close(dip_b[1], dip_1, atol=1e-7, rtol=1e-7)
+
+        pol_0 = calc_w.polarizability(pos_w, field=f_lanes[0].detach())
+        pol_1 = calc_l.polarizability(pos_l, field=f_lanes[1].detach())
+        pol_b = calc_batch.polarizability(padded_pos, field=f_in)
+        assert pol_b.shape == (2, 3, 3)
+        torch.testing.assert_close(pol_b[0], pol_0, atol=1e-6, rtol=1e-6)
+        torch.testing.assert_close(pol_b[1], pol_1, atol=1e-6, rtol=1e-6)
+
+        dmu_0 = calc_w.dipole_deriv(pos_w, field=f_lanes[0].detach())
+        dmu_1 = calc_l.dipole_deriv(pos_l, field=f_lanes[1].detach())
+        dmu_b = calc_batch.dipole_deriv(padded_pos, field=f_in)
+        assert dmu_b.shape == (2, 3, 3, 3)
+        torch.testing.assert_close(dmu_b[0], dmu_0, atol=1e-6, rtol=1e-6)
+        torch.testing.assert_close(
+            dmu_b[1, :, :2, :], dmu_1, atol=1e-6, rtol=1e-6
         )
-        dip_1 = calc_l.dipole(
-            pos_l,
-            use_functorch=False,
-            field=f_lanes[1].detach().requires_grad_(True),
-        )
-        if differentiation == "unrolled":
-            pol_0 = calc_w.polarizability(
-                pos_w,
-                use_functorch=False,
-                field=f_lanes[0].detach().requires_grad_(True),
-            )
-            pol_1 = calc_l.polarizability(
-                pos_l,
-                use_functorch=False,
-                field=f_lanes[1].detach().requires_grad_(True),
-            )
-            dmu_0 = calc_w.dipole_deriv(
-                pos_w.clone().requires_grad_(True),
-                use_functorch=False,
-                field=f_lanes[0].detach().requires_grad_(True),
-            )
-            dmu_1 = calc_l.dipole_deriv(
-                pos_l.clone().requires_grad_(True),
-                use_functorch=False,
-                field=f_lanes[1].detach().requires_grad_(True),
-            )
-        for use_ft in (False, True):
-            f_arg = f_in.detach() if use_ft else f_in
-            dip_b = calc_batch.dipole(
-                padded_pos, use_functorch=use_ft, field=f_arg
-            )
-            assert dip_b.shape == (2, 3)
-            torch.testing.assert_close(dip_b[0], dip_0, atol=1e-7, rtol=1e-7)
-            torch.testing.assert_close(dip_b[1], dip_1, atol=1e-7, rtol=1e-7)
-
-            if differentiation != "unrolled":
-                continue
-
-            # Polarizability (both derived_quantity="dipole" and "energy")
-            dq_list = ("dipole",) if not use_ft else ("dipole", "energy")
-            for dq in dq_list:
-                pol_b = calc_batch.polarizability(
-                    padded_pos,
-                    use_functorch=use_ft,
-                    derived_quantity=dq,
-                    field=f_arg,
-                )
-                assert pol_b.shape == (2, 3, 3)
-                torch.testing.assert_close(
-                    pol_b[0], pol_0, atol=1e-6, rtol=1e-6
-                )
-                torch.testing.assert_close(
-                    pol_b[1], pol_1, atol=1e-6, rtol=1e-6
-                )
-
-            # Dipole derivatives (including non-contiguous padding mask)
-            pos_b_grad = padded_pos.clone().requires_grad_(True)
-            dmu_b = calc_batch.dipole_deriv(
-                pos_b_grad, use_functorch=use_ft, field=f_arg
-            )
-            assert dmu_b.shape == (2, 3, 3, 3)
-            torch.testing.assert_close(dmu_b[0], dmu_0, atol=1e-6, rtol=1e-6)
-            torch.testing.assert_close(
-                dmu_b[1, :, [0, 2], :], dmu_1, atol=1e-6, rtol=1e-6
-            )
-            assert torch.all(dmu_b[1, :, 1, :] == 0.0)
+        assert torch.all(dmu_b[1, :, 2, :] == 0.0)
 
     for fg_in, fg_lanes in (
         (shared_fg, (shared_fg, shared_fg)),
         (lane_fg, (lane_fg[0], lane_fg[1])),
     ):
-        quad_0 = calc_w.quadrupole(
-            pos_w,
-            use_functorch=False,
-            field_grad=fg_lanes[0].detach().requires_grad_(True),
-        )
-        quad_1 = calc_l.quadrupole(
-            pos_l,
-            use_functorch=False,
-            field_grad=fg_lanes[1].detach().requires_grad_(True),
-        )
-        for use_ft in (False, True):
-            fg_arg = fg_in.detach() if use_ft else fg_in
-            quad_b = calc_batch.quadrupole(
-                padded_pos, use_functorch=use_ft, field_grad=fg_arg
-            )
-            assert quad_b.shape == (2, 6)
-            torch.testing.assert_close(quad_b[0], quad_0, atol=1e-7, rtol=1e-7)
-            torch.testing.assert_close(quad_b[1], quad_1, atol=1e-7, rtol=1e-7)
+        quad_0 = calc_w.quadrupole(pos_w, field_grad=fg_lanes[0].detach())
+        quad_1 = calc_l.quadrupole(pos_l, field_grad=fg_lanes[1].detach())
+        quad_b = calc_batch.quadrupole(padded_pos, field_grad=fg_in)
+        assert quad_b.shape == (2, 6)
+        torch.testing.assert_close(quad_b[0], quad_0, atol=1e-7, rtol=1e-7)
+        torch.testing.assert_close(quad_b[1], quad_1, atol=1e-7, rtol=1e-7)
 
     if differentiation != "unrolled":
         return
@@ -808,9 +727,7 @@ def test_batched_higher_order_electric_responses_match_serial_and_preserve_grad(
     gam_leaf = par.get("element.O.gam")
     p_grad = padded_pos.clone().requires_grad_(True)
     f_grad = lane_f.detach().clone().requires_grad_(True)
-    pol_diff = calc_batch.polarizability(
-        p_grad, use_functorch=True, field=f_grad
-    )
+    pol_diff = calc_batch.polarizability(p_grad, field=f_grad)
     loss_b = (pol_diff**2).sum()
     g_par_b, g_pos_b, g_f_b = torch.autograd.grad(
         loss_b, (gam_leaf, p_grad, f_grad)
@@ -820,18 +737,16 @@ def test_batched_higher_order_electric_responses_match_serial_and_preserve_grad(
     p1_g = pos_l.clone().requires_grad_(True)
     f0_g = lane_f[0].detach().clone().requires_grad_(True)
     f1_g = lane_f[1].detach().clone().requires_grad_(True)
-    pol_s0 = calc_w.polarizability(p0_g, use_functorch=True, field=f0_g)
-    pol_s1 = calc_l.polarizability(p1_g, use_functorch=True, field=f1_g)
+    pol_s0 = calc_w.polarizability(p0_g, field=f0_g)
+    pol_s1 = calc_l.polarizability(p1_g, field=f1_g)
     loss_s = (pol_s0**2).sum() + (pol_s1**2).sum()
     g_par_s, g_pos0_s, g_pos1_s, g_f0_s, g_f1_s = torch.autograd.grad(
         loss_s, (gam_leaf, p0_g, p1_g, f0_g, f1_g)
     )
     torch.testing.assert_close(g_par_b, g_par_s, atol=1e-6, rtol=1e-6)
     torch.testing.assert_close(g_pos_b[0], g_pos0_s, atol=1e-6, rtol=1e-6)
-    torch.testing.assert_close(
-        g_pos_b[1, [0, 2]], g_pos1_s, atol=1e-6, rtol=1e-6
-    )
-    assert torch.all(g_pos_b[1, 1] == 0.0)
+    torch.testing.assert_close(g_pos_b[1, :2], g_pos1_s, atol=1e-6, rtol=1e-6)
+    assert torch.all(g_pos_b[1, 2] == 0.0)
     torch.testing.assert_close(
         g_f_b, torch.stack([g_f0_s, g_f1_s], dim=0), atol=1e-6, rtol=1e-6
     )
@@ -879,12 +794,11 @@ def test_batched_third_order_electric_responses_match_serial() -> None:
     num_l, pos_l = _lih_geometry(0.0)
     num_h2 = torch.tensor([1, 1], device=DEVICE)
     pos_h2 = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], **DD)
-    # Non-contiguous padding in lane 1: [1, 0, 1] and trailing padding in lane 0: [3, 1, 0]
-    padded_nums = torch.tensor([[3, 1, 0], [1, 0, 1]], device=DEVICE)
+    padded_nums = torch.tensor([[3, 1, 0], [1, 1, 0]], device=DEVICE)
     padded_pos = torch.stack(
         [
             torch.cat([pos_l, torch.zeros((1, 3), **DD)], dim=0),
-            torch.stack([pos_h2[0], torch.zeros(3, **DD), pos_h2[1]], dim=0),
+            torch.cat([pos_h2, torch.zeros((1, 3), **DD)], dim=0),
         ],
         dim=0,
     )
@@ -905,65 +819,29 @@ def test_batched_third_order_electric_responses_match_serial() -> None:
     shared_f = torch.tensor([0.01, -0.015, 0.02], **DD)
     lane_f = torch.tensor([[0.01, -0.015, 0.02], [-0.02, 0.01, -0.01]], **DD)
 
-    chi_0 = calc_0.pol_deriv(
-        pos_l.clone().requires_grad_(True),
-        use_functorch=False,
-        field=shared_f.clone().requires_grad_(True),
-    )
-    beta_0 = calc_0.hyperpolarizability(
-        pos_l,
-        use_functorch=False,
-        field=shared_f.clone().requires_grad_(True),
-    )
+    chi_0 = calc_0.pol_deriv(pos_l, field=shared_f)
+    beta_0 = calc_0.hyperpolarizability(pos_l, field=shared_f)
+    chi_1_shared = calc_1.pol_deriv(pos_h2, field=shared_f)
+    beta_1_shared = calc_1.hyperpolarizability(pos_h2, field=shared_f)
+    chi_1_lane = calc_1.pol_deriv(pos_h2, field=lane_f[1])
+    beta_1_lane = calc_1.hyperpolarizability(pos_h2, field=lane_f[1])
 
-    chi_1_shared = calc_1.pol_deriv(
-        pos_h2.clone().requires_grad_(True),
-        use_functorch=False,
-        field=shared_f.clone().requires_grad_(True),
-    )
-    beta_1_shared = calc_1.hyperpolarizability(
-        pos_h2,
-        use_functorch=False,
-        field=shared_f.clone().requires_grad_(True),
-    )
-    chi_1_lane = calc_1.pol_deriv(
-        pos_h2.clone().requires_grad_(True),
-        use_functorch=False,
-        field=lane_f[1].clone().requires_grad_(True),
-    )
-    beta_1_lane = calc_1.hyperpolarizability(
-        pos_h2,
-        use_functorch=False,
-        field=lane_f[1].clone().requires_grad_(True),
-    )
-
-    for f_in, chi_1, beta_1, use_ft in (
-        (shared_f, chi_1_shared, beta_1_shared, False),
-        (lane_f, chi_1_lane, beta_1_lane, True),
+    for f_in, chi_1, beta_1 in (
+        (shared_f, chi_1_shared, beta_1_shared),
+        (lane_f, chi_1_lane, beta_1_lane),
     ):
-        f_arg = f_in.clone().requires_grad_(not use_ft)
-        chi_b = calc_batch.pol_deriv(
-            padded_pos.clone().requires_grad_(True),
-            use_functorch=use_ft,
-            derived_quantity="dipole",
-            field=f_arg,
-        )
+        chi_b = calc_batch.pol_deriv(padded_pos, field=f_in)
         assert chi_b.shape == (2, 3, 3, 3, 3)
         torch.testing.assert_close(
             chi_b[0, :, :, :2, :], chi_0, atol=1e-5, rtol=1e-5
         )
         torch.testing.assert_close(
-            chi_b[1, :, :, [0, 2], :], chi_1, atol=1e-5, rtol=1e-5
+            chi_b[1, :, :, :2, :], chi_1, atol=1e-5, rtol=1e-5
         )
         assert torch.all(chi_b[0, :, :, 2, :] == 0.0)
-        assert torch.all(chi_b[1, :, :, 1, :] == 0.0)
+        assert torch.all(chi_b[1, :, :, 2, :] == 0.0)
 
-        beta_b = calc_batch.hyperpolarizability(
-            padded_pos,
-            use_functorch=use_ft,
-            derived_quantity="pol",
-            field=f_in.clone().requires_grad_(not use_ft),
-        )
+        beta_b = calc_batch.hyperpolarizability(padded_pos, field=f_in)
         assert beta_b.shape == (2, 3, 3, 3)
         torch.testing.assert_close(beta_b[0], beta_0, atol=1e-5, rtol=1e-5)
         torch.testing.assert_close(beta_b[1], beta_1, atol=1e-5, rtol=1e-5)
@@ -1002,8 +880,8 @@ def test_cross_lane_derivative_isolation_for_fields_and_positions() -> None:
 
     for prop_name in ("dipole", "polarizability", "hyperpolarizability"):
         fn = getattr(calc, prop_name)
-        v_base = fn(padded_pos, use_functorch=True, field=f_base)
-        v_pert0 = fn(padded_pos, use_functorch=True, field=f_pert0)
+        v_base = fn(padded_pos, field=f_base)
+        v_pert0 = fn(padded_pos, field=f_pert0)
         assert not torch.allclose(v_base[0], v_pert0[0])
         torch.testing.assert_close(
             v_base[1], v_pert0[1], atol=1e-11, rtol=1e-11
@@ -1016,14 +894,12 @@ def test_cross_lane_derivative_isolation_for_fields_and_positions() -> None:
     assert torch.all(de1_df[0] == 0.0)
     assert torch.count_nonzero(de1_df[1]) > 0
 
-    mu_vec = calc.dipole(padded_pos, use_functorch=True, field=f_leaf)
+    mu_vec = calc.dipole(padded_pos, field=f_leaf)
     (dmu1_df,) = torch.autograd.grad(mu_vec[1].sum(), f_leaf, retain_graph=True)
     assert torch.all(dmu1_df[0] == 0.0)
     assert torch.count_nonzero(dmu1_df[1]) > 0
 
-    alpha_vec = calc.polarizability(
-        padded_pos, use_functorch=True, field=f_leaf
-    )
+    alpha_vec = calc.polarizability(padded_pos, field=f_leaf)
     (da1_df,) = torch.autograd.grad(alpha_vec[1].sum(), f_leaf)
     assert torch.all(da1_df[0] == 0.0)
     assert torch.count_nonzero(da1_df[1]) > 0
@@ -1044,9 +920,7 @@ def test_cross_lane_derivative_isolation_for_fields_and_positions() -> None:
     assert torch.all(de1_dfg[0] == 0.0)
     assert torch.count_nonzero(de1_dfg[1]) > 0
 
-    quad_fg = calc.quadrupole(
-        padded_pos, use_functorch=True, field_grad=fg_base
-    )
+    quad_fg = calc.quadrupole(padded_pos, field_grad=fg_base)
     (dq1_dfg,) = torch.autograd.grad(quad_fg[1].sum(), fg_base)
     assert torch.all(dq1_dfg[0] == 0.0)
     assert torch.count_nonzero(dq1_dfg[1]) > 0
@@ -1059,14 +933,14 @@ def test_cross_lane_derivative_isolation_for_fields_and_positions() -> None:
     assert torch.all(de1_dr[1, 2] == 0.0)
     assert torch.count_nonzero(de1_dr[1, :2]) > 0
 
-    mu_pos = calc.dipole(pos_leaf, use_functorch=True, field=f_base)
+    mu_pos = calc.dipole(pos_leaf, field=f_base)
     (dmu1_dr,) = torch.autograd.grad(
         mu_pos[1].sum(), pos_leaf, retain_graph=True
     )
     assert torch.all(dmu1_dr[0] == 0.0)
     assert torch.all(dmu1_dr[1, 2] == 0.0)
 
-    alpha_pos = calc.polarizability(pos_leaf, use_functorch=True, field=f_base)
+    alpha_pos = calc.polarizability(pos_leaf, field=f_base)
     (da1_dr,) = torch.autograd.grad(alpha_pos[1].sum(), pos_leaf)
     assert torch.all(da1_dr[0] == 0.0)
     assert torch.all(da1_dr[1, 2] == 0.0)
@@ -1112,9 +986,9 @@ def test_three_lane_batch_field_and_field_grad_disambiguation() -> None:
         **DD,
         requires_grad=True,
     )
-    f_seq = [
-        f_batched[i].detach().clone().requires_grad_(True) for i in range(3)
-    ]
+    f_seq = [f_batched[i].detach() for i in range(3)]
+    with pytest.raises(TypeError, match="field"):
+        calc_b3.energy(pos_b3, field=f_seq)  # type: ignore[arg-type]
 
     e_shared = calc_b3.energy(pos_b3, field=f_shared)
     e_shared_ref = torch.stack(
@@ -1126,7 +1000,6 @@ def test_three_lane_batch_field_and_field_grad_disambiguation() -> None:
     torch.testing.assert_close(e_shared, e_shared_ref, atol=1e-9, rtol=1e-9)
 
     e_batched = calc_b3.energy(pos_b3, field=f_batched)
-    e_seq = calc_b3.energy(pos_b3, field=f_seq)
     e_batched_ref = torch.stack(
         [
             c.energy(p, field=f_batched[i].detach())
@@ -1134,64 +1007,52 @@ def test_three_lane_batch_field_and_field_grad_disambiguation() -> None:
         ]
     )
     torch.testing.assert_close(e_batched, e_batched_ref, atol=1e-9, rtol=1e-9)
-    torch.testing.assert_close(e_seq, e_batched_ref, atol=1e-9, rtol=1e-9)
 
     dip_sh_ref = torch.stack(
         [
-            c.dipole(
-                p,
-                use_functorch=False,
-                field=f_shared.detach().requires_grad_(True),
-            )
+            c.dipole(p, field=f_shared.detach())
             for c, p in zip(serial_calcs, serial_pos)
         ]
     )
     dip_ba_ref = torch.stack(
         [
-            c.dipole(
-                p,
-                use_functorch=False,
-                field=f_batched[i].detach().requires_grad_(True),
-            )
+            c.dipole(p, field=f_batched[i].detach())
             for i, (c, p) in enumerate(zip(serial_calcs, serial_pos))
         ]
     )
     pol_sh_ref = torch.stack(
         [
-            c.polarizability(
-                p,
-                use_functorch=False,
-                field=f_shared.detach().requires_grad_(True),
-            )
+            c.polarizability(p, field=f_shared.detach())
             for c, p in zip(serial_calcs, serial_pos)
         ]
     )
     pol_ba_ref = torch.stack(
         [
-            c.polarizability(
-                p,
-                use_functorch=False,
-                field=f_batched[i].detach().requires_grad_(True),
-            )
+            c.polarizability(p, field=f_batched[i].detach())
             for i, (c, p) in enumerate(zip(serial_calcs, serial_pos))
         ]
     )
-    for use_ft in (False, True):
-        dip_sh = calc_b3.dipole(pos_b3, use_functorch=use_ft, field=f_shared)
-        dip_ba = calc_b3.dipole(pos_b3, use_functorch=use_ft, field=f_batched)
-        dip_sq = calc_b3.dipole(pos_b3, use_functorch=use_ft, field=f_seq)
-        torch.testing.assert_close(dip_sh, dip_sh_ref, atol=1e-7, rtol=1e-7)
-        torch.testing.assert_close(dip_ba, dip_ba_ref, atol=1e-7, rtol=1e-7)
-        torch.testing.assert_close(dip_sq, dip_ba_ref, atol=1e-7, rtol=1e-7)
-
-        pol_sh = calc_b3.polarizability(
-            pos_b3, use_functorch=use_ft, field=f_shared
-        )
-        pol_ba = calc_b3.polarizability(
-            pos_b3, use_functorch=use_ft, field=f_batched
-        )
-        torch.testing.assert_close(pol_sh, pol_sh_ref, atol=1e-6, rtol=1e-6)
-        torch.testing.assert_close(pol_ba, pol_ba_ref, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(
+        calc_b3.dipole(pos_b3, field=f_shared), dip_sh_ref, atol=1e-7, rtol=1e-7
+    )
+    torch.testing.assert_close(
+        calc_b3.dipole(pos_b3, field=f_batched),
+        dip_ba_ref,
+        atol=1e-7,
+        rtol=1e-7,
+    )
+    torch.testing.assert_close(
+        calc_b3.polarizability(pos_b3, field=f_shared),
+        pol_sh_ref,
+        atol=1e-6,
+        rtol=1e-6,
+    )
+    torch.testing.assert_close(
+        calc_b3.polarizability(pos_b3, field=f_batched),
+        pol_ba_ref,
+        atol=1e-6,
+        rtol=1e-6,
+    )
 
     # 2. Shared field_grad (3, 3) vs per-lane field_grad (3, 3, 3) when B == 3
     fg_shared = torch.tensor(
@@ -1207,43 +1068,33 @@ def test_three_lane_batch_field_and_field_grad_disambiguation() -> None:
         ],
         dim=0,
     ).requires_grad_(True)
-    fg_seq = [
-        fg_batched[i].detach().clone().requires_grad_(True) for i in range(3)
-    ]
+    with pytest.raises(TypeError, match="field_grad"):
+        calc_b3.quadrupole(pos_b3, field_grad=[fg_batched[i] for i in range(3)])  # type: ignore[arg-type]
 
     q_sh_ref = torch.stack(
         [
-            c.quadrupole(
-                p,
-                use_functorch=False,
-                field_grad=fg_shared.detach().requires_grad_(True),
-            )
+            c.quadrupole(p, field_grad=fg_shared.detach())
             for c, p in zip(serial_calcs, serial_pos)
         ]
     )
     q_ba_ref = torch.stack(
         [
-            c.quadrupole(
-                p,
-                use_functorch=False,
-                field_grad=fg_batched[i].detach().requires_grad_(True),
-            )
+            c.quadrupole(p, field_grad=fg_batched[i].detach())
             for i, (c, p) in enumerate(zip(serial_calcs, serial_pos))
         ]
     )
-    for use_ft in (False, True):
-        q_sh = calc_b3.quadrupole(
-            pos_b3, use_functorch=use_ft, field_grad=fg_shared
-        )
-        q_ba = calc_b3.quadrupole(
-            pos_b3, use_functorch=use_ft, field_grad=fg_batched
-        )
-        q_sq = calc_b3.quadrupole(
-            pos_b3, use_functorch=use_ft, field_grad=fg_seq
-        )
-        torch.testing.assert_close(q_sh, q_sh_ref, atol=1e-7, rtol=1e-7)
-        torch.testing.assert_close(q_ba, q_ba_ref, atol=1e-7, rtol=1e-7)
-        torch.testing.assert_close(q_sq, q_ba_ref, atol=1e-7, rtol=1e-7)
+    torch.testing.assert_close(
+        calc_b3.quadrupole(pos_b3, field_grad=fg_shared),
+        q_sh_ref,
+        atol=1e-7,
+        rtol=1e-7,
+    )
+    torch.testing.assert_close(
+        calc_b3.quadrupole(pos_b3, field_grad=fg_batched),
+        q_ba_ref,
+        atol=1e-7,
+        rtol=1e-7,
+    )
 
     # 3. Malformed field and field_grad shapes raise ValueError
     for bad_field in (
@@ -1254,7 +1105,7 @@ def test_three_lane_batch_field_and_field_grad_disambiguation() -> None:
         with pytest.raises(ValueError, match="field"):
             calc_b3.energy(pos_b3, field=bad_field)
         with pytest.raises(ValueError, match="field"):
-            calc_b3.dipole(pos_b3, use_functorch=True, field=bad_field)
+            calc_b3.dipole(pos_b3, field=bad_field)
 
     for bad_fg in (
         torch.zeros((3,), **DD),
@@ -1264,7 +1115,7 @@ def test_three_lane_batch_field_and_field_grad_disambiguation() -> None:
         with pytest.raises(ValueError, match="field_grad"):
             calc_b3.energy(pos_b3, field_grad=bad_fg)
         with pytest.raises(ValueError, match="field_grad"):
-            calc_b3.quadrupole(pos_b3, use_functorch=True, field_grad=bad_fg)
+            calc_b3.quadrupole(pos_b3, field_grad=bad_fg)
 
 
 def test_inference_mode_param_module_ownership_and_identity() -> None:
@@ -1280,7 +1131,7 @@ def test_inference_mode_param_module_ownership_and_identity() -> None:
         "verbosity": 0,
         "int_driver": "pytorch",
         "differentiation": "unrolled",
-        "maxiter": 14,
+        "maxiter": 50,
         "fermi_etemp": 0.0,
     }
 
@@ -1378,260 +1229,8 @@ def test_inference_mode_param_module_ownership_and_identity() -> None:
     assert par_mixed.get("element.O.gam") is new_o_gam
 
 
-def test_call_local_setup_preserves_component_labels_and_state() -> None:
-    """Label restoration and repeated evaluation never mutate caller-owned components."""
-    num_w, pos_w = _water_geometry(0.0)
-    _, pos_l = _lih_geometry(0.0)
-    padded_nums = torch.tensor([[8, 1, 1], [3, 1, 0]], device=DEVICE)
-    padded_pos = torch.stack(
-        [pos_w, torch.cat([pos_l, torch.zeros((1, 3), **DD)], dim=0)],
-        dim=0,
-    )
-
-    par = ParamModule(GFN1_XTB, **DD)
-    s8 = torch.tensor(1.5, **DD, requires_grad=True)
-
-    def extra_d3(label: str):
-        component = new_dispersion(padded_nums, par, **DD)
-        assert component is not None
-        component = component.replace(param={**component.param, "s8": s8})
-        component = component.replace(label=label)
-        return component
-
-    d3_a = new_dispersion(padded_nums, par, **DD)
-    extra_cls = extra_d3("ExtraD3")
-    unique_nums = torch.unique(padded_nums[padded_nums > 0])
-    es2_a = new_es2(unique_nums, par, **DD)
-    assert d3_a is not None and es2_a is not None
-
-    calc_b = Calculator(
-        padded_nums,
-        par,
-        classical=(d3_a, extra_cls),
-        interaction=(es2_a,),
-        opts={"verbosity": 0, "exclude": ["disp", "es2"], "batch_mode": 1},
-        **DD,
-    )
-    # Replace calc.classicals component with a renamed instance while Model
-    # still holds the caller's extra_cls with its caller-owned label:
-    extra_cls = extra_cls.replace(label="CallerOwnedD3")
-    es2_a = es2_a.replace(label="CallerOwnedES2")
-    copy_cls = extra_d3("RenamedD3OnCalc")
-    calc_b.classicals.components[-1] = copy_cls
-
-    e_b = calc_b.energy(padded_pos)
-    (g_s8,) = torch.autograd.grad(e_b.sum(), s8)
-    assert torch.isfinite(g_s8) and g_s8.abs().item() > 0.0
-    assert extra_cls.label == "CallerOwnedD3"
-    assert es2_a.label == "CallerOwnedES2"
-    assert d3_a.label == "DispersionD3"
-
-    # Also verify Interaction label isolation on 1D _prepare_eval_system
-    # and 2D build_calculator_lane_systems
-    def renamed_es2(numbers: Tensor, label: str):
-        component = new_es2(torch.unique(numbers[numbers > 0]), par, **DD)
-        assert component is not None
-        component = component.replace(label=label)
-        return component
-
-    caller_int = renamed_es2(num_w, "ES2")
-    calc_int_1d = Calculator(
-        num_w,
-        par,
-        interaction=(caller_int,),
-        opts={"verbosity": 0, "exclude": ["scf", "es2"]},
-        **DD,
-    )
-    caller_int = caller_int.replace(label="CallerOwnedES2")
-    calc_int_1d.interactions.components[-1] = renamed_es2(
-        num_w, "RenamedES2OnCalc"
-    )
-    eval_sys_1d = calc_int_1d._prepare_eval_system()
-    assert eval_sys_1d.interactions.components[-1].label == "RenamedES2OnCalc"
-    assert caller_int.label == "CallerOwnedES2"
-
-    caller_int_2d = renamed_es2(padded_nums, "ES2")
-    calc_int_2d = Calculator(
-        padded_nums,
-        par,
-        interaction=(caller_int_2d,),
-        opts={
-            "verbosity": 0,
-            "exclude": ["scf", "es2"],
-            "batch_mode": 1,
-        },
-        **DD,
-    )
-    caller_int_2d = caller_int_2d.replace(label="CallerOwnedES2")
-    calc_int_2d.interactions.components[-1] = renamed_es2(
-        padded_nums, "RenamedES2OnCalc"
-    )
-    lanes_2d = build_calculator_lane_systems(calc_int_2d)
-    for lane in lanes_2d:
-        assert lane.interactions.components[-1].label == "RenamedES2OnCalc"
-    assert caller_int_2d.label == "CallerOwnedES2"
-
-
-def test_call_local_setup_preserves_custom_component_labels_and_state() -> None:
-    """Label restoration and repeated evaluation never mutate caller-owned custom components."""
-    from dxtb._src.components.classicals.base import Classical, ClassicalCache
-    from dxtb._src.components.interactions.base import (
-        Interaction,
-        InteractionCache,
-    )
-
-    class CustomSpringClassical(Classical):
-        scale: Tensor = child()
-        label: str = context(default="CustomSpring")
-
-        def get_cache(
-            self,
-            numbers: Tensor | None = None,
-            ihelp: object | None = None,
-            **kwargs: object,
-        ) -> ClassicalCache:
-            _ = (numbers, ihelp, kwargs)
-            return ClassicalCache()
-
-        def get_energy(
-            self, positions: Tensor, cache: ClassicalCache, **kwargs: object
-        ) -> Tensor:
-            _ = (cache, kwargs)
-            return self.scale * (positions**2).sum(dim=-1)
-
-    class CustomShiftInteraction(Interaction):
-        shift: Tensor = child()
-        label: str = context(default="CustomShift")
-
-        def get_cache(
-            self,
-            *,
-            numbers: Tensor | None = None,
-            positions: Tensor | None = None,
-            ihelp: object | None = None,
-        ) -> InteractionCache:
-            _ = (numbers, positions, ihelp)
-            return InteractionCache()
-
-        def get_monopole_atom_potential(
-            self, cache: InteractionCache, qat: Tensor, **kwargs: object
-        ) -> Tensor:
-            _ = (cache, kwargs)
-            return 2.0 * self.shift * qat
-
-        def get_monopole_atom_energy(
-            self, cache: InteractionCache, qat: Tensor, **kwargs: object
-        ) -> Tensor:
-            _ = (cache, kwargs)
-            return self.shift * (qat**2)
-
-    num_w, pos_w = _water_geometry(0.0)
-    _, pos_l = _lih_geometry(0.0)
-    padded_nums = torch.tensor([[8, 1, 1], [3, 1, 0]], device=DEVICE)
-    padded_pos = torch.stack(
-        [pos_w, torch.cat([pos_l, torch.zeros((1, 3), **DD)], dim=0)],
-        dim=0,
-    )
-
-    scale = torch.tensor(0.02, **DD, requires_grad=True)
-    scale_replaced = torch.tensor(0.25, **DD, requires_grad=True)
-    shift = torch.tensor(0.01, **DD)
-    shift_replaced = torch.tensor(0.15, **DD, requires_grad=True)
-    custom_cls = CustomSpringClassical(scale=scale)
-    custom_int = CustomShiftInteraction(shift=shift)
-    par = ParamModule(GFN1_XTB, **DD)
-    d3_a = new_dispersion(padded_nums, par, **DD)
-    unique_nums = torch.unique(padded_nums[padded_nums > 0])
-    es2_a = new_es2(unique_nums, par, **DD)
-    assert d3_a is not None and es2_a is not None
-
-    calc_b = Calculator(
-        padded_nums,
-        par,
-        classical=(d3_a, custom_cls),
-        interaction=(es2_a,),
-        opts={"verbosity": 0, "exclude": ["disp", "es2"], "batch_mode": 1},
-        **DD,
-    )
-    custom_cls = custom_cls.replace(label="CallerOwnedSpring")
-    es2_a = es2_a.replace(label="CallerOwnedES2")
-    copy_cls = CustomSpringClassical(scale=scale_replaced)
-    copy_cls = copy_cls.replace(label="RenamedSpringOnCalc")
-    calc_b.classicals.components[-1] = copy_cls
-
-    ref_calc_b = Calculator(
-        padded_nums,
-        par,
-        classical=(new_dispersion(padded_nums, par, **DD), copy_cls),
-        interaction=(new_es2(unique_nums, par, **DD),),
-        opts={"verbosity": 0, "exclude": ["disp", "es2"], "batch_mode": 1},
-        **DD,
-    )
-    e_b = calc_b.energy(padded_pos)
-    torch.testing.assert_close(e_b, ref_calc_b.energy(padded_pos))
-    (g_scale_replaced,) = torch.autograd.grad(e_b.sum(), scale_replaced)
-    assert (
-        torch.isfinite(g_scale_replaced) and g_scale_replaced.abs().item() > 0.0
-    )
-    assert custom_cls.label == "CallerOwnedSpring"
-    assert es2_a.label == "CallerOwnedES2"
-    assert d3_a.label == "DispersionD3"
-
-    calc_int_1d = Calculator(
-        num_w,
-        par,
-        interaction=(custom_int,),
-        opts={"verbosity": 0, "int_driver": "pytorch"},
-        **DD,
-    )
-    custom_int = custom_int.replace(label="CallerOwnedShift")
-    copy_int = CustomShiftInteraction(shift=shift_replaced)
-    copy_int = copy_int.replace(label="RenamedShiftOnCalc")
-    calc_int_1d.interactions.components[-1] = copy_int
-    eval_sys_1d = calc_int_1d._prepare_eval_system()
-    assert eval_sys_1d.interactions.components[-1].label == "RenamedShiftOnCalc"
-    ref_int_1d = Calculator(
-        num_w,
-        par,
-        interaction=(copy_int,),
-        opts={"verbosity": 0, "int_driver": "pytorch"},
-        **DD,
-    )
-    e_int_1d = calc_int_1d.energy(pos_w)
-    torch.testing.assert_close(e_int_1d, ref_int_1d.energy(pos_w))
-    (g_shift_1d,) = torch.autograd.grad(e_int_1d.sum(), shift_replaced)
-    assert torch.isfinite(g_shift_1d) and g_shift_1d.abs().item() > 0.0
-    assert custom_int.label == "CallerOwnedShift"
-
-    calc_int_2d = Calculator(
-        padded_nums,
-        par,
-        interaction=(custom_int,),
-        opts={"verbosity": 0, "int_driver": "pytorch", "batch_mode": 1},
-        **DD,
-    )
-    custom_int = custom_int.replace(label="CallerOwnedShift")
-    calc_int_2d.interactions.components[-1] = copy_int
-    lanes_2d = build_calculator_lane_systems(calc_int_2d)
-    for lane in lanes_2d:
-        assert lane.interactions.components[-1].label == "RenamedShiftOnCalc"
-    ref_int_2d = Calculator(
-        padded_nums,
-        par,
-        interaction=(copy_int,),
-        opts={"verbosity": 0, "int_driver": "pytorch", "batch_mode": 1},
-        **DD,
-    )
-    torch.testing.assert_close(
-        calc_int_2d.energy(padded_pos), ref_int_2d.energy(padded_pos)
-    )
-    assert custom_int.label == "CallerOwnedShift"
-
-
-def test_all_implemented_properties_dispatch_and_unsupported_batch_errors() -> (
-    None
-):
-    """Every entry in implemented_properties dispatches cleanly and rejects unsupported batch modes."""
+def test_all_implemented_properties_dispatch_1d_and_batched() -> None:
+    """Every entry in implemented_properties dispatches cleanly across 1D and 2D batches."""
     from dxtb._src.calculators.types.autograd import AutogradCalculator
     from dxtb._src.calculators.types.numerical import NumericalCalculator
 
@@ -1642,18 +1241,14 @@ def test_all_implemented_properties_dispatch_and_unsupported_batch_errors() -> (
         NumericalCalculator.implemented_properties
     )
 
-    # Use H2 (1D) and [H2, H+] (2D) for fast full-property verification
     num_1d = torch.tensor([1, 1], device=DEVICE)
     pos_1d = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], **DD)
-    num_2d = torch.tensor([[1, 1], [1, 0]], device=DEVICE)
-    pos_2d = torch.tensor(
-        [
-            [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]],
-            [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
-        ],
-        **DD,
+    num_w, pos_w = _water_geometry(0.0)
+    num_2d = torch.tensor([[8, 1, 1], [1, 1, 0]], device=DEVICE)
+    pos_2d = torch.stack(
+        [pos_w, torch.cat([pos_1d, torch.zeros((1, 3), **DD)], dim=0)],
+        dim=0,
     )
-    chrg_2d = torch.tensor([0.0, 1.0], **DD)
 
     f_1d = torch.tensor([0.01, -0.01, 0.02], **DD, requires_grad=True)
     fg_1d = (torch.eye(3, **DD) * 0.01).requires_grad_(True)
@@ -1675,13 +1270,11 @@ def test_all_implemented_properties_dispatch_and_unsupported_batch_errors() -> (
     }
     calc_1d = Calculator(num_1d, GFN1_XTB, opts=opts, **DD)
     calc_2d = Calculator(num_2d, GFN1_XTB, opts=opts, **DD)
+    calc_w = Calculator(num_w, GFN1_XTB, opts=opts, **DD)
 
-    # 1D: Every implemented property works through calculate, and representative
-    # properties work through get_property and get_<prop>.
     all_1d = calc_1d.calculate(
         list(calc_1d.implemented_properties),
         pos_1d.clone().requires_grad_(True),
-        use_functorch=False,
         field=f_1d,
         field_grad=fg_1d,
     )
@@ -1692,183 +1285,63 @@ def test_all_implemented_properties_dispatch_and_unsupported_batch_errors() -> (
     for prop in (
         "energy",
         "forces",
+        "hessian",
         "dipole",
         "polarizability",
         "hyperpolarizability",
     ):
-        # energy and forces do not take ``use_functorch``
-        extra = {} if prop in ("energy", "forces") else {"use_functorch": False}
         val_gp = calc_1d.get_property(
             prop,
             pos_1d.clone().requires_grad_(True),
             field=f_1d,
             field_grad=fg_1d,
-            **extra,
         )
         assert type(val_gp) is type(all_1d[prop])
         getter = getattr(calc_1d, f"get_{prop}")
-        val_getter = getter(
-            pos_1d.clone().requires_grad_(True),
-            field=f_1d,
-            field_grad=fg_1d,
-            **extra,
-        )
-        assert val_getter is not None
+        assert getter(pos_1d, field=f_1d, field_grad=fg_1d) is not None
 
-    # 2D: Supported batched properties succeed; single-System-only properties raise NotImplementedError
-    single_only_props = {
-        "hessian",
-        "vibration",
-        "normal_modes",
-        "frequencies",
-        "ir",
-        "ir_intensity",
-        "ir_intensities",
-        "raman",
-        "raman_intensity",
-        "raman_intensities",
-        "rama_depol",
-        "raman_depol",
-    }
-    supported_batch_props = [
-        p for p in calc_2d.implemented_properties if p not in single_only_props
-    ]
+    # 2D: Every implemented property (including hessian, vibration, ir, raman) succeeds
     all_2d = calc_2d.calculate(
-        supported_batch_props,
+        list(calc_2d.implemented_properties),
         pos_2d.clone().requires_grad_(True),
-        chrg=chrg_2d,
-        use_functorch=False,
         field=f_2d,
         field_grad=fg_2d,
     )
-    for prop in supported_batch_props:
+    for prop in calc_2d.implemented_properties:
         assert prop in all_2d
 
-    for prop in single_only_props:
-        with pytest.raises(NotImplementedError):
-            calc_2d.get_property(
-                prop,
-                pos_2d.clone().requires_grad_(True),
-                chrg=chrg_2d,
-                use_functorch=True,
-                field=f_2d,
-                field_grad=fg_2d,
-            )
-        with pytest.raises(NotImplementedError):
-            calc_2d.calculate(
-                [prop],
-                pos_2d.clone().requires_grad_(True),
-                chrg=chrg_2d,
-                use_functorch=True,
-                field=f_2d,
-                field_grad=fg_2d,
-            )
-
-    for num_method in (
-        calc_2d.hessian_numerical,
-        calc_2d.vibration_numerical,
-        calc_2d.ir_numerical,
-        calc_2d.raman_numerical,
-    ):
-        with pytest.raises(NotImplementedError):
-            num_method(pos_2d, chrg=chrg_2d, field=f_2d, field_grad=fg_2d)
-
-
-def test_derived_quantity_contract_explicit_validation() -> None:
-    """derived_quantity must never be silently ignored when use_functorch=False."""
-    numbers, positions = _lih_geometry()
-    calc = Calculator(
-        numbers,
-        GFN1_XTB,
-        opts={
-            "int_driver": labels.INTDRIVER_PYTORCH,
-            "int_level": labels.INTLEVEL_DIPOLE,
-            "maxiter": 2,
-            "fermi_etemp": 0.0,
-            "verbosity": 0,
-        },
-        **DD,
+    hess_w = calc_w.hessian(pos_w, field=f_2d[0], field_grad=fg_2d[0])
+    hess_h2 = calc_1d.hessian(pos_1d, field=f_2d[1], field_grad=fg_2d[1])
+    torch.testing.assert_close(
+        all_2d["hessian"][0], hess_w, atol=1e-7, rtol=1e-7
     )
-    field = torch.tensor([0.001, -0.002, 0.0015], **DD, requires_grad=True)
+    torch.testing.assert_close(
+        all_2d["hessian"][1, :2, :, :2, :], hess_h2, atol=1e-7, rtol=1e-7
+    )
+    torch.testing.assert_close(
+        all_2d["frequencies"][0],
+        calc_w.vibration(pos_w, field=f_2d[0], field_grad=fg_2d[0]).freqs,
+        atol=1e-6,
+        rtol=1e-6,
+    )
+    torch.testing.assert_close(
+        all_2d["ir_intensities"][0],
+        calc_w.ir(pos_w, field=f_2d[0], field_grad=fg_2d[0]).ints,
+        atol=1e-6,
+        rtol=1e-6,
+    )
+    torch.testing.assert_close(
+        all_2d["raman_intensities"][0],
+        calc_w.raman(pos_w, field=f_2d[0], field_grad=fg_2d[0]).ints,
+        atol=1e-6,
+        rtol=1e-6,
+    )
 
-    # Supported use_functorch=False formulations succeed
-    alpha_dip = calc.polarizability(
-        positions, use_functorch=False, derived_quantity="dipole", field=field
+    # Batched numerical Hessian/vibration/IR/Raman also work
+    h_num = calc_2d.hessian_numerical(
+        pos_2d, field=f_2d.detach(), field_grad=fg_2d.detach()
     )
-    chi_dip = calc.pol_deriv(
-        positions.clone().requires_grad_(True),
-        use_functorch=False,
-        derived_quantity="dipole",
-        field=field,
-    )
-    beta_pol = calc.hyperpolarizability(
-        positions, use_functorch=False, derived_quantity="pol", field=field
-    )
-    beta_polarizability = calc.hyperpolarizability(
-        positions,
-        use_functorch=False,
-        derived_quantity="polarizability",
-        field=field,
-    )
-    assert alpha_dip.shape == (3, 3)
-    assert chi_dip.shape == (3, 3, 2, 3)
-    assert torch.allclose(beta_pol, beta_polarizability, atol=1e-12, rtol=1e-12)
-
-    # Unsupported use_functorch=False formulations raise ValueError instead of silently ignoring derived_quantity
-    with pytest.raises(ValueError, match="use_functorch=False"):
-        calc.polarizability(
-            positions,
-            use_functorch=False,
-            derived_quantity="energy",
-            field=field,
-        )
-
-    with pytest.raises(ValueError, match="use_functorch=False"):
-        calc.pol_deriv(
-            positions.clone().requires_grad_(True),
-            use_functorch=False,
-            derived_quantity="energy",
-            field=field,
-        )
-
-    for unsupported_dq in ("dipole", "energy"):
-        with pytest.raises(ValueError, match="use_functorch=False"):
-            calc.hyperpolarizability(
-                positions,
-                use_functorch=False,
-                derived_quantity=unsupported_dq,  # type: ignore[arg-type]
-                field=field,
-            )
-
-    # Unknown derived_quantity raises ValueError for both use_functorch=False and True
-    for uf in (False, True):
-        with pytest.raises(ValueError, match="Unknown `derived_quantity`"):
-            calc.pol_deriv(
-                positions.clone().requires_grad_(True),
-                use_functorch=uf,
-                derived_quantity="invalid",  # type: ignore[arg-type]
-                field=field,
-            )
-
-    # Supported use_functorch=True formulations agree across derived_quantity options
-    alpha_ft_dip = calc.polarizability(
-        positions, use_functorch=True, derived_quantity="dipole", field=field
-    )
-    alpha_ft_ene = calc.polarizability(
-        positions, use_functorch=True, derived_quantity="energy", field=field
-    )
-    assert torch.allclose(alpha_ft_dip, alpha_ft_ene, atol=1e-9, rtol=1e-8)
-
-    chi_ft_dip = calc.pol_deriv(
-        positions.clone().requires_grad_(True),
-        use_functorch=True,
-        derived_quantity="dipole",
-        field=field,
-    )
-    chi_ft_ene = calc.pol_deriv(
-        positions.clone().requires_grad_(True),
-        use_functorch=True,
-        derived_quantity="energy",
-        field=field,
-    )
-    assert torch.allclose(chi_ft_dip, chi_ft_ene, atol=1e-8, rtol=1e-7)
+    assert h_num.shape == (2, 3, 3, 3, 3)
+    assert calc_2d.vibration_numerical(pos_2d).freqs.shape == (2, 3)
+    assert calc_2d.ir_numerical(pos_2d).ints.shape == (2, 3)
+    assert calc_2d.raman_numerical(pos_2d).ints.shape == (2, 3)

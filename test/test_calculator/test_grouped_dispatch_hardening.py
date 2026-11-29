@@ -14,15 +14,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Dispatcher mechanics of grouped-vmap batching.
-
-Structural batch handling (lane deduplication, System classification,
-electron/spin validation of mapped groups, the eager status policy and
-Result packing) must resolve host decisions once per batch or group, not once
-per atom, Result field or lane. On CPU, Python-level tensor-to-host
-conversions (``item``, ``tolist``, ``bool(tensor)``, ...) serve as the proxy
-for CUDA host synchronizations.
-"""
+"""Dispatcher mechanics of BatchPlan and grouped-vmap batching."""
 
 from __future__ import annotations
 
@@ -30,38 +22,44 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
-
-import pytest
-import torch
-from torch.overrides import TorchFunctionMode
-
-from dxtb import GFN1_XTB, Calculator, OutputHandler, ParamModule, labels
-from dxtb._src.calculators import lane_evaluation
-from dxtb._src.calculators import packed_result as pr_mod
-from dxtb._src.calculators.lane_evaluation import evaluate_systems_independently
-from dxtb._src.calculators.packed_result import (
-    build_calculator_lane_systems,
-    evaluate_packed_systems,
-    pack_system_results,
-)
-from dxtb._src.components.classicals import new_dispersion
-from dxtb._src.typing.exceptions import (
-    SCFConvergenceError,
-    SCFConvergenceWarning,
-)
 from test.test_calculator.test_grouped_vmap_batching import (
+    _SETTINGS,
     CH4,
     DTYPE,
     H2,
     H2O,
     NH3,
     TOL,
-    _SETTINGS,
     _calculator,
     _geometry,
     _model,
     _packed_positions,
     _setup,
+)
+
+import pytest
+import torch
+from torch.overrides import TorchFunctionMode
+
+from dxtb import GFN1_XTB, Calculator, OutputHandler, ParamModule, labels
+from dxtb._src.calculators import batch as batch_mod
+from dxtb._src.calculators.batch import (
+    LaneGroup,
+    _enforce_mapped_convergence,
+    _sp_fixed,
+    _validate_group_electrons,
+    build_batch_plan,
+    evaluate_lane_group,
+    evaluate_packed_systems,
+    evaluate_systems_independently,
+    group_lanes,
+    pack_lane_results,
+)
+from dxtb._src.components.classicals import new_dispersion
+from dxtb._src.scf.iterator import get_refocc
+from dxtb._src.typing.exceptions import (
+    SCFConvergenceError,
+    SCFConvergenceWarning,
 )
 
 _HOST_CONVERSIONS = ("item", "tolist", "__bool__", "__int__", "__float__")
@@ -95,28 +93,9 @@ def _count_host_conversions() -> Iterator[Counter]:
                 delattr(torch.Tensor, name)
 
 
-def _old_dedup_partition(calc) -> list[int]:
-    """Lane partition of the scalar-by-scalar key used up to 17b2bfe4."""
-    keys: list[tuple] = []
-    for idx in range(calc.numbers.shape[0]):
-        row = calc.numbers[idx]
-        real = row > 0
-        component_key = tuple(
-            (id(c), tuple(int(x.item()) for x in c.numbers[idx][real]))
-            for c in calc.model.classical
-            if isinstance(getattr(c, "numbers", None), torch.Tensor)
-            and c.numbers.ndim == 2
-        )
-        keys.append((tuple(int(x.item()) for x in row[real]), component_key))
-    return [keys.index(key) for key in keys]
-
-
 def _identity_partition(systems) -> list[int]:
     ids = [id(system) for system in systems]
     return [ids.index(i) for i in ids]
-
-
-# Lane deduplication
 
 
 def _calculator_with_component_numbers(
@@ -153,38 +132,29 @@ def _padded_numbers(compositions) -> torch.Tensor:
     return numbers
 
 
-def test_dedup_key_matches_previous_scalar_key_with_component_numbers() -> None:
-    """Host-resolved keys give the same partition, incl. component numbers."""
+def test_dedup_key_partitions_lanes_with_component_numbers() -> None:
+    """BatchPlan deduplicates identical compositions and separates component overrides."""
     numbers = _padded_numbers((H2O, CH4, H2O, NH3, CH4, H2O))
     calc, d3 = _calculator_with_component_numbers(numbers)
     assert any(c is d3 for c in calc.model.classical)
 
-    systems = build_calculator_lane_systems(calc)
-    assert _identity_partition(systems) == _old_dedup_partition(calc)
+    systems = calc.plan.lane_systems
     assert _identity_partition(systems) == [0, 1, 0, 3, 1, 0]
 
-    # Lanes whose main numbers agree but whose component-owned numbers
-    # differ must not share a System.
     lane_numbers = d3.numbers.clone()
     lane_numbers[5, 1] = 9
-    calc, d3 = _calculator_with_component_numbers(numbers, lane_numbers)
-    systems = build_calculator_lane_systems(calc)
-    assert _identity_partition(systems) == _old_dedup_partition(calc)
-    assert _identity_partition(systems) == [0, 1, 0, 3, 1, 5]
+    calc2, _ = _calculator_with_component_numbers(numbers, lane_numbers)
+    assert _identity_partition(calc2.plan.lane_systems) == [0, 1, 0, 3, 1, 5]
 
 
-def test_dedup_noncontiguous_padding_matches_previous_key() -> None:
-    """Non-contiguous zero slots are skipped exactly as before."""
+def test_interior_zero_padding_is_rejected_at_boundary() -> None:
+    """Non-contiguous interior zero slots raise ValueError at plan creation."""
     numbers = torch.zeros((3, 6), dtype=torch.int64)
     numbers[0, :3] = torch.tensor(H2O)
     numbers[1, [0, 2, 5]] = torch.tensor(H2O)
-    numbers[2, [0, 1, 3, 4, 5]] = torch.tensor(CH4)
-    calc, _ = _calculator_with_component_numbers(numbers)
-
-    systems = build_calculator_lane_systems(calc)
-    assert _identity_partition(systems) == _old_dedup_partition(calc)
-    assert _identity_partition(systems) == [0, 0, 2]
-    assert systems[2].numbers.tolist() == list(CH4)
+    numbers[2, :5] = torch.tensor(CH4)
+    with pytest.raises(ValueError, match="right-padded"):
+        _calculator_with_component_numbers(numbers)
 
 
 class _BoolMaskIndexCounter(TorchFunctionMode):
@@ -206,65 +176,58 @@ class _BoolMaskIndexCounter(TorchFunctionMode):
         return func(*args, **(kwargs or {}))
 
 
-def test_lane_numbers_use_host_slots_without_boolean_masks() -> None:
-    """Lane and component numbers keep the slot order of the former mask."""
-    numbers = torch.zeros((3, 6), dtype=torch.int64)
-    numbers[0, :3] = torch.tensor(H2O)
-    numbers[1, [0, 2, 5]] = torch.tensor(H2O)
-    numbers[2, [0, 1, 3, 4, 5]] = torch.tensor(CH4)
-    calc, d3 = _calculator_with_component_numbers(numbers)
+def test_lane_numbers_slice_prefix_without_boolean_masks() -> None:
+    """Right-padded lane and component numbers slice prefix atoms without bool masks."""
+    numbers = _padded_numbers((H2O, CH4, H2O))
+    par = ParamModule(GFN1_XTB, dtype=DTYPE)
+    d3 = new_dispersion(numbers, par, dtype=DTYPE)
+    assert d3 is not None
+    model = _model(par=par, exclude=["disp"])
+    model = replace(model, classical=(d3,))
 
     with _BoolMaskIndexCounter() as counter:
-        systems = build_calculator_lane_systems(calc)
+        plan = build_batch_plan(
+            numbers, model, dd={"device": numbers.device, "dtype": DTYPE}
+        )
     assert counter.count == 0
-
-    for lane, system in enumerate(systems):
-        real = numbers[lane] > 0
-        assert torch.equal(system.numbers, numbers[lane][real])
-        lane_d3 = [
-            c
-            for c in system.classicals.components
-            if isinstance(getattr(c, "numbers", None), torch.Tensor)
-            and c.label == d3.label
-        ]
-        assert len(lane_d3) == 1
-        assert torch.equal(lane_d3[0].numbers, d3.numbers[lane][real])
+    for lane, system in enumerate(plan.lane_systems):
+        nat = plan.nats[lane]
+        assert torch.equal(system.numbers, numbers[lane, :nat])
 
 
 def test_dedup_host_conversions_do_not_scale_with_batch_or_atoms() -> None:
-    """Lane deduplication transfers the numbers in bulk, not per atom."""
+    """BatchPlan construction transfers numbers in bulk, not per atom."""
     counts = []
+    model = _model()
     for batch in (2, 12):
-        calc, _ = _calculator_with_component_numbers(
-            _padded_numbers((CH4,) * batch)
-        )
+        nums = _padded_numbers((CH4,) * batch)
         with _count_host_conversions() as counter:
-            systems = build_calculator_lane_systems(calc)
-        assert len({id(s) for s in systems}) == 1
+            plan = build_batch_plan(
+                nums, model, dd={"device": nums.device, "dtype": DTYPE}
+            )
+        assert len({id(s) for s in plan.lane_systems}) == 1
         counts.append(dict(counter))
     assert counts[0] == counts[1]
-
-
-# Classification and validation
 
 
 def test_each_distinct_system_is_classified_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Six lanes over three Systems need three eligibility decisions."""
+    """Six lanes over three Systems need three vmap-eligibility checks at init."""
     calls: list[int] = []
-    original = lane_evaluation.can_vmap_system
+    original = batch_mod._vmap_eligible_no_raise
 
     def counting(system):
         calls.append(id(system))
         return original(system)
 
-    monkeypatch.setattr(lane_evaluation, "can_vmap_system", counting)
+    monkeypatch.setattr(batch_mod, "_vmap_eligible_no_raise", counting)
     compositions = (H2O, CH4, H2O, NH3, H2O, CH4)
     calc = _calculator(compositions)
+    assert len(calls) == 3 and len(set(calls)) == 3
+    calls.clear()
     calc.singlepoint(_packed_positions(compositions, range(6)))
-    assert len(calls) == 3
-    assert len(set(calls)) == 3
+    assert calls == []
 
 
 def test_direct_independent_evaluation_still_validates() -> None:
@@ -273,8 +236,6 @@ def test_direct_independent_evaluation_still_validates() -> None:
     with pytest.raises(ValueError, match="Fermi maxiter"):
         evaluate_systems_independently((system,), (_geometry(H2O, 0),))
 
-
-# Electron/spin validation of mapped groups
 
 _ELECTRON_CASES = [
     (0.0, 0.0),
@@ -293,27 +254,33 @@ _ELECTRON_CASES = [
 def test_group_electron_rules_match_single_system_rules() -> None:
     """The grouped decision equals the eager single-System check per lane."""
     system = _setup(_model(), H2O)
+    assert system.h0_setup is not None
     expected_invalid = []
     for lane, (charge, spin) in enumerate(_ELECTRON_CASES):
         try:
-            lane_evaluation._validate_electrons(
-                system,
+            get_refocc(
+                system.h0_setup.refocc,
                 torch.tensor(charge, dtype=DTYPE),
                 torch.tensor(spin, dtype=DTYPE),
+                system.ihelp,
+                validate_spin=True,
             )
         except ValueError:
             expected_invalid.append(lane)
-    assert expected_invalid  # the case list covers invalid lanes
+    assert expected_invalid
 
-    # Validate every single-lane prefix: the first failing lane is reported.
+    chrg_b = torch.tensor([c for c, _ in _ELECTRON_CASES], dtype=DTYPE)
+    spin_b = torch.tensor([s for _, s in _ELECTRON_CASES], dtype=DTYPE)
     for lane in range(len(_ELECTRON_CASES)):
-        group = lane_evaluation.LaneGroup(
-            system=system, source_ids=(lane,), use_vmap=True
+        group = LaneGroup(
+            system=system,
+            lane_indices=(lane,),
+            index_tensor=torch.tensor([lane], dtype=torch.int64),
+            nat=3,
+            use_vmap=True,
         )
-        charges = [torch.tensor(c, dtype=DTYPE) for c, _ in _ELECTRON_CASES]
-        spins = [torch.tensor(s, dtype=DTYPE) for _, s in _ELECTRON_CASES]
         try:
-            lane_evaluation._validate_group_electrons(group, charges, spins)
+            _validate_group_electrons(group, chrg_b, spin_b)
             raised = False
         except ValueError:
             raised = True
@@ -323,9 +290,10 @@ def test_group_electron_rules_match_single_system_rules() -> None:
 def test_group_electron_validation_reports_first_invalid_source_lane() -> None:
     """Mixed valid/invalid lanes raise the eager error of the first one."""
     system = _setup(_model(), H2O)
+    assert system.h0_setup is not None
     positions = tuple(_geometry(H2O, seed) for seed in range(5))
-    charges = (0.0, 0.5, 1.0, 0.0, 0.0)
-    spins = (0.0, 0.0, 0.0, 1.0, 0.0)  # lanes 2 and 3 violate parity
+    charges = torch.tensor([0.0, 0.5, 1.0, 0.0, 0.0], dtype=DTYPE)
+    spins = torch.tensor([0.0, 0.0, 0.0, 1.0, 0.0], dtype=DTYPE)
 
     with pytest.raises(ValueError) as excinfo:
         evaluate_packed_systems(
@@ -334,10 +302,12 @@ def test_group_electron_validation_reports_first_invalid_source_lane() -> None:
     assert getattr(excinfo.value, "source_id", None) == 2
 
     with pytest.raises(ValueError) as reference:
-        lane_evaluation._validate_electrons(
-            system,
+        get_refocc(
+            system.h0_setup.refocc,
             torch.tensor(1.0, dtype=DTYPE),
             torch.tensor(0.0, dtype=DTYPE),
+            system.ihelp,
+            validate_spin=True,
         )
     assert str(excinfo.value) == str(reference.value)
 
@@ -345,8 +315,8 @@ def test_group_electron_validation_reports_first_invalid_source_lane() -> None:
         evaluate_packed_systems(
             (system,) * 3,
             positions[:3],
-            chrg=(0.0, 0.0, 0.0),
-            spin=(0.0, 2.0, 10.0),
+            chrg=torch.zeros(3, dtype=DTYPE),
+            spin=torch.tensor([0.0, 2.0, 10.0], dtype=DTYPE),
         )
     assert getattr(excinfo.value, "source_id", None) == 2
 
@@ -354,25 +324,21 @@ def test_group_electron_validation_reports_first_invalid_source_lane() -> None:
 def test_valid_groups_need_no_per_lane_electron_checks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Valid groups (spin None or explicit) never run per-lane checks."""
+    """Valid groups never invoke per-lane get_refocc error formatting."""
     calls: list[int] = []
-    original = lane_evaluation._validate_electrons
+    original = batch_mod.get_refocc
 
     def counting(*args, **kwargs):
         calls.append(1)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(lane_evaluation, "_validate_electrons", counting)
+    monkeypatch.setattr(batch_mod, "get_refocc", counting)
     system = _setup(_model(), H2O)
     positions = tuple(_geometry(H2O, seed) for seed in range(3))
-    for spin in (None, (0.0, 2.0, 0.0)):
-        evaluate_packed_systems(
-            (system,) * 3, positions, chrg=(0.0, 0.0, 0.5), spin=spin
-        )
+    chrg = torch.tensor([0.0, 0.0, 0.5], dtype=DTYPE)
+    for spin in (None, torch.tensor([0.0, 2.0, 0.0], dtype=DTYPE)):
+        evaluate_packed_systems((system,) * 3, positions, chrg=chrg, spin=spin)
     assert calls == []
-
-
-# Eager status policy of mapped groups
 
 
 @pytest.mark.parametrize("force", [False, True])
@@ -390,7 +356,9 @@ def test_mapped_nonconvergence_policy_per_lane(force: bool) -> None:
         assert getattr(excinfo.value, "source_id", None) == 0
         assert OutputHandler.warnings == []
     else:
-        evaluate_packed_systems((system,) * 3, positions, eager_status_policy=True)
+        evaluate_packed_systems(
+            (system,) * 3, positions, eager_status_policy=True
+        )
         assert [w[1] for w in OutputHandler.warnings] == [
             SCFConvergenceWarning
         ] * 3
@@ -402,30 +370,22 @@ def test_mapped_failure_status_raises_with_source_id() -> None:
     system = _setup(_model(), H2)
     positions = tuple(_geometry(H2, seed) for seed in range(3))
 
-    # Reference: the same lane evaluated by the eager singleton route.
     with pytest.raises(ValueError) as reference:
         evaluate_packed_systems(
-            (system,), positions[:1], chrg=(-6.5,), eager_status_policy=True
+            (system,),
+            positions[:1],
+            chrg=torch.tensor([-6.5], dtype=DTYPE),
+            eager_status_policy=True,
         )
     with pytest.raises(ValueError) as excinfo:
         evaluate_packed_systems(
             (system,) * 3,
             positions,
-            chrg=(0.0, -6.5, -6.5),
+            chrg=torch.tensor([0.0, -6.5, -6.5], dtype=DTYPE),
             eager_status_policy=True,
         )
     assert str(excinfo.value) == str(reference.value)
     assert getattr(excinfo.value, "source_id", None) == 1
-
-
-# Failure ordering across interleaved groups
-#
-# Execution groups run in order of their first source lane; within a group,
-# validation and status inspection follow source order. A failure in an
-# earlier-starting group is therefore raised before a failure at a smaller
-# source id of a later group. This matches the canonical bucketed route and
-# is the documented contract; global first-failing-source order is not
-# promised.
 
 
 def test_interleaved_electron_failure_follows_group_order() -> None:
@@ -437,18 +397,23 @@ def test_interleaved_electron_failure_follows_group_order() -> None:
         _geometry(H2O if s is system_a else NH3, lane)
         for lane, s in enumerate(systems)
     )
-    spins = (0.0, 0.0, 0.0, 0.0)
+    spins = torch.zeros(4, dtype=DTYPE)
 
     with pytest.raises(ValueError) as excinfo:
         evaluate_packed_systems(
-            systems, positions, chrg=(0.0, 1.0, 1.0, 0.0), spin=spins
+            systems,
+            positions,
+            chrg=torch.tensor([0.0, 1.0, 1.0, 0.0], dtype=DTYPE),
+            spin=spins,
         )
     assert getattr(excinfo.value, "source_id", None) == 2
 
-    # Only the later group is invalid: its first invalid lane is reported.
     with pytest.raises(ValueError) as excinfo:
         evaluate_packed_systems(
-            systems, positions, chrg=(0.0, 1.0, 0.0, 1.0), spin=spins
+            systems,
+            positions,
+            chrg=torch.tensor([0.0, 1.0, 0.0, 1.0], dtype=DTYPE),
+            spin=spins,
         )
     assert getattr(excinfo.value, "source_id", None) == 1
 
@@ -466,17 +431,16 @@ def test_interleaved_fermi_failure_follows_group_order() -> None:
         evaluate_packed_systems(
             systems,
             positions,
-            chrg=(0.0, -8.5, -6.5, 0.0),
+            chrg=torch.tensor([0.0, -8.5, -6.5, 0.0], dtype=DTYPE),
             eager_status_policy=True,
         )
     assert getattr(excinfo.value, "source_id", None) == 2
 
-    # Lane 1 fails on its own as well; group order alone decides.
     with pytest.raises(ValueError) as excinfo:
         evaluate_packed_systems(
             systems,
             positions,
-            chrg=(0.0, -8.5, 0.0, 0.0),
+            chrg=torch.tensor([0.0, -8.5, 0.0, 0.0], dtype=DTYPE),
             eager_status_policy=True,
         )
     assert getattr(excinfo.value, "source_id", None) == 1
@@ -501,23 +465,24 @@ def test_group_status_inspection_is_one_host_decision() -> None:
     system = _setup(_model(maxiter=1), H2O)
     counts = []
     for batch in (2, 6):
-        positions = tuple(_geometry(H2O, seed) for seed in range(batch))
-        (group,) = lane_evaluation.group_lanes(
-            (system,) * batch, [None] * batch, [None] * batch, [None] * batch
+        positions = torch.stack(
+            [_geometry(H2O, seed) for seed in range(batch)], dim=0
         )
+        (group,) = group_lanes((system,) * batch)
         assert group.use_vmap
-        lanes = lane_evaluation.evaluate_lane_group(
+        mapped = evaluate_lane_group(
             group,
+            _sp_fixed,
             positions,
-            [torch.tensor(0.0, dtype=DTYPE)] * batch,
-            [None] * batch,
-            [None] * batch,
-            [None] * batch,
+            torch.zeros(batch, dtype=DTYPE),
+            None,
+            None,
+            None,
         )
         OutputHandler.clear_warnings()
         with _count_host_conversions() as counter:
-            pr_mod._enforce_eager_status_policy(
-                lanes, system, tuple(range(batch))
+            _enforce_mapped_convergence(
+                mapped.converged, system, tuple(range(batch))
             )
         assert len(OutputHandler.warnings) == batch
         OutputHandler.clear_warnings()
@@ -535,61 +500,41 @@ def test_mapped_dispatch_host_conversions_do_not_scale_with_group_size() -> (
         calc = _calculator((H2O,) * batch)
         positions = _packed_positions((H2O,) * batch, range(batch))
         spin = torch.zeros(batch, dtype=DTYPE)
-        calc.singlepoint(positions, spin=spin)  # warm up lazy imports
+        calc.singlepoint(positions, spin=spin)
         with _count_host_conversions() as counter:
             calc.singlepoint(positions, spin=spin)
         counts.append(dict(counter))
     assert counts[0] == counts[1]
 
 
-# Result packing
-
-
-def _lane_results():
+def test_packing_right_pads_atoms_and_preserves_gradients() -> None:
+    """pack_lane_results right-pads heterogeneous lanes with exact gradients."""
     model = _model()
     systems = (_setup(model, H2O), _setup(model, CH4), _setup(model, H2O))
     positions = (_geometry(H2O, 0), _geometry(CH4, 0), _geometry(H2O, 1))
-    return evaluate_systems_independently(systems, positions)
+    results = evaluate_systems_independently(systems, positions)
 
-
-def _masks(target: int) -> tuple[torch.Tensor, ...]:
-    prefix = torch.arange(target) < 3
-    scattered = torch.zeros(target, dtype=torch.bool)
-    scattered[[0, 1, 3, 4, 6]] = True
-    other = torch.zeros(target, dtype=torch.bool)
-    other[[1, 4, 6]] = True
-    return prefix, scattered, other
-
-
-def test_packing_places_prefix_and_noncontiguous_atoms_with_gradients() -> None:
-    """One gather placement handles both mask kinds, incl. derivatives."""
-    results = _lane_results()
     target = 7
-    masks = _masks(target)
     leaves = [r.energy.detach().clone().requires_grad_(True) for r in results]
     dipoles = [
         torch.randn((r.energy.shape[-1], 3), dtype=DTYPE, requires_grad=True)
         for r in results
     ]
     lanes = [
-        replace(
-            r,
-            energy=e,
-            charges=replace(r.charges, dipole=d),
-        )
+        replace(r, energy=e, charges=replace(r.charges, dipole=d))
         for r, e, d in zip(results, leaves, dipoles)
     ]
 
-    packed = pack_system_results(lanes, target_atoms=target, atom_masks=masks)
-
-    for lane, (mask, e, d) in enumerate(zip(masks, leaves, dipoles)):
+    packed = pack_lane_results(lanes, target_atoms=target)
+    for lane, (e, d) in enumerate(zip(leaves, dipoles)):
+        nat = e.shape[-1]
         expected = torch.zeros(target, dtype=DTYPE)
-        expected[mask] = e.detach()
+        expected[:nat] = e.detach()
         torch.testing.assert_close(packed.energy[lane], expected, **TOL)
-        expected_dipole = torch.zeros((target, 3), dtype=DTYPE)
-        expected_dipole[mask] = d.detach()
+        expected_dip = torch.zeros((target, 3), dtype=DTYPE)
+        expected_dip[:nat] = d.detach()
         torch.testing.assert_close(
-            packed.charges.dipole[lane], expected_dipole, **TOL
+            packed.charges.dipole[lane], expected_dip, **TOL
         )
 
     weights = torch.randn(packed.energy.shape, dtype=DTYPE)
@@ -598,22 +543,9 @@ def test_packing_places_prefix_and_noncontiguous_atoms_with_gradients() -> None:
         dipole_weights * packed.charges.dipole
     ).sum()
     grads = torch.autograd.grad(objective, [*leaves, *dipoles])
-    for lane, mask in enumerate(masks):
-        torch.testing.assert_close(grads[lane], weights[lane, mask], **TOL)
+    for lane, e in enumerate(leaves):
+        nat = e.shape[-1]
+        torch.testing.assert_close(grads[lane], weights[lane, :nat], **TOL)
         torch.testing.assert_close(
-            grads[3 + lane], dipole_weights[lane, mask], **TOL
+            grads[3 + lane], dipole_weights[lane, :nat], **TOL
         )
-
-
-def test_packing_mask_resolution_is_one_host_decision() -> None:
-    """Atom masks are inspected once, not per lane and per Result field."""
-    results = _lane_results()
-    masks = _masks(7)
-    counts = []
-    for repeat in (1, 3):
-        lanes = list(results) * repeat
-        lane_masks = masks * repeat
-        with _count_host_conversions() as counter:
-            pack_system_results(lanes, target_atoms=7, atom_masks=lane_masks)
-        counts.append(dict(counter))
-    assert counts[0] == counts[1]

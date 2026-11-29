@@ -73,23 +73,24 @@ def test_energy_keepdim_and_singlepoint_options() -> None:
 
 
 def test_calculate_gives_each_property_its_keyword_arguments() -> None:
-    """``use_functorch`` reaches the Hessian, not the single point."""
+    """``matrix`` reaches the Hessian, not the single point."""
     calc, positions = _calc()
     values = calc.calculate(
         ["energy", "charges", "hessian"],
         positions.clone().requires_grad_(True),
-        use_functorch=False,
+        matrix=True,
         keepdim=True,
     )
     assert values["energy"].shape == (1,)
-    assert values["hessian"].shape == (2, 3, 2, 3)
+    assert values["hessian"].shape == (6, 6)
 
 
 @pytest.mark.parametrize(
     "properties,name",
     [
         (["energy"], "typo"),
-        (["energy", "charges"], "use_functorch"),
+        (["energy", "charges"], "matrix"),
+        (["hessian"], "use_functorch"),
         (["dipole"], "keepdim"),
     ],
 )

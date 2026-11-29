@@ -14,7 +14,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Immutable ``Node`` containers, input validation, and multipole row packing for SCF."""
+"""Immutable ``Node`` containers, boundary validation, and multipole row packing for SCF."""
 
 from __future__ import annotations
 
@@ -78,26 +78,24 @@ __all__ = [
     "restore_layout_padding",
     "scf_interactions_eligible",
     "setup_scf_inputs",
+    "setup_scf_inputs_core",
     "unpack_charges",
     "unpack_potential",
     "validate_scf_interactions",
 ]
 
 _SQRT2 = math.sqrt(2.0)
-_QUAD_WEIGHT_FACTORS = (1.0, _SQRT2, 1.0, _SQRT2, _SQRT2, 1.0)
+_QUAD_WEIGHTS = (1.0, _SQRT2, 1.0, _SQRT2, _SQRT2, 1.0)
 
 
 @dataclass(frozen=True)
 class _PackedLayout:
-    """Row shapes of a packed monopole/dipole/quadrupole iterate."""
-
     mono_shape: tuple[int, ...]
     dipole_shape: tuple[int, ...] | None = None
     quadrupole_shape: tuple[int, ...] | None = None
 
     @property
     def shapes(self) -> tuple[tuple[int, ...], ...]:
-        """Return the active component shapes in row order."""
         pts = (self.mono_shape, self.dipole_shape, self.quadrupole_shape)
         return tuple(s for s in pts if s is not None)
 
@@ -186,11 +184,10 @@ class SCFResult(Node):
     residual: Tensor = child()
 
 
-def _is_valid_spin_list(items: list[object]) -> bool:
-    """Return whether nested list elements are numeric non-boolean spin values."""
+def _valid_spin_list(items: list[object]) -> bool:
     return all(
         (
-            _is_valid_spin_list(x)
+            _valid_spin_list(x)
             if isinstance(x, list)
             else isinstance(x, (int, float)) and not isinstance(x, bool)
         )
@@ -198,35 +195,28 @@ def _is_valid_spin_list(items: list[object]) -> bool:
     )
 
 
-def _check_scf_tensor(
+def _chk_tensor(
     name: str,
-    tensor: object,
+    t: object,
     dev: torch.device,
-    dtype: torch.dtype | None,
-    expected_shape: tuple[int, ...] | None = None,
+    dt: torch.dtype | None,
+    shp: tuple[int, ...] | None = None,
 ) -> None:
-    """Validate device, dtype, and optional shape of one SCF input tensor."""
-    if not isinstance(tensor, Tensor):
+    if not isinstance(t, Tensor):
         raise TypeError(f"SCFInputs '{name}' must be a Tensor.")
-    if tensor.device != dev:
+    if t.device != dev:
         raise DeviceError(
-            f"Device mismatch: numbers is on '{dev}', but '{name}' is on '{tensor.device}'."
+            f"Device mismatch: numbers on '{dev}', '{name}' on '{t.device}'."
         )
-    if dtype is None:
-        if (
-            tensor.is_floating_point()
-            or tensor.is_complex()
-            or tensor.dtype is torch.bool
-        ):
+    if dt is None:
+        if t.is_floating_point() or t.is_complex() or t.dtype is torch.bool:
             raise TypeError(f"SCFInputs '{name}' must have an integer dtype.")
-    elif tensor.dtype != dtype:
+    elif t.dtype != dt:
         raise DtypeError(
-            f"Dtype mismatch: expected '{dtype}', but '{name}' has dtype '{tensor.dtype}'."
+            f"Dtype mismatch: expected '{dt}', '{name}' has '{t.dtype}'."
         )
-    if expected_shape is not None and tuple(tensor.shape) != expected_shape:
-        raise ValueError(
-            f"SCFInputs '{name}' shape {tuple(tensor.shape)} does not match {expected_shape}."
-        )
+    if shp is not None and tuple(t.shape) != shp:
+        raise ValueError(f"SCFInputs '{name}' shape {tuple(t.shape)} != {shp}.")
 
 
 def _validate_scf_preamble(
@@ -239,11 +229,10 @@ def _validate_scf_preamble(
     chrg: object = None,
     spin: object = None,
 ) -> tuple[torch.device, torch.dtype, tuple[int, ...], int, int, int]:
-    """Validate structural shapes, device, and dtype of SCF entry inputs."""
     if not isinstance(numbers, Tensor) or numbers.numel() == 0:
         raise ValueError("SCFInputs require a non-empty atomic-number tensor.")
     dev = numbers.device
-    _check_scf_tensor("numbers", numbers, dev, None)
+    _chk_tensor("numbers", numbers, dev, None)
     if not isinstance(ihelp, IndexHelper):
         raise TypeError("SCFInputs requires an IndexHelper.")
     if any(
@@ -272,28 +261,24 @@ def _validate_scf_preamble(
         integrals.hcore is None or integrals.overlap is None
     ):
         raise ValueError("SCFInputs require hcore and overlap integrals.")
-    anchor = (
+    anc = (
         integrals.hcore
         if integrals is not None
         else (positions if positions is not None else refocc)
     )
-    if not isinstance(anchor, Tensor) or not anchor.is_floating_point():
+    if not isinstance(anc, Tensor) or not anc.is_floating_point():
         raise TypeError("SCFInputs floating inputs must have a floating dtype.")
-    fdtype = anchor.dtype
+    fdt = anc.dtype
 
     if refocc is not None:
-        _check_scf_tensor("refocc", refocc, dev, fdtype)
+        _chk_tensor("refocc", refocc, dev, fdt)
         nus = ihelp.unique_angular.shape[-1]
         if tuple(refocc.shape) not in ((nus,), (*b, nus)):
             raise ValueError("SCFInputs 'refocc' shape is incompatible.")
-    for name, val, shapes in (
-        ("chrg", chrg, ((), (1,)) if not b else ((*b, 1),)),
-        ("spin", spin, ((*b, 1),)),
-    ):
+    c_shps = ((), (1,)) if not b else ((*b, 1),)
+    for name, val, shps in (("chrg", chrg, c_shps), ("spin", spin, ((*b, 1),))):
         if val is None or (
-            name == "spin"
-            and isinstance(val, list)
-            and _is_valid_spin_list(val)
+            name == "spin" and isinstance(val, list) and _valid_spin_list(val)
         ):
             continue
         if (
@@ -304,105 +289,174 @@ def _validate_scf_preamble(
             raise TypeError(
                 f"SCFInputs '{name}' must be a real numeric tensor."
             )
-        _check_scf_tensor(name, val, dev, val.dtype)
-        if tuple(val.shape) not in shapes:
+        _chk_tensor(name, val, dev, val.dtype)
+        if tuple(val.shape) not in shps:
             raise ValueError(f"SCFInputs '{name}' shape is incompatible.")
     if positions is not None:
-        _check_scf_tensor("positions", positions, dev, fdtype, (*b, nat, 3))
+        _chk_tensor("positions", positions, dev, fdt, (*b, nat, 3))
     if integrals is not None:
-        for name, t, shp in (
+        ispecs = (
             ("hcore", integrals.hcore, (*b, nao, nao)),
             ("overlap", integrals.overlap, (*b, nao, nao)),
             ("dipole", integrals.dipole, (*b, 3, nao, nao)),
             ("quadrupole", integrals.quadrupole, (*b, 6, nao, nao)),
-        ):
+        )
+        for name, t, shp in ispecs:
             if t is not None:
-                _check_scf_tensor(name, t, dev, fdtype, shp)
-    return dev, fdtype, b, nat, nsh, nao
+                _chk_tensor(name, t, dev, fdt, shp)
+    return dev, fdt, b, nat, nsh, nao
 
 
 def _build_entries(
     interactions: InteractionList,
     data: InteractionListCache,
     dev: torch.device,
-    fdtype: torch.dtype,
+    fdt: torch.dtype,
     b: tuple[int, ...],
     nat: int,
     nsh: int,
 ) -> tuple[InteractionEntry, ...]:
-    """Validate interaction caches and pair each component with its cache."""
-    fixed_specs = {
-        AES2Cache: (
-            "aes2",
-            (
-                ("dkernel", (nat, 1)),
-                ("qkernel", (nat, 1)),
-                ("amat_sd", (nat, nat, 3)),
-                ("amat_dd", (nat, nat, 3, 3)),
-                ("amat_sq", (nat, nat, 6)),
-            ),
-        ),
+    aes_f = (
+        ("dkernel", (nat, 1)),
+        ("qkernel", (nat, 1)),
+        ("amat_sd", (nat, nat, 3)),
+        ("amat_dd", (nat, nat, 3, 3)),
+        ("amat_sq", (nat, nat, 6)),
+    )
+    ef_f = (("vat", (nat,)), ("vdp", (nat, 3)))
+    efg_f = (*ef_f, ("vqp", (nat, 6)))
+    fixed = {
+        AES2Cache: ("aes2", aes_f),
         GeneralizedBornCache: ("generalized_born", (("mat", (nat, nat)),)),
-        ElectricFieldCache: (
-            "electric_field",
-            (("vat", (nat,)), ("vdp", (nat, 3))),
-        ),
-        ElectricFieldGradCache: (
-            "electric_field_grad",
-            (("vat", (nat,)), ("vdp", (nat, 3)), ("vqp", (nat, 6))),
-        ),
+        ElectricFieldCache: ("electric_field", ef_f),
+        ElectricFieldGradCache: ("electric_field_grad", efg_f),
     }
-    entries: list[InteractionEntry] = []
+    out: list[InteractionEntry] = []
     for comp in interactions.components:
         cache = data[comp.label]
         if isinstance(cache, ES2Cache):
             d = nsh if cache.shell_resolved else nat
-            _check_scf_tensor("es2.mat", cache.mat, dev, fdtype, (*b, d, d))
+            _chk_tensor("es2.mat", cache.mat, dev, fdt, (*b, d, d))
         elif isinstance(cache, ES3Cache):
             d = nsh if cache.shell_resolved else nat
-            _check_scf_tensor("es3.hd", cache.hd, dev, fdtype, (*b, d))
-        elif type(cache) in fixed_specs:
-            pfx, fields = fixed_specs[type(cache)]
-            for fn, fs in fields:
-                _check_scf_tensor(
-                    f"{pfx}.{fn}", getattr(cache, fn), dev, fdtype, (*b, *fs)
+            _chk_tensor("es3.hd", cache.hd, dev, fdt, (*b, d))
+        elif type(cache) in fixed:
+            pfx, flds = fixed[type(cache)]
+            for fn, fs in flds:
+                _chk_tensor(
+                    f"{pfx}.{fn}", getattr(cache, fn), dev, fdt, (*b, *fs)
                 )
         elif isinstance(cache, DispersionD4SCCache):
             rc6 = getattr(cache.model, "rc6", None)
-            _check_scf_tensor("d4sc.model.rc6", rc6, dev, fdtype)
+            _chk_tensor("d4sc.model.rc6", rc6, dev, fdt)
             assert isinstance(rc6, Tensor)
             if rc6.ndim != len(b) + 4 or rc6.shape[-2] != rc6.shape[-1]:
                 raise ValueError("SCFInputs 'd4sc.model.rc6' invalid.")
             nr = int(rc6.shape[-1])
-            _check_scf_tensor(
+            _chk_tensor(
                 "d4sc.model.numbers", cache.model.numbers, dev, None, (*b, nat)
             )
-            _check_scf_tensor(
-                "d4sc.model.rc6", rc6, dev, fdtype, (*b, nat, nat, nr, nr)
-            )
-            for leaf in pytree.tree_leaves(cache.model):
-                if isinstance(leaf, Tensor):
-                    dt = fdtype if leaf.is_floating_point() else leaf.dtype
-                    _check_scf_tensor("d4sc.model", leaf, dev, dt)
-            _check_scf_tensor("d4sc.cn", cache.cn, dev, fdtype, (*b, nat))
-            _check_scf_tensor(
-                "d4sc.dispmat",
-                cache.dispmat,
-                dev,
-                fdtype,
-                (*b, nat, nat, nr, nr),
+            _chk_tensor("d4sc.model.rc6", rc6, dev, fdt, (*b, nat, nat, nr, nr))
+            for lf in pytree.tree_leaves(cache.model):
+                if isinstance(lf, Tensor):
+                    _chk_tensor(
+                        "d4sc.model",
+                        lf,
+                        dev,
+                        fdt if lf.is_floating_point() else lf.dtype,
+                    )
+            _chk_tensor("d4sc.cn", cache.cn, dev, fdt, (*b, nat))
+            _chk_tensor(
+                "d4sc.dispmat", cache.dispmat, dev, fdt, (*b, nat, nat, nr, nr)
             )
         else:
             validate_setup_data(comp, cache)
-            for leaf in pytree.tree_leaves((comp, cache)):
-                if isinstance(leaf, Tensor):
-                    if leaf.is_complex():
+            for lf in pytree.tree_leaves((comp, cache)):
+                if isinstance(lf, Tensor):
+                    if lf.is_complex():
                         raise TypeError(
                             f"SCFInputs '{comp.label}' must not be complex."
                         )
-                    _check_scf_tensor(comp.label, leaf, dev, leaf.dtype)
-        entries.append(InteractionEntry(component=comp, cache=cache))
-    return tuple(entries)
+                    _chk_tensor(comp.label, lf, dev, lf.dtype)
+        out.append(InteractionEntry(component=comp, cache=cache))
+    return tuple(out)
+
+
+def setup_scf_inputs_core(
+    numbers: Tensor,
+    integrals: IntegralMatrices,
+    n0: Tensor,
+    occupation: Tensor,
+    nel: Tensor,
+    entries: tuple[InteractionEntry, ...],
+    ihelp: IndexHelper,
+    config: ConfigSCF,
+) -> SCFInputs:
+    """Compute ``S^{-1/2}`` and build ``SCFInputs`` from pre-validated inputs."""
+    assert integrals.hcore is not None and integrals.overlap is not None
+    fdt = integrals.hcore.dtype
+    b, nat, nao = tuple(numbers.shape[:-1]), numbers.shape[-1], n0.shape[-1]
+
+    omask = ihelp.spread_shell_to_orbital(ihelp.orbitals_per_shell).to(
+        torch.bool
+    )
+    ovlp = torch.where(
+        omask[..., :, None] & omask[..., None, :], integrals.overlap, 0.0
+    ) + torch.diag_embed((~omask).to(fdt))
+    inv_chol = symmetric_inverse_sqrt(ovlp)
+
+    fermi: FermiSettings | None = None
+    if config.fermi.etemp > 0.0:
+        kt_val = float(config.fermi.etemp) * KELVIN2AU
+        eps = torch.finfo(fdt).eps
+        dflt_d = (
+            fdt != torch.float64
+            and config.fermi.diff_order == defaults.FERMI_DIFF_ORDER
+        )
+        d_ord = (
+            min(config.fermi.diff_order, 3)
+            if dflt_d
+            else int(config.fermi.diff_order)
+        )
+        thr = (
+            min(eps**0.5, 1e5 * eps, 1e-4)
+            if config.fermi.thresh is None
+            else float(config.fermi.thresh)
+        )
+        kt_t = integrals.hcore.new_tensor(kt_val)
+        fermi = FermiSettings(
+            kt=kt_t,
+            smear=kt_val >= 3.0e-7,
+            maxiter=config.fermi.maxiter,
+            threshold=thr,
+            diff_order=d_ord,
+            partition=config.fermi.partition,
+        )
+
+    ds = (
+        None
+        if integrals.dipole is None
+        else (*b, nat, integrals.dipole.shape[-3])
+    )
+    qs = (
+        None
+        if integrals.quadrupole is None
+        else (*b, nat, integrals.quadrupole.shape[-3])
+    )
+    lay = ChargeLayout((*b, nao), ds, qs)
+    return SCFInputs(
+        numbers=numbers,
+        index=ihelp,
+        integrals=integrals,
+        n0=n0,
+        nel=nel,
+        occupation=occupation,
+        interactions=entries,
+        charge_layout=lay,
+        inverse_cholesky=inv_chol,
+        orbital_mask=omask,
+        fermi_settings=fermi,
+    )
 
 
 def setup_scf_inputs(
@@ -416,84 +470,29 @@ def setup_scf_inputs(
     ihelp: IndexHelper,
     config: ConfigSCF,
 ) -> SCFInputs:
-    """Validate inputs, compute ``S^{-1/2}``, and build an immutable ``SCFInputs``."""
+    """Validate inputs, compute ``S^{-1/2}``, and build ``SCFInputs``."""
     if config.fermi.etemp < 0.0:
         raise ValueError("Electronic temperature must be non-negative.")
     if config.fermi.maxiter < 0:
         raise ValueError("Fermi maxiter must be non-negative.")
     validate_scf_interactions(interactions)
-    dev, fdtype, b, nat, nsh, nao = _validate_scf_preamble(
+    dev, fdt, b, nat, nsh, nao = _validate_scf_preamble(
         numbers, ihelp, integrals=integrals
     )
-    _check_scf_tensor("n0", n0, dev, fdtype, (*b, nao))
-    _check_scf_tensor("nel", nel, dev, fdtype, (*b, 2))
-    _check_scf_tensor("occupation", occupation, dev, fdtype, (*b, 2, nao))
+    _chk_tensor("n0", n0, dev, fdt, (*b, nao))
+    _chk_tensor("nel", nel, dev, fdt, (*b, 2))
+    _chk_tensor("occupation", occupation, dev, fdt, (*b, 2, nao))
     entries = _build_entries(
-        interactions, interaction_data, dev, fdtype, b, nat, nsh
+        interactions, interaction_data, dev, fdt, b, nat, nsh
     )
-
-    omask = ihelp.spread_shell_to_orbital(ihelp.orbitals_per_shell).to(
-        torch.bool
-    )
-    pair = omask[..., :, None] & omask[..., None, :]
-    ovlp = torch.where(pair, integrals.overlap, 0.0) + torch.diag_embed(
-        (~omask).to(fdtype)
-    )
-    inv_chol = symmetric_inverse_sqrt(ovlp)
-
-    fermi: FermiSettings | None = None
-    if config.fermi.etemp > 0.0:
-        kt_val = float(config.fermi.etemp) * KELVIN2AU
-        eps = torch.finfo(fdtype).eps
-        d_ord = (
-            min(config.fermi.diff_order, 3)
-            if fdtype != torch.float64
-            and config.fermi.diff_order == defaults.FERMI_DIFF_ORDER
-            else int(config.fermi.diff_order)
-        )
-        thr = (
-            min(eps**0.5, 1e5 * eps, 1e-4)
-            if config.fermi.thresh is None
-            else float(config.fermi.thresh)
-        )
-        fermi = FermiSettings(
-            kt=integrals.hcore.new_tensor(kt_val),
-            smear=kt_val >= 3.0e-7,
-            maxiter=config.fermi.maxiter,
-            threshold=thr,
-            diff_order=d_ord,
-            partition=config.fermi.partition,
-        )
-
-    dip_s = (
-        None
-        if integrals.dipole is None
-        else (*b, nat, integrals.dipole.shape[-3])
-    )
-    quad_s = (
-        None
-        if integrals.quadrupole is None
-        else (*b, nat, integrals.quadrupole.shape[-3])
-    )
-    return SCFInputs(
-        numbers=numbers,
-        index=ihelp,
-        integrals=integrals,
-        n0=n0,
-        nel=nel,
-        occupation=occupation,
-        interactions=entries,
-        charge_layout=ChargeLayout((*b, nao), dip_s, quad_s),
-        inverse_cholesky=inv_chol,
-        orbital_mask=omask,
-        fermi_settings=fermi,
+    return setup_scf_inputs_core(
+        numbers, integrals, n0, occupation, nel, entries, ihelp, config
     )
 
 
 def scf_interactions_eligible(
     interactions: InteractionList,
 ) -> tuple[bool, str]:
-    """Return whether every entry in ``interactions`` is an ``Interaction``."""
     bad = [c for c in interactions.components if not isinstance(c, Interaction)]
     return not bad, ", ".join(
         f"{type(c).__module__}.{type(c).__qualname__}" for c in bad
@@ -501,7 +500,6 @@ def scf_interactions_eligible(
 
 
 def validate_scf_interactions(interactions: InteractionList) -> None:
-    """Validate ``Interaction`` types and unique labels on ``interactions``."""
     ok, names = scf_interactions_eligible(interactions)
     if not ok:
         raise TypeError(
@@ -513,28 +511,26 @@ def validate_scf_interactions(interactions: InteractionList) -> None:
 def _row_lengths(
     x: Tensor, shapes: tuple[tuple[int, ...], ...], kind: str
 ) -> tuple[tuple[int, ...], int]:
-    """Validate a packed 2D multipole tensor against ``shapes`` and return row lengths."""
     lbl = "charge layout" if kind == "charge" else "layout"
     if x.ndim != 2 or x.shape[0] != len(shapes):
         raise ValueError(
             f"Packed {kind} iterate does not match the configured {lbl}."
         )
     lens = tuple(math.prod(s) for s in shapes)
-    width = max(lens)
-    if x.shape[-1] != width:
+    w = max(lens)
+    if x.shape[-1] != w:
         raise ValueError(
-            f"Packed {kind} width {x.shape[-1]} does not match {width}."
+            f"Packed {kind} width {x.shape[-1]} does not match {w}."
         )
-    return lens, width
+    return lens, w
 
 
-def _pad_rows(values: list[Tensor]) -> Tensor:
-    """Stack 1D component rows right-padded with ``PADNZ`` to uniform width."""
-    w = max(v.shape[-1] for v in values)
+def _pad_rows(vals: list[Tensor]) -> Tensor:
+    w = max(v.shape[-1] for v in vals)
     return torch.stack(
         [
             torch.cat((v, v.new_full((w - v.shape[-1],), defaults.PADNZ)))
-            for v in values
+            for v in vals
         ]
     )
 
@@ -542,16 +538,14 @@ def _pad_rows(values: list[Tensor]) -> Tensor:
 def _unpack_rows(
     x: Tensor, shapes: tuple[tuple[int, ...], ...], kind: str
 ) -> list[Tensor]:
-    """Slice and reshape active multipole components from a packed 2D iterate."""
     lens, _ = _row_lengths(x, shapes, kind)
     return [x[i, :ln].reshape(s) for i, (ln, s) in enumerate(zip(lens, shapes))]
 
 
 def restore_layout_padding(
-    value: Tensor, shapes: tuple[tuple[int, ...], ...], kind: str
+    val: Tensor, shapes: tuple[tuple[int, ...], ...], kind: str
 ) -> Tensor:
-    """Restore ``PADNZ`` tails on a packed iterate without altering active entries."""
-    return _pad_rows([t.reshape(-1) for t in _unpack_rows(value, shapes, kind)])
+    return _pad_rows([t.reshape(-1) for t in _unpack_rows(val, shapes, kind)])
 
 
 def mask_packed_rows(
@@ -563,7 +557,6 @@ def mask_packed_rows(
     kind: str,
     pad_value: float = 0.0,
 ) -> Tensor:
-    """Zero inactive orbital/atom entries and set padding tails to ``pad_value``."""
     lens, w = _row_lengths(delta, shapes, kind)
     rows: list[Tensor] = []
     for idx, (ln, shp) in enumerate(zip(lens, shapes)):
@@ -571,43 +564,39 @@ def mask_packed_rows(
         am = atom_mask.reshape(
             *atom_mask.shape, *((1,) * (act.ndim - atom_mask.ndim))
         )
-        masked = torch.where(orbital_mask if idx == 0 else am, act, 0.0)
+        m = torch.where(orbital_mask if idx == 0 else am, act, 0.0)
         rows.append(
-            torch.cat(
-                (masked.reshape(-1), delta.new_full((w - ln,), pad_value))
-            )
+            torch.cat((m.reshape(-1), delta.new_full((w - ln,), pad_value)))
         )
     return torch.stack(rows)
 
 
 def _scale_quad(val: Tensor, *, mul: bool) -> Tensor:
-    """Scale or unscale off-diagonal quadrupole entries by ``sqrt(2)``."""
-    fac = val.new_tensor(_QUAD_WEIGHT_FACTORS)
+    fac = val.new_tensor(_QUAD_WEIGHTS)
     return val * fac if mul else val / fac
 
 
 def pack_charges(charges: Charges, layout: ChargeLayout) -> Tensor:
-    """Pack ``Charges`` into a 2D Frobenius-weighted iterate tensor."""
     vals: list[Tensor] = []
-    for label, val, shp in (
+    specs = (
         ("Monopole", charges.mono, layout.mono_shape),
         ("Dipole", charges.dipole, layout.dipole_shape),
         ("Quadrupole", charges.quad, layout.quadrupole_shape),
-    ):
+    )
+    for lbl, val, shp in specs:
         if shp is None:
             continue
         if val is None:
-            raise ValueError(f"{label} charge is required by this layout.")
+            raise ValueError(f"{lbl} charge is required by this layout.")
         vals.append(
             (
-                _scale_quad(val, mul=True) if label == "Quadrupole" else val
+                _scale_quad(val, mul=True) if lbl == "Quadrupole" else val
             ).reshape(-1)
         )
     return _pad_rows(vals)
 
 
 def unpack_charges(x: Tensor, layout: ChargeLayout) -> Charges:
-    """Unpack a 2D Frobenius-weighted iterate tensor into ``Charges``."""
     v = _unpack_rows(x, layout.shapes, "charge")
     q = (
         None
@@ -621,25 +610,22 @@ def unpack_charges(x: Tensor, layout: ChargeLayout) -> Charges:
     )
 
 
-def potential_layout(potential: Potential) -> PotentialLayout:
-    """Derive a ``PotentialLayout`` from an existing ``Potential`` container."""
-    if potential.mono is None:
+def potential_layout(pot: Potential) -> PotentialLayout:
+    if pot.mono is None:
         raise ValueError("A potential requires a monopole row.")
-    return PotentialLayout(
-        tuple(potential.mono.shape),
-        None if potential.dipole is None else tuple(potential.dipole.shape),
-        None if potential.quad is None else tuple(potential.quad.shape),
-    )
+    ds = None if pot.dipole is None else tuple(pot.dipole.shape)
+    qs = None if pot.quad is None else tuple(pot.quad.shape)
+    return PotentialLayout(tuple(pot.mono.shape), ds, qs)
 
 
-def pack_potential(potential: Potential, layout: PotentialLayout) -> Tensor:
-    """Pack ``Potential`` into a dual Frobenius-weighted 2D iterate tensor."""
+def pack_potential(pot: Potential, layout: PotentialLayout) -> Tensor:
     vals: list[Tensor] = []
-    for name, val, shp in (
-        ("mono", potential.mono, layout.mono_shape),
-        ("dipole", potential.dipole, layout.dipole_shape),
-        ("quad", potential.quad, layout.quadrupole_shape),
-    ):
+    specs = (
+        ("mono", pot.mono, layout.mono_shape),
+        ("dipole", pot.dipole, layout.dipole_shape),
+        ("quad", pot.quad, layout.quadrupole_shape),
+    )
+    for name, val, shp in specs:
         if shp is None:
             if val is not None:
                 raise ValueError(f"Unexpected {name} potential component.")
@@ -648,7 +634,7 @@ def pack_potential(potential: Potential, layout: PotentialLayout) -> Tensor:
             raise ValueError(f"{name.capitalize()} potential is required.")
         if tuple(val.shape) != shp:
             raise ValueError(
-                f"{name.capitalize()} potential shape {tuple(val.shape)} does not match {shp}."
+                f"{name.capitalize()} potential shape {tuple(val.shape)} != {shp}."
             )
         vals.append(
             (_scale_quad(val, mul=False) if name == "quad" else val).reshape(-1)
@@ -657,7 +643,6 @@ def pack_potential(potential: Potential, layout: PotentialLayout) -> Tensor:
 
 
 def unpack_potential(x: Tensor, layout: PotentialLayout) -> Potential:
-    """Unpack a dual Frobenius-weighted 2D iterate tensor into ``Potential``."""
     v = _unpack_rows(x, layout.shapes, "potential")
     q = (
         None

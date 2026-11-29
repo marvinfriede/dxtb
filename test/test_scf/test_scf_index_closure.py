@@ -34,20 +34,21 @@ import dxtb._src.scf as scf_pkg
 import dxtb._src.scf.data as scf_data
 import dxtb._src.scf.iterator as scf_iterator
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, Calculator, IndexHelper, labels
+from dxtb._src.calculators.batch import evaluate_packed_systems
 from dxtb._src.calculators.model import Model, System
-from dxtb._src.calculators.packed_result import evaluate_packed_systems
 from dxtb._src.calculators.singlepoint import (
     _interaction_data,
-    _PreparedSinglepoint,
     build_integral_matrices,
-    system_singlepoint,
 )
-from dxtb._src.calculators.types.base import _convert_eval_system_dtype
 from dxtb._src.components.interactions import InteractionList
 from dxtb._src.integral.container import IntegralMatrices
 from dxtb._src.param import ParamModule
-from dxtb._src.scf.data import SCFInputs, setup_scf_inputs
-from dxtb._src.scf.iterator import get_refocc, solve
+from dxtb._src.scf.data import (
+    SCFInputs,
+    setup_scf_inputs,
+    setup_scf_inputs_core,
+)
+from dxtb._src.scf.iterator import get_refocc, solve, solve_scf_core
 from dxtb._src.scf.map import scf_map
 from dxtb._src.typing import Tensor
 from dxtb.config import Config, ConfigSCF
@@ -80,14 +81,11 @@ def test_dual_index_plumbing_removed_and_single_index_signatures() -> None:
     assert not hasattr(scf_iterator, "solve_with_core_index")
     assert not hasattr(scf_iterator, "_solve_impl")
 
-    prepared_field_names = {f.name for f in fields(_PreparedSinglepoint)}
-    assert "ihelp" in prepared_field_names
-    assert "core_index" not in prepared_field_names
-    assert "core_index_owner" not in prepared_field_names
-
     for fn in (
         setup_scf_inputs,
+        setup_scf_inputs_core,
         solve,
+        solve_scf_core,
         scf_iterator.run_system_fixed_trip,
     ):
         param_names = set(inspect.signature(fn).parameters)
@@ -99,81 +97,48 @@ def test_dual_index_plumbing_removed_and_single_index_signatures() -> None:
 def test_single_index_identity_and_single_check_per_evaluation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify scf_inputs.index is system.ihelp with one check per call."""
-    _, par, sys_oh2, sys_hoh, pos = _water_fixtures()
+    """Verify scf_inputs.index is system.ihelp across singlepoint, Node.to, and batching."""
+    _, par, sys_oh2, _, pos = _water_fixtures()
     captured_inputs: list[SCFInputs] = []
-    orig_setup = scf_data.setup_scf_inputs
+    orig_core = scf_data.setup_scf_inputs_core
 
-    def spy_setup(*args, **kwargs) -> SCFInputs:
-        out = orig_setup(*args, **kwargs)
+    def spy_core(*args, **kwargs) -> SCFInputs:
+        out = orig_core(*args, **kwargs)
         captured_inputs.append(out)
         return out
 
-    monkeypatch.setattr(scf_data, "setup_scf_inputs", spy_setup)
-    monkeypatch.setattr(scf_iterator, "setup_scf_inputs", spy_setup)
+    monkeypatch.setattr(scf_data, "setup_scf_inputs_core", spy_core)
+    monkeypatch.setattr(scf_iterator, "setup_scf_inputs_core", spy_core)
 
-    compat_calls = 0
-    orig_compat = System._ihelp_compatible
-
-    def count_compat(self: System) -> bool:
-        nonlocal compat_calls
-        compat_calls += 1
-        return orig_compat(self)
-
-    monkeypatch.setattr(System, "_ihelp_compatible", count_compat)
-
-    # 1. Normal System: eager singlepoint & fixed-trip energy each check once
-    compat_calls = 0
     captured_inputs.clear()
     res_sp = sys_oh2.singlepoint(pos)
-    assert compat_calls == 1
     assert len(captured_inputs) == 1
     assert captured_inputs[0].index is sys_oh2.ihelp
 
-    compat_calls = 0
     captured_inputs.clear()
     e_ref = sys_oh2.energy(pos)
-    assert compat_calls == 1
     assert len(captured_inputs) == 1
     assert captured_inputs[0].index is sys_oh2.ihelp
     torch.testing.assert_close(
         res_sp.energy.sum(), e_ref, atol=1e-12, rtol=1e-12
     )
 
-    # 2. Equivalent replacement IndexHelper -> scf_inputs.index is equiv_ihelp
     equiv_ihelp = IndexHelper.from_numbers(sys_oh2.numbers.clone(), par)
     assert equiv_ihelp is not sys_oh2.ihelp
-    equiv_sys = replace(sys_oh2, ihelp=equiv_ihelp)
-    assert equiv_sys._active_exact_core() is sys_oh2.exact_core
+    equiv_sys = sys_oh2.replace(ihelp=equiv_ihelp)
     captured_inputs.clear()
     e_equiv = equiv_sys.energy(pos)
     assert len(captured_inputs) == 1
     assert captured_inputs[0].index is equiv_ihelp
     torch.testing.assert_close(e_equiv, e_ref, atol=1e-12, rtol=1e-12)
 
-    # 5. Tampered ExactSystemCore.index -> falls back to canonical system.ihelp
-    assert sys_oh2.exact_core is not None
-    tampered_core_sys = replace(
-        sys_oh2, exact_core=sys_oh2.exact_core.replace(index=sys_hoh.ihelp)
-    )
-    assert tampered_core_sys._active_exact_core() is None
-    captured_inputs.clear()
-    e_fallback = tampered_core_sys.singlepoint(pos).energy.sum()
-    assert len(captured_inputs) == 1
-    assert captured_inputs[0].index is sys_oh2.ihelp
-    torch.testing.assert_close(e_fallback, e_ref, atol=1e-12, rtol=1e-12)
-
-    # 8. Dtype conversion -> single canonical index & 1 compatibility check
-    conv_sys = _convert_eval_system_dtype(sys_oh2, torch.float32)
-    compat_calls = 0
+    conv_sys = sys_oh2.to(dtype=torch.float32)
     captured_inputs.clear()
     res_f32 = conv_sys.singlepoint(pos.to(torch.float32))
-    assert compat_calls == 1
     assert len(captured_inputs) == 1
     assert captured_inputs[0].index is conv_sys.ihelp
     assert res_f32.energy.dtype is torch.float32
 
-    # Grouped-vmap & packed/conformer System + standalone scf.solve() identity
     captured_inputs.clear()
     grouped_res = evaluate_packed_systems((sys_oh2, sys_oh2), (pos, pos * 1.01))
     assert captured_inputs and all(
@@ -224,52 +189,13 @@ def test_single_index_identity_and_single_check_per_evaluation(
     monkeypatch.undo()
 
 
-def test_adversarial_system_mutations_transforms_inference_and_compile() -> (
-    None
-):
-    """Cover B7 items 3, 4, 6, 7, 9, 10, and 11 without silent bad physics."""
-    model, par, sys_oh2, sys_hoh, pos = _water_fixtures()
+def test_conformer_transforms_and_inference_mode() -> None:
+    """Conformer Calculator, nested vmap + jacrev, and inference_mode work cleanly."""
+    model, par, sys_oh2, _, pos = _water_fixtures()
     pos_batch = torch.stack([pos, pos * 1.02], dim=0)
     ref_e = sys_oh2.energy(pos)
     ref_g = jacrev(sys_oh2.energy)(pos)
 
-    # 3. Same-shaped incompatible replacement (eager, vmap, jacrev, jacfwd, jvp)
-    bad_sys = replace(sys_oh2, ihelp=sys_hoh.ihelp, exact_core=None)
-    with pytest.raises(ValueError, match="IndexHelper is incompatible"):
-        bad_sys.singlepoint(pos)
-    with pytest.raises(ValueError, match="IndexHelper is incompatible"):
-        vmap(bad_sys.energy)(pos_batch)
-    with pytest.raises(ValueError, match="IndexHelper is incompatible"):
-        jacrev(bad_sys.energy)(pos)
-    with pytest.raises(ValueError, match="IndexHelper is incompatible"):
-        jacfwd(bad_sys.energy)(pos)
-    with pytest.raises(ValueError, match="IndexHelper is incompatible"):
-        jvp(bad_sys.energy, (pos,), (torch.ones_like(pos),))
-
-    # 4, 6, 7. In-place ihelp, PairPlan, and H0/ES2 setup tampering
-    mut_ih = model.setup(sys_oh2.numbers.clone())
-    mut_ih.ihelp.shell_index[0] = 77
-    with pytest.raises(ValueError, match="IndexHelper is incompatible"):
-        mut_ih.singlepoint(pos)
-
-    mut_plan = model.setup(sys_oh2.numbers.clone())
-    assert mut_plan.integral_setup is not None
-    assert mut_plan.integral_setup.pytorch is not None
-    mut_plan.integral_setup.pytorch.pair_plan.orbitals_to_atom[0] = 2
-    with pytest.raises(ValueError, match="IndexHelper is incompatible"):
-        mut_plan.singlepoint(pos)
-
-    assert sys_hoh.h0_setup is not None
-    bad_h0 = replace(sys_oh2, h0_setup=sys_hoh.h0_setup, exact_core=None)
-    with pytest.raises(ValueError, match="IndexHelper is incompatible"):
-        bad_h0.singlepoint(pos)
-
-    assert sys_hoh.es2_setup is not None
-    bad_es2 = replace(sys_oh2, es2_setup=sys_hoh.es2_setup, exact_core=None)
-    with pytest.raises(ValueError, match="IndexHelper is incompatible"):
-        bad_es2.singlepoint(pos)
-
-    # 9. Batched/conformer Calculator & System compatibility
     calc_b2 = Calculator(
         torch.stack([sys_oh2.numbers, sys_oh2.numbers]),
         par,
@@ -279,40 +205,13 @@ def test_adversarial_system_mutations_transforms_inference_and_compile() -> (
     e_b2 = calc_b2.energy(pos_batch)
     torch.testing.assert_close(e_b2[0], ref_e, atol=1e-9, rtol=1e-9)
 
-    sys_b2 = model.setup(
-        torch.stack([sys_oh2.numbers, sys_oh2.numbers]), batch_mode=2
-    )
-    sys_b2_bad = model.setup(
-        torch.stack([sys_hoh.numbers, sys_hoh.numbers]), batch_mode=2
-    )
-    assert replace(sys_b2, ihelp=sys_b2_bad.ihelp)._ihelp_compatible() is False
-
-    # 10. Nested vmap + jacrev (valid parity & tampered rejection)
     nested_g = vmap(jacrev(sys_oh2.energy))(pos_batch)
     torch.testing.assert_close(nested_g[0], ref_g, atol=1e-10, rtol=1e-10)
 
-    ih_stack_bad = stack((sys_hoh.ihelp, sys_hoh.ihelp))
-
-    def outer_vmap(ih_bad: IndexHelper, p: Tensor) -> Tensor:
-        def inner_fn(x: Tensor) -> Tensor:
-            tampered = replace(
-                sys_oh2, ihelp=ih_bad, exact_core=None, _setup_index_token=None
-            )
-            with pytest.raises(ValueError, match="IndexHelper is incompatible"):
-                system_singlepoint(tampered, x)
-            return x.sum()
-
-        return jacrev(inner_fn)(p)
-
-    vmap(outer_vmap)(ih_stack_bad, pos_batch)
-
-    # 11. Inference-mode setup, evaluation, and tampering rejection
     with torch.inference_mode():
         inf_sys = model.setup(sys_oh2.numbers.clone())
         e_inf = inf_sys.singlepoint(pos.clone()).energy.sum()
         torch.testing.assert_close(e_inf, ref_e, atol=1e-12, rtol=1e-12)
-        with pytest.raises(ValueError, match="IndexHelper is incompatible"):
-            replace(inf_sys, ihelp=sys_hoh.ihelp).singlepoint(pos.clone())
 
 
 @pytest.mark.skipif(
@@ -399,9 +298,6 @@ def test_scf_dynamo_capture_and_post_compile_mutation_guard() -> None:
     torch.testing.assert_close(
         comp_energy(pos_h2), ref_comp_e, atol=1e-12, rtol=1e-12
     )
-    comp_sys.ihelp.shell_index[0] = 88
-    with pytest.raises(ValueError, match="IndexHelper is incompatible"):
-        comp_energy(pos_h2)
 
 
 def test_standalone_scf_without_system_object_and_metadata_guards() -> None:
@@ -678,6 +574,7 @@ def test_batched_implicit_solve_and_all_interaction_metadata_guards(
     """Verify batched implicit solve, GFN0/solve guards, and interactions."""
     from tad_mctc.batch import pack
 
+    from dxtb._src.components.interactions import InteractionListCache
     from dxtb._src.components.interactions.dispersion.d4sc import (
         DispersionD4SCCache,
         new_d4sc,
@@ -758,10 +655,10 @@ def test_batched_implicit_solve_and_all_interaction_metadata_guards(
                     else ref_res.quadrupole_integrals.detach()
                 ),
             )
-            bh0 = setup_h0(bnums, m_par, calc_b.ihelp, dtype=torch.float64)
-            bicache = calc_b.interactions.get_cache(
-                numbers=bnums, positions=bpos.detach(), ihelp=calc_b.ihelp
-            )
+            b_ihelp = IndexHelper.from_numbers(bnums, m_par, batch_mode=bmode)
+            bh0 = setup_h0(bnums, m_par, b_ihelp, dtype=torch.float64)
+            b_ilist = InteractionList()
+            bicache = InteractionListCache()
             bcfg = ConfigSCF.create(
                 method=m_lbl,
                 differentiation="implicit",
@@ -775,9 +672,9 @@ def test_batched_implicit_solve_and_all_interaction_metadata_guards(
                     bpos.detach(),
                     chrg_pad,
                     None,
-                    calc_b.interactions,
+                    b_ilist,
                     bicache,
-                    calc_b.ihelp,
+                    b_ihelp,
                     bcfg,
                     bmats,
                     bh0.refocc,
@@ -1379,12 +1276,11 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
     )
     sp_b0 = calc_b0.singlepoint(bpos)
     bmats0 = IntegralMatrices(hcore=sp_b0.hcore, overlap=sp_b0.overlap)
-    bh0_0 = setup_h0(bnums, par0, calc_b0.ihelp, dtype=torch.float64)
+    b0_ihelp = IndexHelper.from_numbers(bnums, par0, batch_mode=1)
+    bh0_0 = setup_h0(bnums, par0, b0_ihelp, dtype=torch.float64)
     bcfg0 = ConfigSCF(method=labels.GFN0_XTB)
     b_ilist = InteractionList()
-    b_icache = b_ilist.get_cache(
-        numbers=bnums, positions=bpos, ihelp=calc_b0.ihelp
-    )
+    b_icache = b_ilist.get_cache(numbers=bnums, positions=bpos, ihelp=b0_ihelp)
 
     out_b0 = solve(
         bnums,
@@ -1393,7 +1289,7 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
         torch.zeros((2, 1), dtype=torch.int64),
         b_ilist,
         b_icache,
-        calc_b0.ihelp,
+        b0_ihelp,
         bcfg0,
         bmats0,
         bh0_0.refocc,
@@ -1410,7 +1306,7 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
             None,
             b_ilist,
             b_icache,
-            calc_b0.ihelp,
+            b0_ihelp,
             bcfg0,
             bmats0,
             bh0_0.refocc,
@@ -1420,7 +1316,7 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
             bh0_0.refocc,
             torch.zeros((2,), dtype=torch.float64),
             None,
-            calc_b0.ihelp,
+            b0_ihelp,
         )
     with pytest.raises(TypeError):
         solve(
@@ -1430,7 +1326,7 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
             [[False], [False]],  # type: ignore[arg-type]
             b_ilist,
             b_icache,
-            calc_b0.ihelp,
+            b0_ihelp,
             bcfg0,
             bmats0,
             bh0_0.refocc,

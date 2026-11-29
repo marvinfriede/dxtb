@@ -109,53 +109,14 @@ def execute(
 
     field_vector.requires_grad_(True)
 
-    # manual jacobian
     pol = tensor_to_numpy(
         calc.pol_deriv(
             positions.detach().clone().requires_grad_(True),
             charge,
             field=field_vector,
-            use_functorch=False,
         )
     )
     assert pytest.approx(num, abs=atol, rel=rtol) == pol
-
-    # applying AD twice requires detaching
-
-    # FIXME:
-    #
-    # # 2x jacrev of energy
-    # pol2 = tensor_to_numpy(
-    #     calc.pol_deriv(
-    #         positions.detach().clone().requires_grad_(True),
-    #         charge,
-    #         use_functorch=True,
-    #         derived_quantity="energy",
-    #     )
-    # )
-    # print(pol2)
-
-    # # applying AD twice requires detaching
-    # calc.reset()
-
-    # assert pytest.approx(num, abs=atol, rel=rtol) == pol2
-
-    # # applying jacrev twice requires detaching
-
-    # # jacrev of dipole
-    # pol3 = tensor_to_numpy(
-    #     calc.pol_deriv(
-    #         positions.detach().clone().requires_grad_(True),
-    #         charge,
-    #         use_functorch=True,
-    #         derived_quantity="dipole",
-    #     )
-    # )
-    # print(pol3)
-    # assert pytest.approx(num, abs=atol, rel=rtol) == pol3
-
-    # assert pytest.approx(pol, abs=1e-8) == pol2
-    # assert pytest.approx(pol, abs=1e-8) == pol3
 
 
 @pytest.mark.slow

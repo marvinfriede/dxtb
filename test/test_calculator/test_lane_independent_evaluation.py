@@ -7,8 +7,9 @@ import torch
 from tad_mctc.tree import child, context
 
 from dxtb import GFN1_XTB, ParamModule, labels
-from dxtb._src.calculators.lane_evaluation import (
+from dxtb._src.calculators.batch import (
     can_vmap_system,
+    evaluate_packed_systems,
     evaluate_systems_independently,
 )
 from dxtb._src.calculators.model import Model, System
@@ -193,7 +194,10 @@ def test_libcint_independent_evaluation_keeps_per_system_charge_and_spin() -> (
     b = _system(nb, driver=labels.INTDRIVER_LIBCINT)
     pa, pb = _positions(na), _positions(nb)
     composed = evaluate_systems_independently(
-        (a, b), (pa, pb), charges=(1, 0), spins=(1, 0)
+        (a, b),
+        (pa, pb),
+        charges=torch.tensor([1.0, 0.0], dtype=DTYPE),
+        spins=torch.tensor([1.0, 0.0], dtype=DTYPE),
     )
     for result, system, pos, charge, spin in zip(
         composed, (a, b), (pa, pb), (1, 0), (1, 0)
@@ -440,7 +444,7 @@ def test_independent_evaluation_preserves_original_exception_and_source_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Retained evaluation re-raises the original exception with lane context."""
-    from dxtb._src.calculators import lane_evaluation
+    from dxtb._src.calculators import batch as batch_mod
 
     system = _system([1, 1], driver=labels.INTDRIVER_LIBCINT)
     original_error = ValueError("invalid geometry")
@@ -448,7 +452,7 @@ def test_independent_evaluation_preserves_original_exception_and_source_id(
     def fail(*args, **kwargs):
         raise original_error
 
-    monkeypatch.setattr(lane_evaluation, "_singlepoint_impl", fail)
+    monkeypatch.setattr(batch_mod, "singlepoint", fail)
     with pytest.raises(ValueError, match="invalid geometry") as err:
         evaluate_systems_independently(
             (system,), (_positions([1, 1]),), source_ids=(91,)
@@ -476,7 +480,7 @@ def test_invalid_geometry_error_matches_independent_serial_call() -> None:
 def test_independent_evaluation_propagates_numerical_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from dxtb._src.calculators import lane_evaluation
+    from dxtb._src.calculators import batch as batch_mod
 
     numbers = [1, 1]
     system = _system(numbers, driver=labels.INTDRIVER_LIBCINT)
@@ -484,7 +488,7 @@ def test_independent_evaluation_propagates_numerical_failures(
     def fail(*args, **kwargs):
         raise RuntimeError("injected evaluation failure")
 
-    monkeypatch.setattr(lane_evaluation, "_singlepoint_impl", fail)
+    monkeypatch.setattr(batch_mod, "singlepoint", fail)
     with pytest.raises(
         RuntimeError, match="injected evaluation failure"
     ) as err:
@@ -496,10 +500,7 @@ def test_independent_evaluation_propagates_numerical_failures(
 
 def test_s13_strategy_method_and_differentiation_eligibility() -> None:
     """Verify Section 7/8 strategy, method, variable, and response routing."""
-    from dataclasses import replace
-
     from dxtb import GFN2_XTB
-    from dxtb._src.calculators.packed_result import evaluate_packed_systems
     from dxtb.scf import (
         AndersonConverger,
         AndersonConvergerSettings,

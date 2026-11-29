@@ -122,66 +122,9 @@ def execute(
     assert num_hess.grad_fn is None
     numhess = tensor_to_numpy(num_hess)
 
-    # jacrev of energy
     pos = positions.clone().detach().requires_grad_(True)
-    hess1 = tensor_to_numpy(
-        calc.hessian(
-            pos,
-            charge,
-            use_functorch=True,
-            derived_quantity="energy",
-        )
-    )
-
-    # reset before another AD run
-
-    # manual jacobian of energy
-    pos = positions.clone().detach().requires_grad_(True)
-    hess2 = tensor_to_numpy(
-        calc.hessian(
-            pos,
-            charge,
-            use_functorch=False,
-            derived_quantity="energy",
-        )
-    )
-
-    assert pytest.approx(numhess, abs=atol, rel=rtol) == hess2
-    assert pytest.approx(hess1, abs=atol, rel=rtol) == hess2
-
-    # reset before another AD run
-
-    # jacrev of forces
-    pos = positions.clone().detach().requires_grad_(True)
-    hess3 = tensor_to_numpy(
-        calc.hessian(
-            pos,
-            charge,
-            use_functorch=True,
-            derived_quantity="forces",
-        )
-    )
-
-    assert pytest.approx(numhess, abs=atol, rel=rtol) == hess3
-    assert pytest.approx(hess1, abs=atol, rel=rtol) == hess3
-    assert pytest.approx(hess2, abs=atol, rel=rtol) == hess3
-
-    # reset before another AD run
-
-    # manual jacobian of forces
-    hess4 = tensor_to_numpy(
-        calc.hessian(
-            pos,
-            charge,
-            use_functorch=False,
-            derived_quantity="forces",
-        )
-    )
-
-    assert pytest.approx(numhess, abs=atol, rel=rtol) == hess4
-    assert pytest.approx(hess1, abs=atol, rel=rtol) == hess4
-    assert pytest.approx(hess2, abs=atol, rel=rtol) == hess4
-    assert pytest.approx(hess3, abs=atol, rel=rtol) == hess4
+    hess = tensor_to_numpy(calc.hessian(pos, charge))
+    assert pytest.approx(numhess, abs=atol, rel=rtol) == hess
 
 
 @pytest.mark.parametrize("dtype", [torch.double])
@@ -210,20 +153,18 @@ def test_single_large(dtype: torch.dtype, name: str) -> None:
     single(name, dd=dd)
 
 
-# TODO: Batched Hessians are not supported yet
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name1", ["LiH"])
 @pytest.mark.parametrize("name2", slist)
-def skip_test_batch(dtype: torch.dtype, name1: str, name2) -> None:
+def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
     dd: DD = {"dtype": dtype, "device": DEVICE}
     batched(name1, name2, dd=dd)
 
 
-# TODO: Batched Hessians are not supported yet
 @pytest.mark.large
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name1", ["LiH"])
 @pytest.mark.parametrize("name2", slist_large)
-def skip_test_batch_large(dtype: torch.dtype, name1: str, name2) -> None:
+def test_batch_large(dtype: torch.dtype, name1: str, name2: str) -> None:
     dd: DD = {"dtype": dtype, "device": DEVICE}
     batched(name1, name2, dd=dd)

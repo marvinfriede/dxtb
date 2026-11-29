@@ -24,6 +24,8 @@ elements of the matrix product of the density and the overlap matrix.
 
 from __future__ import annotations
 
+import torch
+
 from dxtb import IndexHelper
 from dxtb._src.typing import Tensor
 
@@ -55,6 +57,5 @@ def get_bond_order(
     tmp = density @ overlap
 
     wbo = ihelp.reduce_orbital_to_atom(tmp * tmp.mT, dim=(-2, -1))
-    wbo.diagonal(dim1=-2, dim2=-1).fill_(0.0)
-
-    return wbo
+    off_diag = ~torch.eye(wbo.shape[-1], dtype=torch.bool, device=wbo.device)
+    return torch.where(off_diag, wbo, 0.0)

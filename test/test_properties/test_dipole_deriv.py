@@ -107,30 +107,14 @@ def execute(
 
     field_vector.requires_grad_(True)
 
-    # manual jacobian with AD dipole moment
-    dipder1 = tensor_to_numpy(
+    dipder = tensor_to_numpy(
         calc.dipole_deriv(
             positions.detach().clone().requires_grad_(True),
             charge,
             field=field_vector,
-            use_functorch=False,
         )
     )
-    assert pytest.approx(num.cpu(), abs=atol, rel=rtol) == dipder1
-
-    # applying AD twice requires detaching
-
-    # jacrev of AD dipole moment
-    dipder2 = tensor_to_numpy(
-        calc.dipole_deriv(
-            positions.detach().clone().requires_grad_(True),
-            charge,
-            field=field_vector,
-            use_functorch=True,
-        )
-    )
-    assert pytest.approx(num.cpu(), abs=atol, rel=rtol) == dipder2
-    assert pytest.approx(dipder1, abs=atol) == dipder2
+    assert pytest.approx(num.cpu(), abs=atol, rel=rtol) == dipder
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")

@@ -454,8 +454,10 @@ def test_packed_gfn2_rejects_nonfock_strategy_without_substitution(
     variable: scf.SCFVariable,
 ) -> None:
     """Legacy Calculator batch FULL rejects non-Fock GFN2 without substitution, while evaluate_packed_systems supports all variables on MAPPED."""
-    from dxtb._src.calculators.lane_evaluation import can_vmap_system
-    from dxtb._src.calculators.packed_result import evaluate_packed_systems
+    from dxtb._src.calculators.batch import (
+        can_vmap_system,
+        evaluate_packed_systems,
+    )
 
     config = Config.create(
         method=labels.GFN2_XTB,
@@ -610,7 +612,7 @@ def test_pack_system_results_and_evaluate_packed_systems_parity(
     method: int,
 ) -> None:
     """Candidate E6broute packed adapter matches public Calculator and serial Results."""
-    from dxtb._src.calculators.packed_result import (
+    from dxtb._src.calculators.batch import (
         evaluate_packed_systems,
         pack_system_results,
     )
@@ -669,8 +671,8 @@ def test_pack_system_results_and_evaluate_packed_systems_parity(
     packed_compat = evaluate_packed_systems(
         systems,
         source_positions,
-        charges,
-        spins,
+        torch.tensor(charges, dtype=DTYPE),
+        torch.tensor(spins, dtype=DTYPE),
         field=field,
         field_grad=field_grad,
         eager_status_policy=True,
@@ -683,8 +685,8 @@ def test_pack_system_results_and_evaluate_packed_systems_parity(
     packed_functional = evaluate_packed_systems(
         systems,
         source_positions,
-        charges,
-        spins,
+        torch.tensor(charges, dtype=DTYPE),
+        torch.tensor(spins, dtype=DTYPE),
         field=field,
         field_grad=field_grad,
     )
@@ -734,8 +736,10 @@ def test_pack_system_results_and_evaluate_packed_systems_parity(
 
 def test_evaluate_packed_systems_mixed_methods_and_independent_routes() -> None:
     """evaluate_packed_systems combines GFN1/GFN2 and independent lanes."""
-    from dxtb._src.calculators.lane_evaluation import can_vmap_system
-    from dxtb._src.calculators.packed_result import evaluate_packed_systems
+    from dxtb._src.calculators.batch import (
+        can_vmap_system,
+        evaluate_packed_systems,
+    )
 
     param_gfn1 = ParamModule(GFN1_XTB, device=DEVICE, dtype=DTYPE)
     param_gfn2 = ParamModule(GFN2_XTB, device=DEVICE, dtype=DTYPE)
@@ -780,7 +784,12 @@ def test_evaluate_packed_systems_mixed_methods_and_independent_routes() -> None:
     charges = (0.0, 0.0, 1.0)
     spins = (0.0, 0.0, 0.0)
 
-    packed = evaluate_packed_systems(systems, positions, charges, spins)
+    packed = evaluate_packed_systems(
+        systems,
+        positions,
+        torch.tensor(charges, dtype=DTYPE),
+        torch.tensor(spins, dtype=DTYPE),
+    )
     serial = tuple(
         s.singlepoint(p, c, sp)
         for s, p, c, sp in zip(systems, positions, charges, spins)
@@ -860,7 +869,7 @@ def test_packed_classical_multiplicity_and_gradients() -> None:
     """Repeated classical labels preserve multiplicity, order, and individual gradients."""
     from torch.utils import _pytree as pytree
 
-    from dxtb._src.calculators.packed_result import (
+    from dxtb._src.calculators.batch import (
         evaluate_packed_systems,
         pack_system_results,
     )
@@ -1042,23 +1051,23 @@ def test_packed_classical_multiplicity_and_gradients() -> None:
 
     scale_a = torch.tensor(0.15, dtype=DTYPE, requires_grad=True)
     scale_b = torch.tensor(0.35, dtype=DTYPE, requires_grad=True)
-    hc_a = _ScaledHarmonicClassical(scale=scale_a)
-    hc_b = _ScaledHarmonicClassical(scale=scale_b)
+    hc_a = _ScaledHarmonicClassical(scale=scale_a, label="CustomHarmonic:a")
+    hc_b = _ScaledHarmonicClassical(scale=scale_b, label="CustomHarmonic:b")
     sys_harmonic = Model(
-        par=param, config=cfg_classical_only, auto_int_level=False
+        par=param,
+        config=cfg_classical_only,
+        classical=(hc_a, hc_b),
+        auto_int_level=False,
     ).setup(numbers_h2)
-    sys_harmonic.classicals.components = [
-        *sys_harmonic.classicals.components,
-        hc_a,
-        hc_b,
-    ]
     pos_hc = _geometry((1, 1), 0).clone().requires_grad_(True)
     packed_hc = evaluate_packed_systems(
         (sys_harmonic, sys_h2),
         (pos_hc, pos_h2),
     )
     harmonic_slots = [
-        val for label, val in packed_hc.classical if label == "CustomHarmonic"
+        val
+        for label, val in packed_hc.classical
+        if label.startswith("CustomHarmonic")
     ]
     assert len(harmonic_slots) == 2
     gh_a = torch.autograd.grad(
@@ -1085,7 +1094,7 @@ def test_packed_classical_multiplicity_and_gradients() -> None:
 
 def test_packed_options_charge_spin_and_unknown_kwargs_contract() -> None:
     """Verify unknown kwargs, charge/spin normalization, parity, and capacity rules."""
-    from dxtb._src.calculators.packed_result import evaluate_packed_systems
+    from dxtb._src.calculators.batch import evaluate_packed_systems
 
     param_gfn1 = ParamModule(GFN1_XTB, device=DEVICE, dtype=DTYPE)
     param_gfn2 = ParamModule(GFN2_XTB, device=DEVICE, dtype=DTYPE)
@@ -1146,11 +1155,10 @@ def test_packed_options_charge_spin_and_unknown_kwargs_contract() -> None:
         res_broadcast_0d.energy, res_broadcast_chrg.energy, rtol=0, atol=0
     )
 
-    # Per-lane charge tensor (1D and 2D) and sequence, mixed GFN1/GFN2
+    # Per-lane charge tensor (1D and 2D), mixed GFN1/GFN2; sequence rejected
     for chrg_input in (
         torch.tensor([0.0, 1.0], dtype=DTYPE),
         torch.tensor([[0.0], [1.0]], dtype=DTYPE),
-        (0.0, 1.0),
     ):
         res_mixed = evaluate_packed_systems(
             (sys_h2, sys_h3p),
@@ -1160,6 +1168,13 @@ def test_packed_options_charge_spin_and_unknown_kwargs_contract() -> None:
         )
         assert res_mixed.energy.shape == (2, 3)
 
+    with pytest.raises(
+        TypeError, match="charge must be a Tensor or Python number"
+    ):
+        evaluate_packed_systems(
+            (sys_h2, sys_h3p), (pos_h2, pos_h3p), chrg=(0.0, 1.0)
+        )
+
     # Invalid charge/spin shapes and parity
     with pytest.raises(ValueError, match="length 2"):
         evaluate_packed_systems(
@@ -1167,7 +1182,9 @@ def test_packed_options_charge_spin_and_unknown_kwargs_contract() -> None:
             (pos_h2, pos_h3p),
             chrg=torch.zeros(3, dtype=DTYPE),
         )
-    with pytest.raises(ValueError, match="Spin sequence length"):
+    with pytest.raises(
+        TypeError, match="spin must be a Tensor or Python number"
+    ):
         evaluate_packed_systems(
             (sys_h2, sys_h3p),
             (pos_h2, pos_h3p),
@@ -1177,8 +1194,8 @@ def test_packed_options_charge_spin_and_unknown_kwargs_contract() -> None:
         evaluate_packed_systems(
             (sys_h2, sys_h2),
             (pos_h2, pos_h2),
-            chrg=(0.0, 0.0),
-            spin=(0.0, 1.0),
+            chrg=torch.tensor([0.0, 0.0], dtype=DTYPE),
+            spin=torch.tensor([0.0, 1.0], dtype=DTYPE),
         )
 
     # Too many electrons: status by default, ValueError with eager_status_policy
@@ -1200,8 +1217,8 @@ def test_packed_options_charge_spin_and_unknown_kwargs_contract() -> None:
     res_too_many = evaluate_packed_systems(
         (sys_h2_etemp, sys_h2_etemp),
         (pos_h2, pos_h2),
-        chrg=(0.0, -7.0),
-        spin=(0.0, 1.0),
+        chrg=torch.tensor([0.0, -7.0], dtype=DTYPE),
+        spin=torch.tensor([0.0, 1.0], dtype=DTYPE),
     )
     assert res_too_many.converged is not None
     assert bool(res_too_many.converged[0])
@@ -1223,7 +1240,7 @@ def test_complete_packed_result_adapter_all_fields_and_model_param_gradients() -
     """Audit all 20 Result fields + multipoles and shared Model parameter gradients."""
     from dataclasses import fields
 
-    from dxtb._src.calculators.packed_result import evaluate_packed_systems
+    from dxtb._src.calculators.batch import evaluate_packed_systems
     from dxtb._src.calculators.result import Result
 
     param_gfn2 = ParamModule(GFN2_XTB, device=DEVICE, dtype=DTYPE)
@@ -1251,16 +1268,14 @@ def test_complete_packed_result_adapter_all_fields_and_model_param_gradients() -
         _geometry((8, 1, 1), 0).clone().requires_grad_(True),
         _geometry((6, 1, 1, 1, 1), 0).clone().requires_grad_(True),
     )
-    per_lane_fields = (
-        torch.tensor([0.002, -0.001, 0.0015], dtype=DTYPE, requires_grad=True),
-        None,
-        torch.tensor([-0.001, 0.002, -0.0005], dtype=DTYPE, requires_grad=True),
-    )
-    per_lane_fgs = (
-        (torch.eye(3, dtype=DTYPE) * 0.0004).requires_grad_(True),
-        None,
-        (torch.eye(3, dtype=DTYPE) * -0.0003).requires_grad_(True),
-    )
+    f0 = torch.tensor([0.002, -0.001, 0.0015], dtype=DTYPE, requires_grad=True)
+    f2 = torch.tensor([-0.001, 0.002, -0.0005], dtype=DTYPE, requires_grad=True)
+    fg0 = (torch.eye(3, dtype=DTYPE) * 0.0004).requires_grad_(True)
+    fg2 = (torch.eye(3, dtype=DTYPE) * -0.0003).requires_grad_(True)
+    per_lane_fields = (f0, None, f2)
+    per_lane_fgs = (fg0, None, fg2)
+    field_tensor = torch.stack((f0, torch.zeros(3, dtype=DTYPE), f2))
+    fg_tensor = torch.stack((fg0, torch.zeros((3, 3), dtype=DTYPE), fg2))
 
     ptree = model_gfn2.parameter_tree
     systems = tuple(
@@ -1269,10 +1284,10 @@ def test_complete_packed_result_adapter_all_fields_and_model_param_gradients() -
     packed = evaluate_packed_systems(
         systems,
         positions,
-        chrg=(0.0, 0.0, 0.0),
-        spin=(None, None, None),
-        field=per_lane_fields,
-        field_grad=per_lane_fgs,
+        chrg=0.0,
+        spin=None,
+        field=field_tensor,
+        field_grad=fg_tensor,
     )
     serial = tuple(
         sys.singlepoint(pos, 0.0, None, field=f, field_grad=fg)
@@ -1429,11 +1444,8 @@ def test_option_ownership_and_side_effects_contract(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify public write_*/cuda_sync_in_scf execution vs low-level SCF options."""
-    from dxtb._src.calculators import packed_result as pr_mod
-    from dxtb._src.calculators.packed_result import (
-        evaluate_calculator_packed_singlepoint,
-        evaluate_packed_systems,
-    )
+    from dxtb._src.calculators import batch as batch_mod
+    from dxtb._src.calculators.batch import evaluate_packed_systems
     from dxtb._src.timing import timer
 
     compositions = ((1, 1), (8, 1, 1))
@@ -1452,8 +1464,7 @@ def test_option_ownership_and_side_effects_contract(
         "write_quadrupole": tmp_path / "quad_cand.pt",
         "write_hcore": tmp_path / "hcore_cand.pt",
     }
-    res_cand = evaluate_calculator_packed_singlepoint(
-        calc,
+    res_cand = calc.singlepoint(
         public_positions,
         **explicit_paths,
     )
@@ -1483,9 +1494,9 @@ def test_option_ownership_and_side_effects_contract(
         write_hcore=True,
     )
     monkeypatch.chdir(dir_cand)
-    res_cand_def = evaluate_calculator_packed_singlepoint(
-        calc,
-        public_positions,
+    res_cand_def = evaluate_packed_systems(
+        calc.plan.lane_systems,
+        source_positions,
         write_overlap=True,
         write_dipole=True,
         write_quadrupole=True,
@@ -1508,26 +1519,26 @@ def test_option_ownership_and_side_effects_contract(
 
     # 3. cuda_sync_in_scf sets timer.cuda_sync during SCF and restores it in finally
     observed_sync: list[bool] = []
-    orig_evaluate_lane_group = pr_mod.evaluate_lane_group
+    orig_evaluate_lane_group = batch_mod.evaluate_lane_group
 
     def spy_evaluate_lane_group(*args, **kwargs):
         observed_sync.append(bool(timer.cuda_sync))
         return orig_evaluate_lane_group(*args, **kwargs)
 
-    monkeypatch.setattr(pr_mod, "evaluate_lane_group", spy_evaluate_lane_group)
+    monkeypatch.setattr(
+        batch_mod, "evaluate_lane_group", spy_evaluate_lane_group
+    )
     old_sync = timer.cuda_sync
     timer.cuda_sync = False
     try:
-        evaluate_calculator_packed_singlepoint(
-            calc, public_positions, cuda_sync_in_scf=True
-        )
+        calc.singlepoint(public_positions, cuda_sync_in_scf=True)
         assert observed_sync and all(observed_sync)
         assert timer.cuda_sync is False
     finally:
         timer.cuda_sync = old_sync
 
     # 4. Option separation: unknown public kwargs
-    lane_systems = pr_mod.build_calculator_lane_systems(calc)
+    lane_systems = calc.plan.lane_systems
     # Unknown public kwargs are rejected
     with pytest.raises(TypeError, match="unexpected keyword argument"):
         evaluate_packed_systems(
@@ -1609,7 +1620,7 @@ def test_failure_precedence_six_stages() -> None:
     """Verify the failure precedence order when multiple errors coexist."""
     from tad_mctc.exceptions import DtypeError
 
-    from dxtb._src.calculators.packed_result import evaluate_packed_systems
+    from dxtb._src.calculators.batch import evaluate_packed_systems
     from dxtb._src.typing.exceptions import SCFConvergenceError
 
     param_gfn1 = ParamModule(GFN1_XTB, device=DEVICE, dtype=DTYPE)

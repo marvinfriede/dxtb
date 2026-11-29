@@ -14,17 +14,12 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""
-Calculators: ABC
-================
-
-Abstract helper classes for reduction of boilerplace method definitions (i.e.,
-duplication) in calculators.
-"""
+"""Abstract ``get_<property>`` convenience mixin for calculators."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import Callable
 
 from dxtb._src.calculators.properties.vibration import (
     IRResult,
@@ -33,7 +28,7 @@ from dxtb._src.calculators.properties.vibration import (
 )
 from dxtb._src.calculators.result import ChargeResult, PotentialResult
 from dxtb._src.constants import defaults
-from dxtb._src.typing import Any, Literal, Tensor
+from dxtb._src.typing import Any, Tensor
 
 __all__ = ["GetPropertiesMixin", "PropertyNotImplementedError"]
 
@@ -42,17 +37,35 @@ class PropertyNotImplementedError(NotImplementedError):
     """Raised if a calculator does not implement the requested property."""
 
 
-class GetPropertiesMixin(ABC):
-    """
-    Mixin class which provides :meth:`get_energy`, :meth:`get_forces` and so on.
+def _prop_getter(prop_name: str, attr: str | None = None) -> Callable[..., Any]:
+    def getter(
+        self: GetPropertiesMixin,
+        positions: Tensor,
+        chrg: Tensor | float | int = defaults.CHRG,
+        spin: Tensor | float | int | None = defaults.SPIN,
+        **kwargs: Any,
+    ) -> Any:
+        val = self.get_property(
+            prop_name, positions, chrg=chrg, spin=spin, **kwargs
+        )
+        return (
+            getattr(val, attr)
+            if attr is not None and hasattr(val, attr)
+            else val
+        )
 
-    Inheriting classes must implement :meth:`get_property`.
-    """
+    getter.__name__ = f"get_{prop_name}"
+    getter.__doc__ = f"Return the ``{prop_name}`` property."
+    return getter
+
+
+class GetPropertiesMixin(ABC):
+    """Mixin providing ``get_<property>`` methods backed by :meth:`get_property`."""
 
     implemented_properties: list[str]
-    """Names of implemented methods of the Calculator."""
 
     def get_implemented_properties(self) -> list[str]:
+        """Return sorted list of implemented property names."""
         return sorted(self.implemented_properties)
 
     @abstractmethod
@@ -72,51 +85,39 @@ class GetPropertiesMixin(ABC):
         | RamanResult
         | None
     ):
-        """
-        Get the named property.
+        """Evaluate and return the named property."""
 
-        Parameters
-        ----------
-        name : str
-            Name of the property to get.
-        positions : Tensor
-            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-        chrg : Tensor | float | int, optional
-            Total charge. Defaults to 0.
-        spin : Tensor | float | int, optional
-            Number of unpaired electrons. Defaults to 0.
-
-        Returns
-        -------
-        Tensor | ChargeResult | PotentialResult | VibResult | IRResult | RamanResult | None
-            The requested value from the current calculation.
-        """
-
-    # energy
-
-    def get_energy(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "energy", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        assert isinstance(prop, Tensor)
-        return prop
-
-    def get_potential_energy(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        return self.get_energy(positions, chrg=chrg, spin=spin, **kwargs)
-
-    # nuclear derivatives
+    get_energy = _prop_getter("energy")
+    get_potential_energy = get_energy
+    get_hessian = _prop_getter("hessian")
+    get_normal_modes = _prop_getter("normal_modes")
+    get_frequencies = _prop_getter("frequencies")
+    get_dipole = _prop_getter("dipole")
+    get_dipole_moment = get_dipole
+    get_quadrupole = _prop_getter("quadrupole")
+    get_quadrupole_moment = get_quadrupole
+    get_dipole_deriv = _prop_getter("dipole_deriv")
+    get_dipole_derivatives = get_dipole_deriv
+    get_polarizability = _prop_getter("polarizability")
+    get_pol_deriv = _prop_getter("pol_deriv")
+    get_polarizability_derivatives = get_pol_deriv
+    get_hyperpolarizability = _prop_getter("hyperpolarizability")
+    get_bond_orders = _prop_getter("bond_orders")
+    get_coefficients = _prop_getter("coefficients")
+    get_density = _prop_getter("density")
+    get_iterations = _prop_getter("iterations")
+    get_mo_energies = _prop_getter("mo_energies")
+    get_occupation = _prop_getter("occupation")
+    get_vibration = _prop_getter("vibration")
+    get_ir = _prop_getter("ir")
+    get_ir_intensities = _prop_getter("ir_intensities", "ints")
+    get_ir_intensity = get_ir_intensities
+    get_raman = _prop_getter("raman")
+    get_raman_intensities = _prop_getter("raman_intensities", "ints")
+    get_raman_intensity = get_raman_intensities
+    get_raman_depol = _prop_getter("raman_depol", "depol")
+    get_rama_depol = get_raman_depol
+    get_potential = _prop_getter("potential", "mono")
 
     def get_forces(
         self,
@@ -128,33 +129,7 @@ class GetPropertiesMixin(ABC):
         retain_graph: bool | None = None,
         **kwargs: Any,
     ) -> Tensor:
-        r"""
-        Calculate the nuclear forces :math:`f` via AD.
-
-        .. math::
-
-            f = -\dfrac{\partial E}{\partial R}
-
-        Parameters
-        ----------
-        positions : Tensor
-            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-        chrg : Tensor | float | int, optional
-            Total charge. Defaults to 0.
-        spin : Tensor | float | int, optional
-            Number of unpaired electrons. Defaults to ``None``.
-        create_graph : bool, optional
-            If ``True``, graph of the derivative will be constructed, allowing
-            to compute higher order derivative products. Defaults to ``False``.
-        retain_graph : bool, optional
-            If ``True``, the graph used to compute the grad will be retained.
-            Defaults to ``False``.
-
-        Returns
-        -------
-        Tensor
-            Atomic forces of shape ``(..., nat, 3)``.
-        """
+        """Calculate nuclear forces ``-dE/dR`` of shape ``(..., nat, 3)``."""
         prop = self.get_property(
             "forces",
             positions,
@@ -163,288 +138,6 @@ class GetPropertiesMixin(ABC):
             create_graph=create_graph,
             retain_graph=retain_graph,
             **kwargs,
-        )
-        assert isinstance(prop, Tensor)
-        return prop
-
-    def get_hessian(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "hessian", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        assert isinstance(prop, Tensor)
-        return prop
-
-    def get_vibration(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> VibResult:
-        prop = self.get_property(
-            "vibration", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        assert isinstance(prop, VibResult)
-        return prop
-
-    def get_normal_modes(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "normal_modes", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        assert isinstance(prop, Tensor)
-        return prop
-
-    def get_frequencies(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "frequencies", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        assert isinstance(prop, Tensor)
-        return prop
-
-    # field derivatives
-
-    def get_dipole(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "dipole", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        assert isinstance(prop, Tensor)
-        return prop
-
-    def get_dipole_moment(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        return self.get_dipole(positions, chrg=chrg, spin=spin, **kwargs)
-
-    def get_quadrupole(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "quadrupole", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        assert isinstance(prop, Tensor)
-        return prop
-
-    def get_quadrupole_moment(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        return self.get_quadrupole(positions, chrg=chrg, spin=spin, **kwargs)
-
-    def get_dipole_deriv(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "dipole_deriv", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        assert isinstance(prop, Tensor)
-        return prop
-
-    def get_dipole_derivatives(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        return self.get_dipole_deriv(positions, chrg=chrg, spin=spin, **kwargs)
-
-    def get_polarizability(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "polarizability", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        assert isinstance(prop, Tensor)
-        return prop
-
-    def get_pol_deriv(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "pol_deriv", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        assert isinstance(prop, Tensor)
-        return prop
-
-    def get_polarizability_derivatives(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        return self.get_pol_deriv(positions, chrg=chrg, spin=spin, **kwargs)
-
-    def get_hyperpolarizability(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "hyperpolarizability", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        assert isinstance(prop, Tensor)
-        return prop
-
-    # spectra
-
-    def get_ir(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> IRResult:
-        prop = self.get_property(
-            "ir", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        assert isinstance(prop, IRResult)
-        return prop
-
-    def get_ir_intensities(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "ir_intensities", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        if isinstance(prop, IRResult):
-            return prop.ints
-        assert isinstance(prop, Tensor)
-        return prop
-
-    def get_raman(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> RamanResult:
-        prop = self.get_property(
-            "raman", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        assert isinstance(prop, RamanResult)
-        return prop
-
-    def get_raman_intensities(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "raman_intensities", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        if isinstance(prop, RamanResult):
-            return prop.ints
-        assert isinstance(prop, Tensor)
-        return prop
-
-    def get_raman_depol(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "raman_depol", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        if isinstance(prop, RamanResult):
-            return prop.depol
-        assert isinstance(prop, Tensor)
-        return prop
-
-    # SCF properties
-
-    def get_bond_orders(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "bond_orders", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        assert isinstance(prop, Tensor)
-        return prop
-
-    def get_coefficients(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "coefficients", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        assert isinstance(prop, Tensor)
-        return prop
-
-    def get_density(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "density", positions, chrg=chrg, spin=spin, **kwargs
         )
         assert isinstance(prop, Tensor)
         return prop
@@ -458,22 +151,6 @@ class GetPropertiesMixin(ABC):
     ) -> Tensor:
         """
         Get orbital-resolved Mulliken charges.
-
-        Parameters
-        ----------
-        positions : Tensor
-            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-        chrg : Tensor | float | int, optional
-            Total charge. Defaults to 0.
-        spin : Tensor | float | int | None, optional
-            Number of unpaired electrons. Defaults to 0.
-        **kwargs : Any
-            Additional keyword arguments.
-
-        Returns
-        -------
-        Tensor
-            Orbital-resolved Mulliken charges of shape ``(..., nao)``.
 
         Example
         -------
@@ -497,77 +174,10 @@ class GetPropertiesMixin(ABC):
             print(f"Expected shape: {torch.Size([2])}")
             print(f"Actual shape  : {charges_nat.shape}")
         """
-
         prop = self.get_property(
             "charges", positions, chrg=chrg, spin=spin, **kwargs
         )
         assert isinstance(prop, ChargeResult)
-
         return prop.mono
 
-    def get_mulliken_charges(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        return self.get_charges(positions, chrg=chrg, spin=spin, **kwargs)
-
-    def get_iterations(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "iterations", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        assert isinstance(prop, Tensor)
-        return prop
-
-    def get_mo_energies(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "mo_energies", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        assert isinstance(prop, Tensor)
-        return prop
-
-    def get_occupation(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "occupation", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        assert isinstance(prop, Tensor)
-        return prop
-
-    def get_potential(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        **kwargs: Any,
-    ) -> Tensor:
-        prop = self.get_property(
-            "potential", positions, chrg=chrg, spin=spin, **kwargs
-        )
-        assert isinstance(prop, PotentialResult)
-        assert isinstance(prop.mono, Tensor)
-
-        return prop.mono
-
-    get_ir_intensity = get_ir_intensities
-    get_raman_intensity = get_raman_intensities
-    get_rama_depol = get_raman_depol
+    get_mulliken_charges = get_charges

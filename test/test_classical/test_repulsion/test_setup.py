@@ -105,11 +105,8 @@ def test_core_repulsion_transforms_and_legacy_parity() -> None:
     core = system.repulsion_setup
     repulsion = system.repulsion_classical
     assert core is not None and repulsion is not None
-    assert system.exact_core is not None
     descriptor = next(
-        term
-        for term in system.exact_core.classical_terms
-        if term.kind == "repulsion"
+        term for term in system.classical_terms if term.kind == "repulsion"
     )
     charge = torch.zeros(1, dtype=positions.dtype, device=positions.device)
     direction = torch.arange(

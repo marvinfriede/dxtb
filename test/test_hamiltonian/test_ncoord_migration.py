@@ -29,10 +29,8 @@ from torch.func import vmap
 
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, IndexHelper, ParamModule
 from dxtb._src.calculators.model import Model
-from dxtb._src.components.classicals.dispersion import (
-    _d4_adapter as d4,
-    new_dispersion,
-)
+from dxtb._src.components.classicals.dispersion import _d4_adapter as d4
+from dxtb._src.components.classicals.dispersion import new_dispersion
 from dxtb._src.components.classicals.dispersion.d4 import dispersion_d4_energy
 from dxtb._src.components.classicals.ies import ies_energy
 from dxtb._src.components.classicals.shortrangebond import (
@@ -42,7 +40,7 @@ from dxtb._src.components.interactions.coulomb.multipole import build_aes2_cache
 from dxtb._src.xtb.gfn0 import GFN0Hamiltonian
 from dxtb._src.xtb.gfn1 import GFN1Hamiltonian
 from dxtb._src.xtb.gfn2 import GFN2Hamiltonian
-from dxtb._src.xtb.h0 import build_hcore, core_h0_setup, setup_h0
+from dxtb._src.xtb.h0 import build_hcore, setup_h0
 from dxtb.config import Config
 
 from .samples import samples
@@ -119,17 +117,16 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
             dtype=positions.dtype,
         )
         ihelp = IndexHelper.from_numbers(numbers, par)
-        legacy = setup_h0(numbers, par, ihelp)
-        core = core_h0_setup(legacy)
+        core = setup_h0(numbers, par, ihelp)
 
-        assert legacy.cn is expected_cn
-        assert core.cn is expected_cn
-        assert core.cn_kind == expected_kind
+        if expected_cn is None:
+            assert core.cn is None
+        else:
+            assert type(core.cn) is type(expected_cn)
         ham = cls(numbers, par, ihelp, dtype=positions.dtype)
         assert isinstance(ham.cn, CNModel)
         assert isinstance(ham.cn.cutoff, float)
         if method == "gfn0":
-            assert isinstance(legacy.cn_cutoff, float)
             assert isinstance(core.cn_cutoff, float)
             assert isinstance(ham.cn_cutoff, float)
             cn_val = ham.get_coordination_number(positions)
@@ -138,24 +135,7 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
             with pytest.raises(ValueError, match="different structure"):
                 stack((core, core.replace(cn_cutoff=core.cn_cutoff + 1.0)))
         else:
-            assert legacy.cn_cutoff is None
             assert core.cn_cutoff is None
-            equivalent = replace(
-                legacy, cn=expected_cn.replace(cutoff=expected_cn.cutoff)
-            )
-            assert core_h0_setup(equivalent).cn_kind == core.cn_kind
-            modified_pw = replace(
-                legacy,
-                cn=expected_cn.replace(
-                    pair_weight=lambda d, n, c: torch.ones_like(
-                        d, dtype=positions.dtype
-                    )
-                ),
-            )
-            with pytest.raises(
-                TypeError, match="requires the built-in.*CN strategy"
-            ):
-                core_h0_setup(modified_pw)
 
         batched_pos = torch.stack(
             (positions, positions + _DISP3), dim=0
@@ -234,9 +214,7 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
 
     # Check IES and SRB (GFN0) on NO2 with non-uniform batched displacement
     no2_num = samples["NO2"]["numbers"].to(device="cpu")
-    no2_pos = samples["NO2"]["positions"].to(
-        device="cpu", dtype=torch.float64
-    )
+    no2_pos = samples["NO2"]["positions"].to(device="cpu", dtype=torch.float64)
     batched_no2 = torch.stack((no2_pos, no2_pos + _DISP3)).requires_grad_(True)
 
     gfn0_sys = Model(
@@ -302,9 +280,7 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
 
     # Check AES2 and D4 (GFN2) with non-uniform batched displacement
     lih_num = samples["LiH"]["numbers"].to(device="cpu")
-    lih_pos = samples["LiH"]["positions"].to(
-        device="cpu", dtype=torch.float64
-    )
+    lih_pos = samples["LiH"]["positions"].to(device="cpu", dtype=torch.float64)
     batched_lih = torch.stack((lih_pos, lih_pos + _DISP2)).requires_grad_(True)
 
     gfn2_par = GFN2_XTB.model_copy(deep=True)
@@ -333,9 +309,7 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
         torch.zeros(2, dtype=torch.float64),
     ).sum(-1)
     assert not torch.allclose(e_d4_packed[0], e_d4_packed[1])
-    torch.testing.assert_close(
-        e_d4_packed, e_d4_vmap, rtol=1e-12, atol=1e-13
-    )
+    torch.testing.assert_close(e_d4_packed, e_d4_vmap, rtol=1e-12, atol=1e-13)
     torch.testing.assert_close(
         e_d4_packed, _REF_D4_ENERGY, rtol=1e-12, atol=1e-13
     )
@@ -417,12 +391,8 @@ def test_d4_custom_counting_function_changes_cn_and_matches_reference() -> None:
 
     assert not torch.allclose(e_erf, e_exp, rtol=0.0, atol=1e-10)
     assert not torch.allclose(g_erf, g_exp, rtol=0.0, atol=1e-8)
-    torch.testing.assert_close(
-        e_exp, e_exp_independent, rtol=1e-14, atol=1e-15
-    )
-    torch.testing.assert_close(
-        g_exp, g_exp_independent, rtol=1e-14, atol=1e-15
-    )
+    torch.testing.assert_close(e_exp, e_exp_independent, rtol=1e-14, atol=1e-15)
+    torch.testing.assert_close(g_exp, g_exp_independent, rtol=1e-14, atol=1e-15)
     torch.testing.assert_close(
         e_erf,
         torch.tensor(_REF_D4_H2O_ERF[0], dtype=torch.float64),
@@ -467,7 +437,7 @@ def test_cn_model_callers_compile_fullgraph() -> None:
             dtype=positions.dtype,
         )
         ihelp = IndexHelper.from_numbers(numbers, par)
-        core = core_h0_setup(setup_h0(numbers, par, ihelp))
+        core = setup_h0(numbers, par, ihelp)
         overlap = torch.eye(
             ihelp.nao, device=positions.device, dtype=positions.dtype
         )
@@ -485,9 +455,7 @@ def test_cn_model_callers_compile_fullgraph() -> None:
 
         stacked_core = stack((core, core))
         eager_vmap_h = vmap(
-            lambda s, p: build_hcore(
-                s, p, overlap, charge=chrg, ihelp=ihelp
-            )[0]
+            lambda s, p: build_hcore(s, p, overlap, charge=chrg, ihelp=ihelp)[0]
         )(stacked_core, batched_pos)
         compiled_vmap_h0 = torch.compile(
             vmap(

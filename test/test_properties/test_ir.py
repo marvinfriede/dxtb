@@ -122,29 +122,12 @@ def execute(
 
     field_vector.requires_grad_(True)
 
-    # required for autodiff of energy w.r.t. positions (Hessian)
     pos = positions.clone().detach().requires_grad_(True)
+    freqs, ints = calc.ir(pos, charge, field=field_vector)
+    freqs, ints = tensor_to_numpy(freqs), tensor_to_numpy(ints)
 
-    # manual jacobian
-    freqs1, ints1 = calc.ir(
-        pos, charge, field=field_vector, use_functorch=False
-    )
-    freqs1, ints1 = tensor_to_numpy(freqs1), tensor_to_numpy(ints1)
-
-    assert pytest.approx(numfreqs, abs=atol, rel=rtol) == freqs1
-    assert pytest.approx(numints, abs=atol2, rel=rtol2) == ints1
-
-    # reset (for vibration) before another AD run
-    pos = positions.clone().detach().requires_grad_(True)
-
-    # jacrev of energy
-    freqs2, ints2 = calc.ir(pos, charge, field=field_vector, use_functorch=True)
-    freqs2, ints2 = tensor_to_numpy(freqs2), tensor_to_numpy(ints2)
-
-    assert pytest.approx(numfreqs, abs=atol, rel=rtol) == freqs2
-    assert pytest.approx(freqs1, abs=atol, rel=rtol) == freqs2
-    assert pytest.approx(numints, abs=atol2, rel=rtol2) == ints2
-    assert pytest.approx(ints1, abs=atol2, rel=rtol2) == ints2
+    assert pytest.approx(numfreqs, abs=atol, rel=rtol) == freqs
+    assert pytest.approx(numints, abs=atol2, rel=rtol2) == ints
 
 
 @pytest.mark.slow
@@ -191,25 +174,24 @@ def skip_test_single_field(dtype: torch.dtype, name: str) -> None:
     single(name, field_vector, dd=dd)
 
 
-# TODO: Batched derivatives are not supported yet
+@pytest.mark.slow
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name1", ["LiH"])
 @pytest.mark.parametrize("name2", slist)
-def skip_test_batch(dtype: torch.dtype, name1: str, name2) -> None:
+def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
     dd: DD = {"dtype": dtype, "device": DEVICE}
 
     field_vector = torch.tensor([0.0, 0.0, 0.0], **dd) * VAA2AU
     batched(name1, name2, field_vector, dd=dd)
 
 
-# TODO: Batched derivatives are not supported yet
 @pytest.mark.large
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name1", ["LiH"])
 @pytest.mark.parametrize("name2", slist_large)
-def skip_test_batch_large(dtype: torch.dtype, name1: str, name2) -> None:
+def test_batch_large(dtype: torch.dtype, name1: str, name2: str) -> None:
     dd: DD = {"dtype": dtype, "device": DEVICE}
 
     field_vector = torch.tensor([0.0, 0.0, 0.0], **dd) * VAA2AU

@@ -236,7 +236,6 @@ def test_d4sc_uses_frozen_setup_and_call_local_model() -> None:
         assert "self.r4r2" not in body
 
     singlepoint = (SRC / "_src" / "calculators" / "singlepoint.py").read_text()
-    assert "system.d4sc_interaction" in singlepoint
     assert "system.d4sc_setup" in singlepoint
     assert "build_d4sc_cache(setup, positions)" in singlepoint
 
@@ -320,7 +319,9 @@ def test_no_legacy_ncoord_subpackage() -> None:
     )
 
 
-def test_indexhelper_is_canonical_node_without_duplicate_index_classes() -> None:
+def test_indexhelper_is_canonical_node_without_duplicate_index_classes() -> (
+    None
+):
     """IndexHelper(Node) is canonical; duplicate index classes are removed."""
     ihelp_src = (SRC / "_src" / "basis" / "indexhelper.py").read_text()
     assert "class IndexHelper(Node):" in ihelp_src

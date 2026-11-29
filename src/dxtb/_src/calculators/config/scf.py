@@ -39,15 +39,16 @@ __all__ = [
 ]
 
 _E = TypeVar("_E", bound=Enum)
-_MIXER_CHOICES = ("broyden", "cdiis", "anderson", "simple", "linear")
+_MIXERS = ("broyden", "cdiis", "anderson", "simple", "linear")
 _GUESS = {
     labels.GUESS_EEQ: labels.GUESS_EEQ_STRS,
     labels.GUESS_SAD: labels.GUESS_SAD_STRS,
 }
-_PARTITION = {
+_PART = {
     labels.FERMI_PARTITION_EQUAL: labels.FERMI_PARTITION_EQUAL_STRS,
     labels.FERMI_PARTITION_ATOMIC: labels.FERMI_PARTITION_ATOMIC_STRS,
 }
+_PART_ERR = "Unknown partitioning scheme for the free energy in Fermi smearing"
 
 
 class SCFConvergenceProfile(str, Enum):
@@ -66,77 +67,56 @@ class SCFDifferentiation(str, Enum):
 
 
 def _label(
-    value: str | int, name: str, table: dict[int, tuple[str, ...]], unknown: str
+    val: str | int, name: str, table: dict[int, tuple[str, ...]], unk: str
 ) -> int:
-    """Convert a string or integer option to its canonical integer label."""
-    if isinstance(value, str):
+    if isinstance(val, str):
         for code, strs in table.items():
-            if value.casefold() in strs:
+            if val.casefold() in strs:
                 return code
-    elif isinstance(value, int) and not isinstance(value, bool):
-        if value in table:
-            return value
+    elif isinstance(val, int) and not isinstance(val, bool):
+        if val in table:
+            return val
     else:
         raise TypeError(
-            f"The {name} must be of type 'int' or 'str', but '{type(value)}' was given."
+            f"The {name} must be of type 'int' or 'str', got '{type(val)}'."
         )
     choices = ", ".join(s for strs in table.values() for s in strs)
-    raise ValueError(f"{unknown} '{value}'. Use one of '{choices}'.")
+    raise ValueError(f"{unk} '{val}'. Use one of '{choices}'.")
 
 
-def _check_label(
-    value: Any, name: str, table: dict[int, Any], unknown: str
-) -> None:
-    """Validate that a resolved configuration field holds a known integer label."""
-    if isinstance(value, bool) or not isinstance(value, int):
+def _check_label(val: Any, name: str, table: dict[int, Any], unk: str) -> None:
+    if isinstance(val, bool) or not isinstance(val, int):
         raise TypeError(
-            f"The {name} must be an integer label (use `create` for strings), "
-            f"but '{type(value)}' was given."
+            f"The {name} must be an integer label (use `create` for strings), got '{type(val)}'."
         )
-    if value not in table:
-        raise ValueError(f"{unknown} '{value}'.")
+    if val not in table:
+        raise ValueError(f"{unk} '{val}'.")
 
 
-def _coerce_enum(value: Any, enum_cls: type[_E], msg: str) -> _E:
-    """Coerce ``value`` to ``enum_cls`` or raise ``ValueError(msg)``."""
-    if isinstance(value, enum_cls):
-        return value
+def _coerce_enum(val: Any, enum_cls: type[_E], msg: str) -> _E:
+    if isinstance(val, enum_cls):
+        return val
     try:
-        return enum_cls(value)
+        return enum_cls(val)
     except ValueError as exc:
         raise ValueError(msg) from exc
 
 
-def _check_tol_float(value: Any, name: str, *, strict_pos: bool) -> None:
-    """Validate finite positive or non-negative float tolerance ``value``."""
+def _check_tol(val: Any, name: str, *, pos: bool) -> None:
     bad = (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not isfinite(value)
+        isinstance(val, bool)
+        or not isinstance(val, (int, float))
+        or not isfinite(val)
     )
-    if bad or (value <= 0.0 if strict_pos else value < 0.0):
-        kind = "positive" if strict_pos else "non-negative"
-        raise ValueError(f"{name} must be finite and {kind}.")
+    if bad or (val <= 0.0 if pos else val < 0.0):
+        raise ValueError(
+            f"{name} must be finite and {'positive' if pos else 'non-negative'}."
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
 class ConfigFermi:
-    """
-    Immutable configuration for electronic Fermi smearing.
-
-    Parameters
-    ----------
-    etemp : float | int
-        Electronic temperature in Kelvin.
-    maxiter : int
-        Maximum Newton iterations for the Fermi level.
-    thresh : float | int | None
-        Convergence threshold for the Fermi level.
-    diff_order : int
-        Maximum exact derivative order of smooth Fermi occupations.
-    partition : int
-        Free-energy partitioning label (equal or atomic).
-    """
+    """Immutable configuration for electronic Fermi smearing."""
 
     etemp: float | int = defaults.FERMI_ETEMP
     maxiter: int = defaults.FERMI_MAXITER
@@ -149,20 +129,13 @@ class ConfigFermi:
             self.diff_order, int
         ):
             raise TypeError(
-                "The derivative order of the Fermi occupations must be of "
-                f"type 'int', but '{type(self.diff_order)}' was given."
+                f"The derivative order of the Fermi occupations must be 'int', got '{type(self.diff_order)}'."
             )
         if self.diff_order < 0:
             raise ValueError(
-                "The derivative order of the Fermi occupations must not be "
-                f"negative ({self.diff_order})."
+                f"The derivative order of the Fermi occupations must not be negative ({self.diff_order})."
             )
-        _check_label(
-            self.partition,
-            "partition",
-            _PARTITION,
-            "Unknown partitioning scheme for the free energy in Fermi smearing",
-        )
+        _check_label(self.partition, "partition", _PART, _PART_ERR)
 
     @classmethod
     def create(
@@ -174,28 +147,23 @@ class ConfigFermi:
         diff_order: int = defaults.FERMI_DIFF_ORDER,
         partition: str | int = defaults.FERMI_PARTITION,
     ) -> ConfigFermi:
-        """Create a ``ConfigFermi`` instance from user string or integer input."""
+        """Create ``ConfigFermi`` from user string or integer input."""
         if not isinstance(diff_order, bool):
             try:
                 diff_order = index(diff_order)
             except TypeError:
                 pass
-        part = _label(
-            partition,
-            "partition",
-            _PARTITION,
-            "Unknown partitioning scheme for the free energy in Fermi smearing",
-        )
+        p = _label(partition, "partition", _PART, _PART_ERR)
         return cls(
             etemp=etemp,
             maxiter=maxiter,
             thresh=thresh,
             diff_order=diff_order,
-            partition=part,
+            partition=p,
         )
 
     def info(self) -> dict[str, dict[str, None | float | int | str]]:
-        """Return a formatted summary dictionary of Fermi settings."""
+        """Return formatted Fermi settings summary."""
         return {
             "Fermi Smearing": {
                 "Temperature": self.etemp,
@@ -208,31 +176,7 @@ class ConfigFermi:
 
 
 @dataclass(frozen=True, kw_only=True)
-class ConfigSCF:
-    """
-    Flattened immutable SCF configuration.
-
-    Parameters
-    ----------
-    method : int
-        Tight-binding method integer label.
-    guess : int
-        Initial charge guess integer label (EEQ or SAD).
-    maxiter : int
-        Maximum SCF iterations.
-    mixer : str | SCFConverger
-        Mixer name (``'broyden'``, ``'cdiis'``, ``'anderson'``, ``'simple'``,
-        ``'linear'``) or an ``SCFConverger`` instance.
-    variable : str | SCFVariable | None
-        Working iterate variable (defaults to ``'fock'`` for CDIIS and
-        ``'potential'`` otherwise).
-    differentiation : SCFDifferentiation
-        Automatic differentiation mode (``'implicit'`` or ``'unrolled'``).
-    convergence : SCFConvergenceProfile
-        Named residual tolerance preset (``'standard'``, ``'tight'``, or
-        ``'higher_order'``).
-    """
-
+class _ConfigSCFBase:
     method: int = defaults.METHOD
     guess: int = defaults.GUESS
     maxiter: int = defaults.MAXITER
@@ -252,64 +196,94 @@ class ConfigSCF:
     force_convergence: bool = defaults.SCF_FORCE_CONVERGENCE
     fermi: ConfigFermi = field(default_factory=ConfigFermi)
 
-    def __post_init__(self) -> None:
+
+_SCF_DEFAULTS: dict[str, Any] = {
+    "method": defaults.METHOD,
+    "guess": defaults.GUESS,
+    "maxiter": defaults.MAXITER,
+    "mixer": "broyden",
+    "variable": None,
+    "differentiation": SCFDifferentiation.IMPLICIT,
+    "convergence": SCFConvergenceProfile.STANDARD,
+    "mix_guess": defaults.MIX_GUESS,
+    "damp": defaults.DAMP,
+    "damp_dynamic": defaults.DAMP_DYNAMIC,
+    "damp_dynamic_factor": defaults.DAMP_DYNAMIC_FACTOR,
+    "x_atol": None,
+    "x_atol_max": None,
+    "response_rtol": 1.0e-10,
+    "response_atol": 1.0e-12,
+    "response_maxiter": None,
+    "force_convergence": defaults.SCF_FORCE_CONVERGENCE,
+    "fermi": None,
+}
+
+
+@dataclass(frozen=True, init=False)
+class ConfigSCF(_ConfigSCFBase):
+    """Flattened immutable SCF configuration."""
+
+    def __init__(self, **kwargs: Any) -> None:
         from dxtb._src.scf.cdiis import CDIISConverger
         from dxtb._src.scf.converger import SCFConverger
         from dxtb._src.scf.problem import SCFVariable
 
-        _check_label(self.guess, "guess", _GUESS, "Unknown guess method")
-        if isinstance(self.mixer, str):
-            key = self.mixer.casefold().strip()
-            if key not in _MIXER_CHOICES:
-                choices = ", ".join(repr(item) for item in _MIXER_CHOICES)
+        unk = sorted(set(kwargs) - set(_SCF_DEFAULTS))
+        if unk:
+            raise TypeError(
+                f"ConfigSCF() got an unexpected keyword argument {unk[0]!r}"
+            )
+        kw = {**_SCF_DEFAULTS, **kwargs}
+
+        _check_label(kw["guess"], "guess", _GUESS, "Unknown guess method")
+        mixer = kw["mixer"]
+        if isinstance(mixer, str):
+            key = mixer.casefold().strip()
+            if key not in _MIXERS:
+                choices = ", ".join(repr(m) for m in _MIXERS)
                 raise ValueError(
-                    f"Unknown SCF mixer {self.mixer!r}. Choose from {choices}."
+                    f"Unknown SCF mixer {mixer!r}. Choose from {choices}."
                 )
-            object.__setattr__(self, "mixer", key)
-            is_cdiis = key == "cdiis"
-        elif isinstance(self.mixer, SCFConverger):
-            is_cdiis = isinstance(self.mixer, CDIISConverger)
+            kw["mixer"], is_cdiis = key, key == "cdiis"
+        elif isinstance(mixer, SCFConverger):
+            is_cdiis = isinstance(mixer, CDIISConverger)
         else:
             raise TypeError(
-                "mixer must be a mixer name ('broyden', 'cdiis', 'anderson', "
-                "'simple', 'linear') or an SCFConverger instance."
+                "mixer must be a mixer name or an SCFConverger instance."
             )
 
-        if self.variable is None:
-            var = SCFVariable.FOCK if is_cdiis else SCFVariable.POTENTIAL
-        elif isinstance(self.variable, (SCFVariable, str)):
-            v_in = (
-                self.variable.casefold().strip()
-                if isinstance(self.variable, str)
-                else self.variable
+        variable = kw["variable"]
+        if variable is None:
+            kw["variable"] = (
+                SCFVariable.FOCK if is_cdiis else SCFVariable.POTENTIAL
             )
-            var = _coerce_enum(
-                v_in,
+        elif isinstance(variable, (SCFVariable, str)):
+            vin = (
+                variable.casefold().strip()
+                if isinstance(variable, str)
+                else variable
+            )
+            kw["variable"] = _coerce_enum(
+                vin,
                 SCFVariable,
                 "variable must be 'potential', 'charge', or 'fock'.",
             )
         else:
             raise TypeError("variable must be a string or SCFVariable.")
-        if is_cdiis and var is not SCFVariable.FOCK:
+        if is_cdiis and kw["variable"] is not SCFVariable.FOCK:
             raise ValueError("CDIIS mixer requires variable='fock'.")
-        object.__setattr__(self, "variable", var)
 
-        object.__setattr__(
-            self,
-            "differentiation",
-            _coerce_enum(
-                self.differentiation,
-                SCFDifferentiation,
-                "differentiation must be 'implicit' or 'unrolled'.",
-            ),
+        kw["differentiation"] = _coerce_enum(
+            kw["differentiation"],
+            SCFDifferentiation,
+            "differentiation must be 'implicit' or 'unrolled'.",
         )
         conv = _coerce_enum(
-            self.convergence,
+            kw["convergence"],
             SCFConvergenceProfile,
             "convergence must be 'standard', 'tight', or 'higher_order'.",
         )
-        object.__setattr__(self, "convergence", conv)
-
+        kw["convergence"] = conv
         tols = {
             SCFConvergenceProfile.STANDARD: (
                 defaults.X_ATOL,
@@ -318,21 +292,22 @@ class ConfigSCF:
             SCFConvergenceProfile.TIGHT: (1.0e-10, 1.0e-10),
             SCFConvergenceProfile.HIGHER_ORDER: (1.0e-12, 1.0e-12),
         }[conv]
-        if self.x_atol is None:
-            object.__setattr__(self, "x_atol", tols[0])
-        if self.x_atol_max is None:
-            object.__setattr__(self, "x_atol_max", tols[1])
+        kw["x_atol"] = tols[0] if kw["x_atol"] is None else kw["x_atol"]
+        kw["x_atol_max"] = (
+            tols[1] if kw["x_atol_max"] is None else kw["x_atol_max"]
+        )
+        kw["fermi"] = ConfigFermi() if kw["fermi"] is None else kw["fermi"]
 
-        _check_tol_float(self.response_rtol, "response_rtol", strict_pos=True)
-        _check_tol_float(self.response_atol, "response_atol", strict_pos=False)
-        if self.response_maxiter is not None and (
-            isinstance(self.response_maxiter, bool)
-            or not isinstance(self.response_maxiter, int)
-            or self.response_maxiter <= 0
+        _check_tol(kw["response_rtol"], "response_rtol", pos=True)
+        _check_tol(kw["response_atol"], "response_atol", pos=False)
+        rmax = kw["response_maxiter"]
+        if rmax is not None and (
+            isinstance(rmax, bool) or not isinstance(rmax, int) or rmax <= 0
         ):
             raise ValueError(
                 "response_maxiter must be None or a positive integer."
             )
+        super().__init__(**kw)
 
     @classmethod
     def create(
@@ -347,7 +322,7 @@ class ConfigSCF:
         fermi_partition: str | int = defaults.FERMI_PARTITION,
         **kwargs: Any,
     ) -> ConfigSCF:
-        """Create a ``ConfigSCF`` instance from user string or enum options."""
+        """Create ``ConfigSCF`` from user string or enum options."""
         if "fermi" in kwargs:
             raise TypeError("Pass 'fermi_*' options to ConfigSCF.create.")
         diff = (
@@ -355,16 +330,17 @@ class ConfigSCF:
             if differentiation is None
             else differentiation
         )
+        fermi = ConfigFermi.create(
+            etemp=fermi_etemp,
+            maxiter=fermi_maxiter,
+            thresh=fermi_thresh,
+            diff_order=fermi_diff_order,
+            partition=fermi_partition,
+        )
         return cls(
             guess=_label(guess, "guess", _GUESS, "Unknown guess method"),
-            differentiation=diff,  # type: ignore[arg-type]
-            fermi=ConfigFermi.create(
-                etemp=fermi_etemp,
-                maxiter=fermi_maxiter,
-                thresh=fermi_thresh,
-                diff_order=fermi_diff_order,
-                partition=fermi_partition,
-            ),
+            differentiation=diff,
+            fermi=fermi,
             **kwargs,
         )
 
@@ -376,48 +352,43 @@ class ConfigSCF:
     @property
     def mixer_name(self) -> str:
         """Return the canonical lowercase mixer identifier."""
-        if isinstance(self.mixer, str):
-            return self.mixer
-        return type(self.mixer).__name__.removesuffix("Converger").lower()
+        return (
+            self.mixer
+            if isinstance(self.mixer, str)
+            else type(self.mixer).__name__.removesuffix("Converger").lower()
+        )
 
     @property
     def converger(self) -> SCFConverger:
         """Return the configured ``SCFConverger`` instance."""
         if not isinstance(self.mixer, str):
             return self.mixer
-        from dxtb._src.scf.anderson import (
-            AndersonConverger,
-            AndersonConvergerSettings,
-        )
-        from dxtb._src.scf.broyden import (
-            BroydenConverger,
-            BroydenConvergerSettings,
-        )
-        from dxtb._src.scf.cdiis import CDIISConverger, CDIISConvergerSettings
+        from dxtb._src.scf import anderson as _a
+        from dxtb._src.scf import broyden as _b
+        from dxtb._src.scf import cdiis as _c
         from dxtb._src.scf.converger import LinearConverger
 
         if self.mixer == "broyden":
-            return BroydenConverger(BroydenConvergerSettings(max_rank=8))
+            return _b.BroydenConverger(_b.BroydenConvergerSettings(max_rank=8))
         if self.mixer == "cdiis":
-            return CDIISConverger(CDIISConvergerSettings(max_history=8))
+            return _c.CDIISConverger(_c.CDIISConvergerSettings(max_history=8))
         if self.mixer == "anderson":
-            return AndersonConverger(
-                AndersonConvergerSettings(
-                    damp_init=0.1,
-                    generations=5,
-                    soft_start=True,
-                    diagonal_offset=0.01,
-                )
+            s = _a.AndersonConvergerSettings(
+                damp_init=0.1,
+                generations=5,
+                soft_start=True,
+                diagonal_offset=0.01,
             )
+            return _a.AndersonConverger(s)
         if self.mixer in ("simple", "linear"):
             return LinearConverger()
         raise ValueError(f"Unknown SCF mixer {self.mixer!r}.")
 
     def info(self) -> dict[str, Any]:
-        """Return a formatted summary dictionary of SCF settings."""
+        """Return formatted SCF settings summary."""
         assert isinstance(self.variable, Enum)
         settings = getattr(self.converger, "settings", None)
-        mixer_label = (
+        mlbl = (
             "SCF not required"
             if not self.requires_iterations
             else f"{self.mixer_name} / {self.variable.value}"
@@ -426,7 +397,7 @@ class ConfigSCF:
             "SCF Options": {
                 "TB Method": labels.GFN_XTB_MAP[self.method],
                 "Guess Method": labels.GUESS_MAP[self.guess],
-                "Mixer": mixer_label,
+                "Mixer": mlbl,
                 "Variable": self.variable.value,
                 "Mixer settings": (
                     None if settings is None else asdict(settings)

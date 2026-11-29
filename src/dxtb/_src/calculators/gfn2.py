@@ -14,21 +14,11 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""
-Calculators: GFN2
-=================
-
-Calculator for the second-generation extended tight-binding Method (GFN2-xTB).
-"""
+"""Calculator for the GFN2-xTB method."""
 
 from __future__ import annotations
 
-import torch
-
-from dxtb._src.components.classicals import Classical
-from dxtb._src.components.interactions import Interaction
 from dxtb._src.typing import Any, Tensor
-from dxtb.config import Config
 
 from .base import Calculator
 
@@ -36,34 +26,9 @@ __all__ = ["GFN2Calculator"]
 
 
 class GFN2Calculator(Calculator):
-    """Calculator for the GFN2-xTB method.
+    """Calculator for the GFN2-xTB method."""
 
-    This is a simple wrapper around the :class:`~dxtb.Calculator` class with the
-    :data:`~dxtb.GFN2_XTB` parameters passed in as defaults.
-    """
-
-    def __init__(
-        self,
-        numbers: Tensor,
-        *,
-        classical: list[Classical] | tuple[Classical] | Classical | None = None,
-        interaction: (
-            list[Interaction] | tuple[Interaction] | Interaction | None
-        ) = None,
-        opts: dict[str, Any] | Config | None = None,
-        device: torch.device | None = None,
-        dtype: torch.dtype | None = None,
-    ) -> None:
-        # pylint: disable=import-outside-toplevel
+    def __init__(self, numbers: Tensor, **kwargs: Any) -> None:
         from dxtb import GFN2_XTB
 
-        # constructor can be found in src/dxtb/_src/calculators/types/base.py
-        super().__init__(
-            numbers,
-            GFN2_XTB,
-            classical=classical,
-            interaction=interaction,
-            opts=opts,
-            device=device,
-            dtype=dtype,
-        )
+        super().__init__(numbers, GFN2_XTB, **kwargs)

@@ -215,20 +215,20 @@ def test_srb_transform_suite() -> None:
 
 
 def test_padded_batch_energy_and_gradient_are_finite() -> None:
-    """Padded legacy setup keeps ghost-atom SRB values and gradients zero."""
+    """Padded component setup keeps ghost-atom SRB values and gradients zero."""
+    from dxtb import IndexHelper
+
     par = ParamModule(GFN0_XTB, **DD64)
     no2, lih = samples["NO2"], samples["LiH"]
     numbers = pack((no2["numbers"].to(DEVICE), lih["numbers"].to(DEVICE)))
     positions = pack(
         (no2["positions"].to(**DD64), lih["positions"].to(**DD64))
     ).requires_grad_(True)
-    system = Model(
-        par=par,
-        config=Config.create(exclude="scf"),
-    ).setup(numbers, batch_mode=1)
-    assert system.srb_setup is not None
+    comp = new_srb(torch.unique(numbers), par, **DD64)
+    assert comp is not None
+    setup = comp.get_cache(numbers, IndexHelper.from_numbers(numbers, par))
 
-    energy = short_range_bond_energy(system.srb_setup, positions)
+    energy = short_range_bond_energy(setup, positions)
     (gradient,) = torch.autograd.grad(energy.sum(), positions)
     assert torch.isfinite(energy).all()
     assert torch.isfinite(gradient).all()

@@ -14,34 +14,16 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""
-Properties
-==========
-
-Subpackage for calculation of molecular properties and related spectra.
-
-Supported are the following:
-
-- analytical electrical dipole moment
-- analytical traceless quadrupole moment
-- vibrational frequencies and normal modes
-- IR intensities
-- static Raman intensities
-"""
+"""Molecular properties and vibrational spectra subpackage."""
 
 from dxtb._src.typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from . import moments as moments
     from . import vibration as vibration
 else:
     import dxtb._src.loader.lazy as _lazy
 
-    __getattr__, __dir__, __all__ = _lazy.attach_module(
-        __name__,
-        ["moments", "vibration"],
-    )
-
+    __getattr__, __dir__, __all__ = _lazy.attach_module(__name__, ["vibration"])
     del _lazy
 
 del TYPE_CHECKING

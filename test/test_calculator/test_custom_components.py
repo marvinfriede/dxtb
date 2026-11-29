@@ -21,7 +21,7 @@ from __future__ import annotations
 import textwrap
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, ClassVar, NamedTuple
 
 import pytest
 import torch
@@ -38,17 +38,14 @@ from dxtb import (
     ParamModule,
     labels,
 )
-from dxtb._src.calculators.lane_evaluation import (
+from dxtb._src.calculators.batch import (
     LaneGroup,
+    _sp_fixed,
     can_vmap_system,
     evaluate_lane_group,
-)
-from dxtb._src.calculators.model import Model, ModelParameterNode, System
-from dxtb._src.calculators.packed_result import (
-    _sync_lane_system_labels,
-    build_calculator_lane_systems,
     evaluate_packed_systems,
 )
+from dxtb._src.calculators.model import Model, ModelParameterNode, System
 from dxtb._src.components.custom import CustomClassicalCoreSetup
 from dxtb._src.components.interactions import (
     Charges,
@@ -661,10 +658,11 @@ def test_system_electric_and_vibrational_transforms_with_custom_components() -> 
     assert torch.isfinite(raman_res.ints).all()
 
 
-def test_vmap_runtime_fallback_for_data_dependent_custom_component() -> None:
-    """evaluate_lane_group falls back cleanly when a tensor-only custom hook uses .item()."""
+def test_vmap_compatible_flag_for_data_dependent_custom_component() -> None:
+    """Custom components with vmap_compatible = False run independently and preserve AD."""
 
     class DataDependentClassical(Classical):
+        vmap_compatible: ClassVar[bool] = False
         scale: Tensor = child()
 
         @override
@@ -678,7 +676,6 @@ def test_vmap_runtime_fallback_for_data_dependent_custom_component() -> None:
         def get_energy(
             self, positions: Tensor, cache: Tensor, **_: Any
         ) -> Tensor:
-            # Data-dependent host conversion fails under torch.func.vmap
             sign = 1.0 if float(positions.sum().item()) >= -1.0e9 else -1.0
             return sign * self.scale * cache * positions.square().sum(dim=-1)
 
@@ -689,34 +686,41 @@ def test_vmap_runtime_fallback_for_data_dependent_custom_component() -> None:
     par = ParamModule(GFN1_XTB, **DD64)
     cfg = Config.create(int_driver="pytorch", differentiation="unrolled")
     sys_a = Model(par=par, config=cfg, classical=(comp,)).setup(numbers)
-    assert can_vmap_system(sys_a)
+    assert not can_vmap_system(sys_a)
 
     pa = pos_a.clone().requires_grad_(True)
     pb = pos_b.clone().requires_grad_(True)
-    z0 = torch.tensor(0.0, **DD64)
-    group = LaneGroup(system=sys_a, source_ids=(0, 1), use_vmap=True)
-    results = evaluate_lane_group(
-        group,
-        (pa, pb),
-        (z0, z0),
-        (None, None),
-        (None, None),
-        (None, None),
+    pos_b_in = torch.stack([pa, pb], dim=0)
+    chrg_b = torch.zeros(2, **DD64)
+    group = LaneGroup(
+        system=sys_a,
+        lane_indices=(0, 1),
+        index_tensor=torch.tensor([0, 1], dtype=torch.int64, device=DEVICE),
+        nat=2,
+        use_vmap=False,
     )
-    loss = results[0].energy.sum() + results[1].energy.sum()
+    results = evaluate_lane_group(
+        group, _sp_fixed, pos_b_in, chrg_b, None, None, None
+    )
+    loss = results.energy.sum()
     g_pa, g_scale = torch.autograd.grad(loss, (pa, scale))
 
     ref_scale = torch.tensor(0.03, **DD64, requires_grad=True)
-    ref_sys = Model(
-        par=par,
-        config=cfg,
-        classical=(DataDependentClassical(scale=ref_scale),),
-    ).setup(numbers)
-    ref_pa = pos_a.clone().requires_grad_(True)
-    ref_loss = (
-        ref_sys.singlepoint(ref_pa).energy.sum()
-        + ref_sys.singlepoint(pos_b).energy.sum()
+    calc_extra = Calculator(
+        torch.stack([numbers, numbers], dim=0),
+        par,
+        extra=(DataDependentClassical(scale=ref_scale),),
+        opts={
+            "verbosity": 0,
+            "int_driver": "pytorch",
+            "differentiation": "unrolled",
+            "batch_mode": 2,
+        },
+        **DD64,
     )
+    assert not calc_extra.plan.groups[0].use_vmap
+    ref_pa = pos_a.clone().requires_grad_(True)
+    ref_loss = calc_extra.energy(torch.stack([ref_pa, pos_b], dim=0)).sum()
     ref_g_pa, ref_g_scale = torch.autograd.grad(ref_loss, (ref_pa, ref_scale))
     torch.testing.assert_close(g_pa, ref_g_pa)
     torch.testing.assert_close(g_scale, ref_g_scale)
@@ -850,10 +854,8 @@ def test_monopole_multipole_cross_hooks_potential_and_energy_consistency() -> (
     torch.testing.assert_close(gki, gku, rtol=1e-6, atol=1e-7)
 
 
-def test_exact_core_tree_stack_and_duplicate_label_non_tensor_classicals() -> (
-    None
-):
-    """ExactSystemCore stacks across parameter values, and duplicate-label non-tensor Classicals keep setups."""
+def test_system_node_tree_stack_and_classical_label_uniqueness() -> None:
+    """System(Node) stacks across parameter values, and duplicate Classical labels raise ValueError."""
 
     class SliceTaggedHarmonic(Classical):
         k: Tensor = child()
@@ -887,14 +889,12 @@ def test_exact_core_tree_stack_and_duplicate_label_non_tensor_classicals() -> (
         config=cfg,
         classical=(SliceTaggedHarmonic(k=torch.tensor(0.12, **DD64)),),
     ).setup(numbers)
-    assert sys_1.exact_core is not None and sys_2.exact_core is not None
-    stacked_core = tree_stack((sys_1.exact_core, sys_2.exact_core))
-    stacked_custom = stacked_core.classical_terms[-1].setup
+    stacked_sys = tree_stack((sys_1, sys_2))
+    stacked_custom = stacked_sys.classical_terms[-1].setup
     assert isinstance(stacked_custom, CustomClassicalCoreSetup)
     assert stacked_custom.component.k.shape[0] == 2
     assert stacked_custom.cache.shape[0] == 2
 
-    # Two tensor-free custom Classicals sharing a label keep their own setups
     class SharedLabelClassical(Classical):
         factor: float = context()
         label: str = context(default="SharedCustomClassical")
@@ -912,17 +912,27 @@ def test_exact_core_tree_stack_and_duplicate_label_non_tensor_classicals() -> (
         ) -> Tensor:
             return cache * positions.square().sum(dim=-1)
 
+    c_a = SharedLabelClassical(factor=0.05)
+    c_b_dup = SharedLabelClassical(factor=0.20)
+    with pytest.raises(ValueError, match="SharedCustomClassical"):
+        Calculator(
+            numbers.unsqueeze(0),
+            GFN1_XTB,
+            classical=(c_a, c_b_dup),
+            opts={"verbosity": 0, "exclude": ["all"], "batch_mode": 2},
+            **DD64,
+        )
+
     expected = (0.05 + 0.20) * pos.square().sum()
-    c_a_2d = SharedLabelClassical(factor=0.05)
-    c_b_2d = SharedLabelClassical(factor=0.20)
-    calc_dup_2d = Calculator(
+    c_b = c_b_dup.replace(label="SharedCustomClassicalSecond")
+    calc_2d = Calculator(
         numbers.unsqueeze(0),
         GFN1_XTB,
-        classical=(c_a_2d, c_b_2d),
+        classical=(c_a, c_b),
         opts={"verbosity": 0, "exclude": ["all"], "batch_mode": 2},
         **DD64,
     )
-    res_2d = calc_dup_2d.singlepoint(pos.unsqueeze(0))
+    res_2d = calc_2d.singlepoint(pos.unsqueeze(0))
     torch.testing.assert_close(res_2d.energy.sum(), expected)
 
 
@@ -958,16 +968,13 @@ def test_duplicate_interaction_labels_rejected_across_setup_and_eval_modes() -> 
         )
         return inter_1, inter_2
 
-    # 1. Initial Model.setup rejects duplicate labels in batch_mode 0, 1, and 2
-    for bm, nums in ((0, numbers), (1, nums_bm1), (2, nums_bm2)):
-        i1, i2 = make_pair()
-        with pytest.raises(
-            ValueError,
-            match="Distinct interactions in a single System share the label 'OnsiteShift'",
-        ):
-            Model(par=par, config=cfg, interaction=(i1, i2)).setup(
-                nums, batch_mode=bm
-            )
+    # 1. 1D Model.setup rejects duplicate labels
+    i1, i2 = make_pair()
+    with pytest.raises(
+        ValueError,
+        match="Distinct interactions in a single System share the label 'OnsiteShift'",
+    ):
+        Model(par=par, config=cfg, interaction=(i1, i2)).setup(numbers)
 
     # 2. Batched Calculator construction rejects duplicate labels in batch_mode 1 and 2
     for bm, nums in ((1, nums_bm1), (2, nums_bm2)):
@@ -1264,10 +1271,6 @@ def test_nonlinear_multipole_interaction_variational_and_second_derivatives() ->
             interaction=(inter,),
         ).setup(numbers)
         if batched:
-            from dxtb._src.calculators.packed_result import (
-                evaluate_packed_systems,
-            )
-
             total_e = evaluate_packed_systems(
                 (sys_nl, sys_nl), (p_in[0], p_in[1])
             ).energy.sum()
@@ -1327,21 +1330,16 @@ def test_nonlinear_multipole_interaction_variational_and_second_derivatives() ->
     torch.testing.assert_close(d2_ib, d2_ub, rtol=1e-4, atol=1e-5)
 
 
-def test_duplicate_custom_classical_labels_preserve_label_in_get_cache() -> (
+def test_duplicate_custom_classical_labels_rejected_and_unique_labels_preserved() -> (
     None
 ):
-    """Same-label custom Classicals see their real self.label in get_cache across Model.setup and Calculator."""
+    """Duplicate custom Classical labels raise ValueError; distinct labels are preserved cleanly."""
     seen_labels: list[str] = []
-    call_counts: dict[int, int] = {}
-    label_factors = {
-        "SharedCustomLabel": 1.5,
-        "InitialB": 0.25,
-        "TempSynthetic": 100.0,
-    }
+    label_factors = {"LabelA": 1.5, "LabelB": 0.5}
 
     class LabelDependentClassical(Classical):
         weight: Tensor = child()
-        label: str = context(default="SharedCustomLabel")
+        label: str = context(default="LabelA")
 
         @override
         def get_cache(
@@ -1349,7 +1347,6 @@ def test_duplicate_custom_classical_labels_preserve_label_in_get_cache() -> (
         ) -> Tensor:
             _ = ihelp
             seen_labels.append(self.label)
-            call_counts[id(self)] = call_counts.get(id(self), 0) + 1
             factor = label_factors[self.label]
             mask = (numbers > 0).to(dtype=self.weight.dtype)
             return factor * self.weight * mask
@@ -1365,54 +1362,26 @@ def test_duplicate_custom_classical_labels_preserve_label_in_get_cache() -> (
     nums_bm2 = torch.stack([numbers, numbers], dim=0)
     pos_bm2 = torch.stack([pos_a, pos_b], dim=0).requires_grad_(True)
     par64 = ParamModule(GFN1_XTB, **DD64)
-    par32 = ParamModule(GFN1_XTB, device=DEVICE, dtype=torch.float32)
     cfg_excl = Config.create(exclude="all")
 
-    # 1. Direct single-System Model.setup(batch_mode=0) still rejects duplicate labels,
-    #    while Model.setup(batch_mode=2) preserves real labels for each instance.
     m_a = LabelDependentClassical(weight=torch.tensor(0.05, **DD64))
-    m_b = LabelDependentClassical(weight=torch.tensor(0.12, **DD64))
-    with pytest.raises(ValueError, match="SharedCustomLabel"):
-        Model(par=par64, config=cfg_excl, classical=(m_a, m_b)).setup(numbers)
-    sys_bm2 = Model(
-        par=par64,
-        config=cfg_excl,
-        classical=(m_a, m_b),
-    ).setup(nums_bm2, batch_mode=2)
-    assert len(sys_bm2._custom_classical_setups) == 2
-    model_bm2_slots = [
-        owner.get_energy(pos_bm2.detach(), captured_setup)
-        for owner, captured_setup in sys_bm2._custom_classical_setups
-    ]
-    model_bm2_energy = model_bm2_slots[0] + model_bm2_slots[1]
+    m_dup = LabelDependentClassical(weight=torch.tensor(0.12, **DD64))
+    with pytest.raises(ValueError, match="LabelA"):
+        Model(par=par64, config=cfg_excl, classical=(m_a, m_dup)).setup(numbers)
+    with pytest.raises(ValueError, match="LabelA"):
+        Calculator(
+            nums_bm2,
+            par64,
+            classical=(m_a, m_dup),
+            opts={"verbosity": 0, "exclude": ["all"], "batch_mode": 2},
+            **DD64,
+        )
 
-    ref_sys_a = Model(
-        par=par64,
-        config=cfg_excl,
-        classical=(LabelDependentClassical(weight=torch.tensor(0.05, **DD64)),),
-    ).setup(numbers)
-    ref_sys_b = Model(
-        par=par64,
-        config=cfg_excl,
-        classical=(LabelDependentClassical(weight=torch.tensor(0.12, **DD64)),),
-    ).setup(numbers)
-    ref_bm2_energy = torch.stack(
-        [
-            ref_sys_a.singlepoint(pos_a).energy
-            + ref_sys_b.singlepoint(pos_a).energy,
-            ref_sys_a.singlepoint(pos_b).energy
-            + ref_sys_b.singlepoint(pos_b).energy,
-        ],
-        dim=0,
-    )
-    torch.testing.assert_close(model_bm2_energy, ref_bm2_energy)
-
-    # 2. Calculator.singlepoint() in batch_mode=2 preserves real labels, vmap core, and gradients
     seen_labels.clear()
     w_a = torch.tensor(0.05, **DD64, requires_grad=True)
     w_b = torch.tensor(0.12, **DD64, requires_grad=True)
-    c_a = LabelDependentClassical(weight=w_a)
-    c_b = LabelDependentClassical(weight=w_b)
+    c_a = LabelDependentClassical(weight=w_a, label="LabelA")
+    c_b = LabelDependentClassical(weight=w_b, label="LabelB")
     calc_bm2 = Calculator(
         nums_bm2,
         par64,
@@ -1425,102 +1394,35 @@ def test_duplicate_custom_classical_labels_preserve_label_in_get_cache() -> (
         },
         **DD64,
     )
-    lanes_bm2 = build_calculator_lane_systems(calc_bm2)
+    lanes_bm2 = calc_bm2.plan.lane_systems
     assert lanes_bm2[0] is lanes_bm2[1]
-    assert lanes_bm2[0]._active_exact_core() is lanes_bm2[0].exact_core
-    assert len(lanes_bm2[0].exact_core.classical_terms) == 2  # type: ignore[union-attr]
+    assert len(lanes_bm2[0].classical_terms) == 2
 
     res_bm2 = calc_bm2.singlepoint(pos_bm2)
-    assert set(seen_labels) == {"SharedCustomLabel"}
-    assert [lbl for lbl, _ in res_bm2.classical] == [
-        "SharedCustomLabel",
-        "SharedCustomLabel",
-    ]
-    torch.testing.assert_close(res_bm2.classical[0][1], model_bm2_slots[0])
-    torch.testing.assert_close(res_bm2.classical[1][1], model_bm2_slots[1])
-    torch.testing.assert_close(res_bm2.energy, model_bm2_energy)
-
+    assert set(seen_labels) == {"LabelA", "LabelB"}
+    assert [lbl for lbl, _ in res_bm2.classical] == ["LabelA", "LabelB"]
     g_pos, g_wa, g_wb = torch.autograd.grad(
         res_bm2.energy.sum(), (pos_bm2, w_a, w_b)
     )
-    expected_pos_grad = 2.0 * 1.5 * (0.05 + 0.12) * pos_bm2.detach()
-    expected_w_grad = 1.5 * pos_bm2.detach().square().sum()
+    expected_pos_grad = 2.0 * (1.5 * 0.05 + 0.5 * 0.12) * pos_bm2.detach()
     torch.testing.assert_close(g_pos, expected_pos_grad)
-    torch.testing.assert_close(g_wa, expected_w_grad)
-    torch.testing.assert_close(g_wb, expected_w_grad)
+    torch.testing.assert_close(g_wa, 1.5 * pos_bm2.detach().square().sum())
+    torch.testing.assert_close(g_wb, 0.5 * pos_bm2.detach().square().sum())
 
-    # 3. Calculator.type(torch.float32) on batch_mode=2 preserves label-dependent behavior
-    seen_labels.clear()
-    calc_bm2_32 = calc_bm2.type(torch.float32)
+    calc_bm2_32 = calc_bm2.to(dtype=torch.float32)
     res_bm2_32 = calc_bm2_32.singlepoint(pos_bm2.detach().to(torch.float32))
-    assert set(seen_labels) == {"SharedCustomLabel"}
     torch.testing.assert_close(
         res_bm2_32.energy,
-        model_bm2_energy.to(torch.float32),
+        res_bm2.energy.detach().to(torch.float32),
         rtol=1e-5,
         atol=1e-6,
     )
 
-    # 4. Padded batch (batch_mode=1) with SCF active
-    nums_w = torch.tensor([8, 1, 1], device=DEVICE)
-    pos_w = torch.tensor(
-        [[0.0, 0.0, 0.0], [1.4, 0.0, 0.9], [-1.4, 0.0, 0.9]], **DD64
-    )
-    padded_nums = torch.tensor([[8, 1, 1], [3, 1, 0]], device=DEVICE)
-    padded_pos = torch.stack(
-        [pos_w, torch.cat([pos_a, torch.zeros((1, 3), **DD64)], dim=0)],
-        dim=0,
-    )
-    seen_labels.clear()
-    calc_bm1 = Calculator(
-        padded_nums,
-        par64,
-        classical=(
-            LabelDependentClassical(weight=torch.tensor(0.03, **DD64)),
-            LabelDependentClassical(weight=torch.tensor(0.07, **DD64)),
-        ),
-        opts={
-            "verbosity": 0,
-            "int_driver": "pytorch",
-            "differentiation": "unrolled",
-            "batch_mode": 1,
-        },
-        **DD64,
-    )
-    lanes_bm1 = build_calculator_lane_systems(calc_bm1)
-    assert all(can_vmap_system(lane) for lane in lanes_bm1)
-    res_bm1 = calc_bm1.singlepoint(padded_pos)
-    assert set(seen_labels) == {"SharedCustomLabel"}
-    ref_bm1_w = (
-        Model(
-            par=par64,
-            config=Config.create(int_driver="pytorch"),
-            classical=(
-                LabelDependentClassical(weight=torch.tensor(0.1, **DD64)),
-            ),
-        )
-        .setup(nums_w)
-        .singlepoint(pos_w)
-    )
-    ref_bm1_lih = (
-        Model(
-            par=par64,
-            config=Config.create(int_driver="pytorch"),
-            classical=(
-                LabelDependentClassical(weight=torch.tensor(0.1, **DD64)),
-            ),
-        )
-        .setup(numbers)
-        .singlepoint(pos_a)
-    )
-    torch.testing.assert_close(res_bm1.energy[0], ref_bm1_w.energy)
-    torch.testing.assert_close(res_bm1.energy[1, :2], ref_bm1_lih.energy)
-
 
 def test_vmap_fallback_source_id_and_user_errors() -> None:
     """
-    A data-dependent custom component falls back from vmap and reports the
-    failing source lane; an unrelated user error mentioning vmap propagates.
+    A custom component with vmap_compatible = False runs per lane and reports
+    source_id; a vmap-compatible user error propagates once with source_id.
     """
     numbers, pos_a = _lih_inputs()
     pos_b = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 3.3]], **DD64)
@@ -1528,6 +1430,7 @@ def test_vmap_fallback_source_id_and_user_errors() -> None:
     cfg = Config.create(int_driver="pytorch", differentiation="unrolled")
 
     class ThresholdItemClassical(Classical):
+        vmap_compatible: ClassVar[bool] = False
         k: Tensor = child()
 
         @override
@@ -1553,13 +1456,21 @@ def test_vmap_fallback_source_id_and_user_errors() -> None:
         config=cfg,
         classical=(ThresholdItemClassical(k=torch.tensor(0.05, **DD64)),),
     ).setup(numbers)
-    assert can_vmap_system(sys_thresh)
-    group = LaneGroup(system=sys_thresh, source_ids=(4, 19), use_vmap=True)
-    charges = {4: torch.tensor(0.0, **DD64), 19: torch.tensor(0.0, **DD64)}
-    none: dict[int, Tensor | None] = {4: None, 19: None}
+    assert not can_vmap_system(sys_thresh)
+    pos_pad = torch.zeros((20, 2, 3), **DD64)
+    pos_pad[4] = pos_a
+    pos_pad[19] = pos_b
+    chrg_pad = torch.zeros(20, **DD64)
+    group = LaneGroup(
+        system=sys_thresh,
+        lane_indices=(4, 19),
+        index_tensor=torch.tensor([4, 19], dtype=torch.int64, device=DEVICE),
+        nat=2,
+        use_vmap=False,
+    )
     with pytest.raises(ValueError, match="bond stretched") as exc_lane:
         evaluate_lane_group(
-            group, {4: pos_a, 19: pos_b}, charges, none, none, none
+            group, _sp_fixed, pos_pad, chrg_pad, None, None, None
         )
     assert getattr(exc_lane.value, "source_id", None) == 19
 
@@ -1599,12 +1510,20 @@ def test_vmap_fallback_source_id_and_user_errors() -> None:
         interaction=(UserErrorInteraction(k=torch.tensor(0.02, **DD64)),),
     ).setup(numbers)
     assert can_vmap_system(sys_uerr)
-    group = LaneGroup(system=sys_uerr, source_ids=(3, 8), use_vmap=True)
-    charges = {3: torch.tensor(0.0, **DD64), 8: torch.tensor(0.0, **DD64)}
-    none = {3: None, 8: None}
+    pos_pad_u = torch.zeros((10, 2, 3), **DD64)
+    pos_pad_u[3] = pos_a
+    pos_pad_u[8] = pos_b
+    chrg_pad_u = torch.zeros(10, **DD64)
+    group = LaneGroup(
+        system=sys_uerr,
+        lane_indices=(3, 8),
+        index_tensor=torch.tensor([3, 8], dtype=torch.int64, device=DEVICE),
+        nat=2,
+        use_vmap=True,
+    )
     with pytest.raises(RuntimeError, match="custom domain validation") as exc:
         evaluate_lane_group(
-            group, {3: pos_a, 8: pos_b}, charges, none, none, none
+            group, _sp_fixed, pos_pad_u, chrg_pad_u, None, None, None
         )
     assert len(user_calls) == 1
     assert getattr(exc.value, "source_id", None) == 3

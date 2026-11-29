@@ -81,9 +81,8 @@ def test_system_owns_registered_pair_nodes_and_conversion_is_isolated(
     setup = system.integral_setup.pytorch
     assert type(setup) is PytorchIntegralSetup
     assert isinstance(setup, Node)
+    assert isinstance(system, Node)
     assert not hasattr(setup, "index")
-    assert system.exact_core is not None
-    assert system.exact_core.index is system.ihelp
     assert type(setup.pair_plan) is PairPlan
     assert type(setup.pair_plan.classes) is tuple
     assert all(type(item) is PairClass for item in setup.pair_plan.classes)

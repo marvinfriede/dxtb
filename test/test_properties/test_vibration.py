@@ -126,37 +126,15 @@ def execute(
     assert nummodes.grad_fn is None
     numfreqs = tensor_to_numpy(numfreqs)
 
-    # required for autodiff of energy w.r.t. positions (Hessian)
     pos = positions.clone().detach().requires_grad_(True)
+    freqs, modes = calc.vibration(pos, charge)
+    modes = modes / torch.norm(modes, dim=-2, keepdim=True)
 
-    ###################
-    # manual jacobian #
-    ###################
-    freqs1, modes1 = calc.vibration(pos, charge, use_functorch=False)
-    modes1 = modes1 / torch.norm(modes1, dim=-2, keepdim=True)
-
-    dot_products = einsum("...ij,...ij->...j", nummodes, modes1)
+    dot_products = einsum("...ij,...ij->...j", nummodes, modes)
     assert (torch.abs(dot_products) > 0.99).all()
 
-    freqs1 = tensor_to_numpy(freqs1)
-    assert pytest.approx(numfreqs, abs=atol, rel=rtol) == freqs1
-
-    # reset before another AD run
-    pos = positions.clone().detach().requires_grad_(True)
-
-    ####################
-    # jacrev of energy #
-    ####################
-    freqs2, modes2 = calc.vibration(pos, charge, use_functorch=True)
-    modes2 = modes2 / torch.norm(modes2, dim=-2, keepdim=True)
-
-    # check angles between modes
-    dot_products = einsum("...ij,...ij->...j", nummodes, modes2)
-    assert (torch.abs(dot_products) > 0.99).all()
-
-    freqs2 = tensor_to_numpy(freqs2)
-    assert pytest.approx(numfreqs, abs=atol, rel=rtol) == freqs2
-    assert pytest.approx(freqs1, abs=atol, rel=rtol) == freqs2
+    freqs = tensor_to_numpy(freqs)
+    assert pytest.approx(numfreqs, abs=atol, rel=rtol) == freqs
 
 
 @pytest.mark.parametrize("dtype", [torch.double])
@@ -176,10 +154,9 @@ def test_single_more(dtype: torch.dtype, name: str) -> None:
     single(name, dd=dd)
 
 
-# TODO: Batched derivatives are not supported yet
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name1", ["LiH"])
 @pytest.mark.parametrize("name2", slist)
-def skip_test_batch(dtype: torch.dtype, name1: str, name2) -> None:
+def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
     dd: DD = {"dtype": dtype, "device": DEVICE}
     batched(name1, name2, dd=dd)

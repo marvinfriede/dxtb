@@ -52,6 +52,7 @@ def _model(par: ParamModule) -> Model:
         config=Config.create(
             method=labels.GFN1_XTB,
             int_driver=labels.INTDRIVER_PYTORCH,
+            differentiation="unrolled",
             fermi_etemp=0.0,
             maxiter=6,
         ),
@@ -233,24 +234,20 @@ def test_functional_repulsion_parameter_reaches_setup_and_energy() -> None:
         model, tree, name, replacement, numbers, positions
     )
 
-    assert system_a.exact_core is not None
-    assert system_b.exact_core is not None
     assert system_a.repulsion_setup is not None
     assert system_b.repulsion_setup is not None
     torch.testing.assert_close(system_a.repulsion_setup.arep[0, 1], replacement)
     torch.testing.assert_close(system_b.repulsion_setup.arep[0, 1], changed)
     repulsion_descriptor = next(
-        term
-        for term in system_a.exact_core.classical_terms
-        if term.kind == "repulsion"
+        term for term in system_a.classical_terms if term.kind == "repulsion"
     )
     assert repulsion_descriptor.setup is system_a.repulsion_setup
-    assert not hasattr(system_a.exact_core, "par")
-    assert system_a.exact_core.integral is not None
-    assert system_a.exact_core.integral.backend is not None
-    assert system_a.exact_core.index is system_a.ihelp
-    assert not hasattr(system_a.exact_core.integral, "index")
-    assert not hasattr(system_a.exact_core.integral.backend, "index")
+    assert not hasattr(system_a, "par")
+    assert system_a.integral_setup is not None
+    assert system_a.integral_setup.backend is not None
+    assert system_a.index is system_a.ihelp
+    assert not hasattr(system_a.integral_setup, "index")
+    assert not hasattr(system_a.integral_setup.backend, "index")
     assert not torch.equal(energy_a, energy_b)
     torch.testing.assert_close(energy_a2, energy_a)
     torch.testing.assert_close(
@@ -401,17 +398,13 @@ def test_integral_backend_node_matches_driver(
     config = Config.create(method=labels.GFN1_XTB, int_driver=driver)
     model = Model(par=ParamModule(GFN1_XTB, dtype=torch.float64), config=config)
     system = model.setup(torch.tensor([1, 1], dtype=torch.int64))
-    assert system.exact_core is not None
-    assert system.exact_core.integral is not None
-    assert system.integral_setup is system.exact_core.integral
-    assert system.exact_core.integral_setup is system.integral_setup
-    backend = system.exact_core.integral.backend
+    assert system.integral_setup is not None
+    backend = system.integral_setup.backend
     assert isinstance(backend, expected_type)
-    assert system.exact_core.integral.logical_device == system.numbers.device
-    assert system.exact_core.index is system.ihelp
-    assert not hasattr(system.exact_core.integral, "index")
+    assert system.integral_setup.logical_device == system.numbers.device
+    assert system.index is system.ihelp
+    assert not hasattr(system.integral_setup, "index")
     assert not hasattr(backend, "index")
-    assert system._active_exact_core() is system.exact_core
 
 
 def test_integral_backend_node_rejects_crossed_backend_type() -> None:
@@ -433,40 +426,30 @@ def test_integral_backend_node_rejects_crossed_backend_type() -> None:
         par=ParamModule(GFN1_XTB, dtype=torch.float64),
         config=libcint_config,
     ).setup(numbers)
-    assert pytorch_system.exact_core is not None
-    assert libcint_system.exact_core is not None
-    assert pytorch_system.exact_core.integral is not None
-    assert libcint_system.exact_core.integral is not None
+    assert pytorch_system.integral_setup is not None
+    assert libcint_system.integral_setup is not None
     with pytest.raises(TypeError, match="does not match driver"):
-        pytorch_system.exact_core.integral.replace(
-            backend=libcint_system.exact_core.integral.backend
+        pytorch_system.integral_setup.replace(
+            backend=libcint_system.integral_setup.backend
         )
     with pytest.raises(TypeError, match="does not match driver"):
-        libcint_system.exact_core.integral.replace(
-            backend=pytorch_system.exact_core.integral.backend
+        libcint_system.integral_setup.replace(
+            backend=pytorch_system.integral_setup.backend
         )
 
 
-def test_exact_core_rejects_inconsistent_logical_device() -> None:
-    """Node construction prevents a logical System-device mismatch."""
+def test_system_rejects_inconsistent_logical_device() -> None:
+    """System Node construction prevents a logical System-device mismatch."""
     system = Model(par=ParamModule(GFN1_XTB)).setup(
         torch.tensor([1, 1], dtype=torch.int64)
     )
-    assert system.exact_core is not None
-    assert system.exact_core.integral is not None
+    assert system.integral_setup is not None
     with pytest.raises(RuntimeError, match="different devices"):
-        system.exact_core.replace(
-            integral=system.exact_core.integral.replace(
+        system.replace(
+            integral_setup=system.integral_setup.replace(
                 logical_device=torch.device("meta")
             )
         )
-    assert system._active_exact_core() is system.exact_core
-
-    incomplete_core = system.exact_core.replace(
-        integral=system.exact_core.integral.replace(backend=None)
-    )
-    compatibility_system = replace(system, exact_core=incomplete_core)
-    assert compatibility_system._active_exact_core() is None
 
 
 def test_no_integral_setup_keeps_backend_child_absent() -> None:
@@ -482,11 +465,8 @@ def test_no_integral_setup_keeps_backend_child_absent() -> None:
         auto_int_level=False,
     )
     system = model.setup(torch.tensor([1, 1], dtype=torch.int64))
-    assert system.exact_core is not None
     assert system.integral_setup is None
-    assert system.exact_core.integral is None
-    assert system.exact_core.index is system.ihelp
-    assert system._active_exact_core() is system.exact_core
+    assert system.index is system.ihelp
 
 
 def test_functional_setup_preserves_explicit_dtype_override() -> None:
@@ -506,8 +486,7 @@ def test_functional_setup_preserves_explicit_dtype_override() -> None:
         model.parameter_tree,
         dd={"device": torch.device("cpu"), "dtype": torch.float32},
     )
-    assert system.exact_core is not None
-    assert system.exact_core.effective_dtype is torch.float32
+    assert system.effective_dtype is torch.float32
     assert system.dd["dtype"] is torch.float32
     assert system.integral_setup is None
 
@@ -524,8 +503,7 @@ def test_functional_parameter_tree_dtype_conversion_drives_numerics() -> None:
     tree32 = tree64.to(dtype=torch.float32)
 
     system32 = model64.setup_functional(numbers, tree32)
-    assert system32.exact_core is not None
-    assert system32.exact_core.effective_dtype is torch.float32
+    assert system32.effective_dtype is torch.float32
     assert system32.dd["dtype"] is torch.float32
     assert system32.repulsion_setup is not None
     assert system32.h0_setup is not None
@@ -1150,36 +1128,12 @@ def test_functional_h0_parameter_reaches_setup_energy_and_gradient() -> None:
     _assert_state_snapshot(model.par, snapshot)
 
 
-def test_functional_setup_preserves_packed_mode_compatibility() -> None:
-    """Functional parameters reach the existing mode-1 façade route."""
+def test_functional_setup_rejects_packed_modes() -> None:
+    """Model.setup_functional enforces strictly 1D single-molecule setups."""
     model = _model(ParamModule(GFN1_XTB, dtype=torch.float64))
     numbers = torch.tensor([[1, 1], [1, 1]], dtype=torch.int64)
-    tree = model.parameter_tree
-    name = "parameter_tree.element.H.arep.param"
-    baseline = model.setup(numbers, batch_mode=1)
-    assert baseline.repulsion_setup is not None
-    parameter = tree.parameters.params[name]
-    replacement = parameter + 0.4
-    functional = model.setup_functional(
-        numbers,
-        _replace_tree_value(tree, name, replacement),
-        batch_mode=1,
-    )
-    assert functional.batch_mode == 1
-    assert functional.exact_core is None
-    assert not hasattr(functional, "_packed_classical_cache")
-    assert functional.repulsion_setup is not None
-    expected_delta = torch.zeros_like(functional.repulsion_setup.arep)
-    expected_delta[..., 0, 1] = 0.4
-    expected_delta[..., 1, 0] = 0.4
-    torch.testing.assert_close(
-        functional.repulsion_setup.arep - baseline.repulsion_setup.arep,
-        expected_delta,
-    )
-    torch.testing.assert_close(
-        functional.repulsion_setup.arep[0, 0, 1], replacement
-    )
-    assert model.par.get("element.H.arep") is tree.parameters.params[name]
+    with pytest.raises(ValueError, match="1D"):
+        model.setup_functional(numbers, model.parameter_tree, batch_mode=1)
 
 
 def test_functional_setup_preserves_additional_classical_component() -> None:
@@ -1214,11 +1168,7 @@ def test_functional_setup_preserves_additional_classical_component() -> None:
     assert system.classicals.components[-1] is extension
     assert system.d3_setups[-1][0] is extension
     assert system.classical_cache[extension.label] is system.d3_setups[-1][1]
-    assert system.exact_core is not None
-    assert any(
-        term.label == extension.label
-        for term in system.exact_core.classical_terms
-    )
+    assert any(term.label == extension.label for term in system.classical_terms)
 
 
 def test_functional_setup_preserves_custom_classical_component() -> None:

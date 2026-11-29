@@ -116,55 +116,10 @@ def execute(
     # Explicit field values remain differentiable without list mutation.
     field_vector.requires_grad_(True)
 
-    # manual jacobian
     pol = tensor_to_numpy(
-        calc.hyperpolarizability(
-            positions,
-            charge,
-            field=field_vector,
-            use_functorch=False,
-        )
+        calc.hyperpolarizability(positions, charge, field=field_vector)
     )
     assert pytest.approx(num, abs=atol, rel=rtol) == pol
-
-    # 3x jacrev of energy
-    pol2 = tensor_to_numpy(
-        calc.hyperpolarizability(
-            positions,
-            charge,
-            field=field_vector,
-            use_functorch=True,
-            derived_quantity="energy",
-        )
-    )
-    assert pytest.approx(num, abs=atol, rel=rtol) == pol2
-    assert pytest.approx(pol, abs=1e-4) == pol2
-
-    # 2x jacrev of dipole
-    pol3 = tensor_to_numpy(
-        calc.hyperpolarizability(
-            positions,
-            charge,
-            field=field_vector,
-            use_functorch=True,
-            derived_quantity="dipole",
-        )
-    )
-    assert pytest.approx(num, abs=atol, rel=rtol) == pol3
-    assert pytest.approx(pol2, abs=1e-6) == pol3
-
-    # 1x jacrev of polarizability
-    pol4 = tensor_to_numpy(
-        calc.hyperpolarizability(
-            positions,
-            charge,
-            field=field_vector,
-            use_functorch=True,
-            derived_quantity="pol",
-        )
-    )
-    assert pytest.approx(num, abs=atol, rel=rtol) == pol4
-    assert pytest.approx(pol3, abs=1e-6) == pol4
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
@@ -193,9 +148,7 @@ def test_single_pytorch_driver(dtype: torch.dtype) -> None:
     )
     assert num_hypol.grad_fn is None
     field_vector.requires_grad_(True)
-    ana_hypol = calc.hyperpolarizability(
-        positions, charge, field=field_vector, use_functorch=False
-    )
+    ana_hypol = calc.hyperpolarizability(positions, charge, field=field_vector)
     assert pytest.approx(
         tensor_to_numpy(num_hypol), abs=1e-2, rel=1e-2
     ) == tensor_to_numpy(ana_hypol)

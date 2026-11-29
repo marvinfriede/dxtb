@@ -120,31 +120,74 @@ def _energy(system: System, method: str, driver: str) -> dict[str, Tensor]:
     for label, e in res.cenergies.items():
         out[f"energy.{label}"] = e.sum(-1)
 
-    icache = calc.interactions.get_cache(
-        numbers=calc.numbers, positions=pos, ihelp=calc.ihelp
-    )
-    # The reference decomposition still calls the mutable SCF interaction API.
-    # Adapt the public Result value locally instead of making Result inherit
-    # that legacy container.
     result_charges = res.charges
     assert result_charges is not None
-    scf_charges = Charges(
-        mono=result_charges.mono,
-        dipole=result_charges.dipole,
-        quad=result_charges.quadrupole,
-        batch_mode=calc.ihelp.batch_mode,
-    )
-    eint = calc.interactions.get_energy_as_dict(scf_charges, icache, calc.ihelp)
-    for label, e in eint.items():
-        out[f"energy.{label}"] = e.sum(-1)
+    mono = result_charges.mono
+    if not calc.plan.is_batched:
+        icache = calc.interactions.get_cache(
+            numbers=calc.numbers, positions=pos, ihelp=calc.ihelp
+        )
+        scf_charges = Charges(
+            mono=mono,
+            dipole=result_charges.dipole,
+            quad=result_charges.quadrupole,
+            batch_mode=0,
+        )
+        eint = calc.interactions.get_energy_as_dict(
+            scf_charges, icache, calc.ihelp
+        )
+        for label, e in eint.items():
+            out[f"energy.{label}"] = e.sum(-1)
+        eint_total = sum(e.sum(-1) for e in eint.values())
+        out["shell_charges"] = calc.ihelp.reduce_orbital_to_shell(mono)
+        out["charges"] = calc.ihelp.reduce_orbital_to_atom(mono)
+    else:
+        from tad_mctc.batch import pack
+
+        per_label: dict[str, list[Tensor]] = {}
+        sh_list: list[Tensor] = []
+        at_list: list[Tensor] = []
+        for b in range(calc.plan.batch_size):
+            sys_b = calc.plan.lane_systems[b]
+            nat_b = calc.plan.nats[b]
+            nao_b = sys_b.ihelp.nao
+            icache_b = sys_b.interactions.get_cache(
+                numbers=sys_b.numbers,
+                positions=pos[b, :nat_b],
+                ihelp=sys_b.ihelp,
+            )
+            ch_b = Charges(
+                mono=mono[b, :nao_b],
+                dipole=(
+                    None
+                    if result_charges.dipole is None
+                    else result_charges.dipole[b, :nat_b]
+                ),
+                quad=(
+                    None
+                    if result_charges.quadrupole is None
+                    else result_charges.quadrupole[b, :nat_b]
+                ),
+                batch_mode=0,
+            )
+            eint_b = sys_b.interactions.get_energy_as_dict(
+                ch_b, icache_b, sys_b.ihelp
+            )
+            for label, e in eint_b.items():
+                per_label.setdefault(label, []).append(e.sum(-1))
+            sh_list.append(sys_b.ihelp.reduce_orbital_to_shell(mono[b, :nao_b]))
+            at_list.append(sys_b.ihelp.reduce_orbital_to_atom(mono[b, :nao_b]))
+        for label, items in per_label.items():
+            out[f"energy.{label}"] = torch.stack(items, dim=0)
+        eint_total = sum(
+            torch.stack(items, dim=0) for items in per_label.values()
+        )
+        out["shell_charges"] = pack(sh_list)
+        out["charges"] = pack(at_list)
 
     out["energy.scf"] = res.scf.sum(-1)
     out["energy.fermi"] = res.fenergy.sum(-1)
-    out["energy.h0"] = out["energy.scf"] - sum(e.sum(-1) for e in eint.values())
-
-    mono = res.charges.mono
-    out["shell_charges"] = calc.ihelp.reduce_orbital_to_shell(mono)
-    out["charges"] = calc.ihelp.reduce_orbital_to_atom(mono)
+    out["energy.h0"] = out["energy.scf"] - eint_total
     if res.charges.dipole is not None:
         out["atomic_dipoles"] = res.charges.dipole
     if res.charges.quadrupole is not None:

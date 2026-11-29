@@ -62,10 +62,11 @@ def test_no_batch_mode_device_dtype() -> None:
 
 def test_batch_mode_follows_numbers() -> None:
     single = Calculator(torch.tensor([1, 1]), GFN1_XTB)
+    assert single.batch_mode == 0
     assert single.ihelp.batch_mode == 0
 
     batch = torch.tensor([[1, 1], [1, 1]])
-    assert Calculator(batch, GFN1_XTB).ihelp.batch_mode == 1
+    assert Calculator(batch, GFN1_XTB).batch_mode == 1
     # conformers without padding are requested by the option
     calc = Calculator(batch, GFN1_XTB, opts={"batch_mode": 2})
-    assert calc.ihelp.batch_mode == 2
+    assert calc.batch_mode == 2

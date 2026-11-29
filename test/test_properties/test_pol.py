@@ -111,43 +111,10 @@ def execute(
     # Explicit field values remain differentiable without list mutation.
     field_vector.requires_grad_(True)
 
-    # manual jacobian
     pol = tensor_to_numpy(
-        calc.polarizability(
-            positions,
-            charge,
-            field=field_vector,
-            use_functorch=False,
-        )
+        calc.polarizability(positions, charge, field=field_vector)
     )
     assert pytest.approx(num, abs=atol, rel=rtol) == pol
-
-    # jacrev of dipole
-    pol2 = tensor_to_numpy(
-        calc.polarizability(
-            positions,
-            charge,
-            field=field_vector,
-            use_functorch=True,
-            derived_quantity="dipole",
-        )
-    )
-    assert pytest.approx(num, abs=atol, rel=rtol) == pol2
-
-    # 2x jacrev of energy
-    pol3 = tensor_to_numpy(
-        calc.polarizability(
-            positions,
-            charge,
-            field=field_vector,
-            use_functorch=True,
-            derived_quantity="energy",
-        )
-    )
-    assert pytest.approx(num, abs=atol, rel=rtol) == pol3
-
-    assert pytest.approx(pol, abs=1e-8) == pol2
-    assert pytest.approx(pol, abs=1e-8) == pol3
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")

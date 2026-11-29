@@ -64,7 +64,7 @@ def implicit_root(
         raw_map,
         stop_gradient(root_x),
         *parameters,
-        method="bicgstab",
+        method="gmres",
         rtol=rtol,
         atol=eff_atol,
         maxiter=maxiter,

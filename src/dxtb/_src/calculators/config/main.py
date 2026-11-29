@@ -14,27 +14,11 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""
-Config: Main
-============
-
-Main configuration of the calculation.
-
-    The configuration is immutable. A changed setting is a new object, created
-    with :func:`dataclasses.replace`, e.g., to change the SCF mixer::
-
-    cfg = dataclasses.replace(cfg, scf=dataclasses.replace(
-        cfg.scf, mixer="anderson"
-    ))
-
-User input (strings, lists) is converted by :meth:`Config.create`, the
-constructor only accepts the final values. The configuration holds neither the
-device and data type (they follow the tensors) nor the batch mode (it follows
-the shape of the atomic numbers).
-"""
+"""Immutable top-level calculation configuration."""
 
 from __future__ import annotations
 
+import json
 import sys
 from argparse import Namespace
 from dataclasses import dataclass, field
@@ -50,54 +34,29 @@ from .scf import ConfigSCF
 
 __all__ = ["Config"]
 
+_METHODS = (labels.GFN0_XTB, labels.GFN1_XTB, labels.GFN2_XTB)
+
 
 @dataclass(frozen=True, kw_only=True)
 class Config:
-    """
-    Configuration of the calculation.
-    """
+    """Immutable calculation configuration."""
 
     file: PathLike | None = None
-    """The input file or directory."""
-
     exclude: tuple[str, ...] = ()
-    """The tight-binding components to exclude from the calculation."""
-
     method: int = defaults.METHOD
-    """The xTB method to use."""
-
     grad: bool = False
-    """Whether to compute the gradient."""
-
     max_element: int = defaults.MAX_ELEMENT
-    """The maximum element number in the Structure."""
-
-    # PyTorch
-
     anomaly: bool = False
-    """Whether to run PyTorch in anomaly detection mode."""
-
-    # configs
-
     ints: ConfigIntegrals = field(default_factory=ConfigIntegrals)
-    """The integral configuration."""
-
     scf: ConfigSCF = field(default_factory=ConfigSCF)
-    """The SCF configuration."""
 
     def __post_init__(self) -> None:
-        if self.method not in (
-            labels.GFN0_XTB,
-            labels.GFN1_XTB,
-            labels.GFN2_XTB,
-        ):
+        if self.method not in _METHODS:
             raise ValueError(f"Unknown xtb method '{self.method}'.")
-
         if not isinstance(self.exclude, tuple):
             raise TypeError(
                 "The excluded components must be given as a tuple (use "
-                "`Config.create` for strings and lists), but "
-                f"'{type(self.exclude)}' was given."
+                f"`Config.create` for strings and lists), got '{type(self.exclude)}'."
             )
 
     @classmethod
@@ -108,64 +67,28 @@ class Config:
         exclude: str | list[str] | tuple[str, ...] = defaults.EXCLUDE,
         method: str | int = defaults.METHOD,
         grad: bool = False,
-        # integrals
         int_cutoff: float = defaults.INTCUTOFF,
         int_driver: str | int = defaults.INTDRIVER,
         int_level: int = defaults.INTLEVEL,
         int_algorithm: str | None = None,
-        # PyTorch
         anomaly: bool = False,
-        # SCF
-        maxiter: int = defaults.MAXITER,
-        mixer: str | object = "broyden",
-        variable: str | object | None = None,
-        differentiation: str | None = None,
-        convergence: str = "standard",
-        mix_guess: bool = defaults.MIX_GUESS,
-        damp: float = defaults.DAMP,
-        damp_dynamic: bool = defaults.DAMP_DYNAMIC,
-        damp_dynamic_factor: float = defaults.DAMP_DYNAMIC_FACTOR,
-        guess: str | int = defaults.GUESS,
-        x_atol: float | None = None,
-        x_atol_max: float | None = None,
-        response_rtol: float = 1.0e-10,
-        response_atol: float = 1.0e-12,
-        response_maxiter: int | None = None,
-        force_convergence: bool = False,
-        fermi_etemp: float = defaults.FERMI_ETEMP,
-        fermi_maxiter: int = defaults.FERMI_MAXITER,
-        fermi_thresh: float | int | None = defaults.FERMI_THRESH,
-        fermi_diff_order: int = defaults.FERMI_DIFF_ORDER,
-        fermi_partition: str | int = defaults.FERMI_PARTITION,
-        # misc
         max_element: int = defaults.MAX_ELEMENT,
+        **scf_kwargs: Any,
     ) -> Self:
-        """
-        Create the configuration from user input (flat list of options).
-
-        Strings are converted to integer labels, a single excluded component
-        or a list of them to a tuple.
-
-        Raises
-        ------
-        ValueError
-            An option is unknown.
-        TypeError
-            An option has the wrong type.
-        """
+        """Create configuration from user input (strings/lists converted)."""
         if isinstance(method, str):
-            if method.casefold() in labels.GFN0_XTB_STRS:
+            low = method.casefold()
+            if low in labels.GFN0_XTB_STRS:
                 method = labels.GFN0_XTB
-            elif method.casefold() in labels.GFN1_XTB_STRS:
+            elif low in labels.GFN1_XTB_STRS:
                 method = labels.GFN1_XTB
-            elif method.casefold() in labels.GFN2_XTB_STRS:
+            elif low in labels.GFN2_XTB_STRS:
                 method = labels.GFN2_XTB
             else:
                 raise ValueError(f"Unknown xtb method '{method}'.")
         elif not isinstance(method, int):
             raise TypeError(
-                "The method must be of type 'int' or 'str', but "
-                f"'{type(method)}' was given."
+                f"The method must be of type 'int' or 'str', got '{type(method)}'."
             )
 
         if isinstance(file, list):
@@ -173,31 +96,12 @@ class Config:
         if isinstance(exclude, str):
             exclude = (exclude,)
 
-        scf = ConfigSCF.create(
-            method=method,
-            guess=guess,
-            maxiter=maxiter,
-            mixer=mixer,
-            variable=variable,
-            differentiation=differentiation,
-            convergence=convergence,
-            mix_guess=mix_guess,
-            damp=damp,
-            damp_dynamic=damp_dynamic,
-            damp_dynamic_factor=damp_dynamic_factor,
-            x_atol=x_atol,
-            x_atol_max=x_atol_max,
-            response_rtol=response_rtol,
-            response_atol=response_atol,
-            response_maxiter=response_maxiter,
-            force_convergence=force_convergence,
-            fermi_etemp=fermi_etemp,
-            fermi_maxiter=fermi_maxiter,
-            fermi_thresh=fermi_thresh,
-            fermi_diff_order=fermi_diff_order,
-            fermi_partition=fermi_partition,
+        ints = ConfigIntegrals.create(
+            level=int_level,
+            cutoff=int_cutoff,
+            driver=int_driver,
+            algorithm=int_algorithm,
         )
-
         return cls(
             file=file,
             exclude=tuple(exclude),
@@ -205,44 +109,23 @@ class Config:
             grad=grad,
             max_element=max_element,
             anomaly=anomaly,
-            ints=ConfigIntegrals.create(
-                level=int_level,
-                cutoff=int_cutoff,
-                driver=int_driver,
-                algorithm=int_algorithm,
-            ),
-            scf=scf,
+            ints=ints,
+            scf=ConfigSCF.create(method=method, **scf_kwargs),
         )
 
     @classmethod
     def from_args(cls, args: Namespace) -> Self:
-        """
-        Create a configuration from command-line arguments.
-
-        Parameters
-        ----------
-        args : Namespace
-            The parsed command-line arguments.
-
-        Returns
-        -------
-        Self
-            The configuration object.
-        """
+        """Create configuration from parsed command-line arguments."""
         return cls.create(
-            # general
             file=args.file,
             exclude=args.exclude,
             method=args.method,
             grad=args.grad,
-            # integrals
             int_cutoff=args.int_cutoff,
             int_driver=args.int_driver,
             int_level=args.int_level,
             int_algorithm=getattr(args, "int_algorithm", None),
-            # PyTorch
             anomaly=args.detect_anomaly,
-            # SCF
             maxiter=args.maxiter,
             mixer=getattr(args, "mixer", "broyden"),
             variable=getattr(args, "variable", None),
@@ -253,7 +136,6 @@ class Config:
             x_atol=args.xtol,
             x_atol_max=args.xtol_max,
             force_convergence=args.force_convergence,
-            # SCF: Fermi
             fermi_etemp=args.fermi_etemp,
             fermi_maxiter=args.fermi_maxiter,
             fermi_thresh=args.fermi_thresh,
@@ -263,63 +145,19 @@ class Config:
 
     @classmethod
     def from_json(cls, path: PathLike) -> Self:
-        """
-        Create a configuration from a JSON file.
-
-        Parameters
-        ----------
-        path : PathLike
-            The path to the JSON file.
-
-        Returns
-        -------
-        Self
-            The configuration object.
-
-        Raises
-        ------
-        FileNotFoundError
-            If the file does not exist.
-        """
-        path = Path(path)
-        if not path.exists():
-            raise FileNotFoundError(f"File '{path}' does not exist.")
-
-        # pylint: disable=import-outside-toplevel
-        import json
-
-        with open(path, encoding="utf-8") as json_file:
-            cfg = json.loads(json_file.read())
-
-        return cls.from_dict(cfg)
+        """Create configuration from a JSON file."""
+        p = Path(path)
+        if not p.exists():
+            raise FileNotFoundError(f"File '{p}' does not exist.")
+        return cls.from_dict(json.loads(p.read_text(encoding="utf-8")))
 
     @classmethod
     def from_dict(cls, cfg: dict[str, Any]) -> Self:
-        """
-        Create a configuration from a dictionary.
-
-        Parameters
-        ----------
-        cfg : dict[str, Any]
-            The configuration dictionary.
-
-        Returns
-        -------
-        Self
-            The configuration object.
-        """
-        # TODO: More sophisticated validation
+        """Create configuration from a dictionary."""
         return cls.create(**cfg)
 
     def info(self) -> dict[str, dict[str, Any]]:
-        """
-        Return a dictionary with the configuration information.
-
-        Returns
-        -------
-        dict[str, dict[str, Any]]
-            The configuration information.
-        """
+        """Return formatted configuration summary."""
         return {
             "Calculation Configuration": {
                 "Program Call": " ".join(sys.argv),
@@ -333,51 +171,30 @@ class Config:
         }
 
     def to_json(self, path: PathLike | None = None) -> str:
-        """
-        Serialize the configuration to a JSON-formatted string.
+        """Serialize configuration summary to JSON (and optionally write ``path``)."""
 
-        Returns:
-            str: A JSON-formatted string representing the configuration.
-        """
-        # pylint: disable=import-outside-toplevel
-        import json
+        def ser(val: Any) -> Any:
+            if isinstance(val, (torch.device, torch.dtype)):
+                return str(val)
+            if isinstance(val, list):
+                return [ser(v) for v in val]
+            if isinstance(val, dict):
+                return {k: ser(v) for k, v in val.items()}
+            return val
 
-        config_info = self.info()
-
-        def serialize(value):
-            if isinstance(value, torch.device) or isinstance(
-                value, torch.dtype
-            ):
-                return str(value)
-            elif isinstance(value, list):
-                # Recursively serialize lists
-                return [serialize(v) for v in value]
-            elif isinstance(value, dict):
-                # Recursively serialize dicts
-                return {k: serialize(v) for k, v in value.items()}
-            else:
-                return value
-
-        # Serialize the entire configuration info to JSON
-        serialized_info = {k: serialize(v) for k, v in config_info.items()}
-
-        # Convert the dictionary to a JSON string
-        json_string = json.dumps(serialized_info, indent=4)
-
+        text = json.dumps({k: ser(v) for k, v in self.info().items()}, indent=4)
         if path is not None:
-            path = Path(path)
-            if path.exists():
-                path.unlink()
-
-            with open(path, "w", encoding="utf-8") as json_file:
-                json_file.write(json_string)
-
-        return json_string
+            p = Path(path)
+            if p.exists():
+                p.unlink()
+            p.write_text(text, encoding="utf-8")
+        return text
 
     def __str__(self) -> str:  # pragma: no cover
-        info = self.info()["SCF Options"]
-        info_str = ", ".join(f"{key}={value}" for key, value in info.items())
-        return f"{self.__class__.__name__}({info_str})"
+        items = ", ".join(
+            f"{k}={v}" for k, v in self.info()["SCF Options"].items()
+        )
+        return f"{self.__class__.__name__}({items})"
 
     def __repr__(self) -> str:  # pragma: no cover
         return str(self)

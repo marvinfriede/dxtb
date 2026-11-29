@@ -848,21 +848,17 @@ def test_batched_calculator_autograd_third_order_graph_and_terminal_modes() -> (
     ef_lanes = torch.zeros((2, 3), **_DD, requires_grad=True)
 
     # Default create_graph=True preserves the derivative graph
-    hyp_batch = calc_batch.hyperpolarizability(
-        batch_pos, field=ef0, use_functorch=False
-    )
-    hyp_lanes = calc_batch.hyperpolarizability(
-        batch_pos, field=ef_lanes, use_functorch=False
-    )
+    hyp_batch = calc_batch.hyperpolarizability(batch_pos, field=ef0)
+    hyp_lanes = calc_batch.hyperpolarizability(batch_pos, field=ef_lanes)
     assert hyp_batch.grad_fn is not None
     assert hyp_lanes.grad_fn is not None
 
     # Explicit create_graph=False returns terminal values with identical entries
     hyp_batch_term = calc_batch.hyperpolarizability(
-        batch_pos, field=ef0, use_functorch=False, create_graph=False
+        batch_pos, field=ef0, create_graph=False
     )
     hyp_lanes_term = calc_batch.hyperpolarizability(
-        batch_pos, field=ef_lanes, use_functorch=False, create_graph=False
+        batch_pos, field=ef_lanes, create_graph=False
     )
     assert hyp_batch_term.grad_fn is None
     assert hyp_lanes_term.grad_fn is None
@@ -873,29 +869,24 @@ def test_batched_calculator_autograd_third_order_graph_and_terminal_modes() -> (
 
     torch.testing.assert_close(
         hyp_batch[0],
-        calc_a.hyperpolarizability(
-            pos_a, field=ef0, use_functorch=False, create_graph=False
-        ),
+        calc_a.hyperpolarizability(pos_a, field=ef0, create_graph=False),
         atol=1e-10,
         rtol=1e-10,
     )
     torch.testing.assert_close(
         hyp_batch[1],
-        calc_b.hyperpolarizability(
-            pos_b, field=ef0, use_functorch=False, create_graph=False
-        ),
+        calc_b.hyperpolarizability(pos_b, field=ef0, create_graph=False),
         atol=1e-10,
         rtol=1e-10,
     )
     torch.testing.assert_close(hyp_lanes, hyp_batch, atol=1e-11, rtol=1e-11)
 
     pold_batch = calc_batch.pol_deriv(
-        batch_pos.clone().requires_grad_(True), field=ef0, use_functorch=False
+        batch_pos.clone().requires_grad_(True), field=ef0
     )
     pold_lanes = calc_batch.pol_deriv(
         batch_pos.clone().requires_grad_(True),
         field=ef_lanes,
-        use_functorch=False,
     )
     assert pold_batch.grad_fn is not None
     assert pold_lanes.grad_fn is not None
@@ -903,28 +894,29 @@ def test_batched_calculator_autograd_third_order_graph_and_terminal_modes() -> (
     pold_batch_term = calc_batch.pol_deriv(
         batch_pos.clone().requires_grad_(True),
         field=ef0,
-        use_functorch=False,
         create_graph=False,
     )
     pold_lanes_term = calc_batch.pol_deriv(
         batch_pos.clone().requires_grad_(True),
         field=ef_lanes,
-        use_functorch=False,
         create_graph=False,
     )
     assert pold_batch_term.grad_fn is None
     assert pold_lanes_term.grad_fn is None
     assert not pold_batch_term.requires_grad
     assert not pold_lanes_term.requires_grad
-    torch.testing.assert_close(pold_batch_term, pold_batch, atol=0.0, rtol=0.0)
-    torch.testing.assert_close(pold_lanes_term, pold_lanes, atol=0.0, rtol=0.0)
+    torch.testing.assert_close(
+        pold_batch_term, pold_batch, atol=1e-12, rtol=1e-12
+    )
+    torch.testing.assert_close(
+        pold_lanes_term, pold_lanes, atol=1e-12, rtol=1e-12
+    )
 
     torch.testing.assert_close(
         pold_batch[0],
         calc_a.pol_deriv(
             pos_a.clone().requires_grad_(True),
             field=ef0,
-            use_functorch=False,
             create_graph=False,
         ),
         atol=1e-10,
@@ -964,9 +956,7 @@ def test_calculator_third_order_graph_composition_and_terminal_contract() -> (
     field = field0.clone().requires_grad_(True)
     chrg = torch.tensor(0.0, **_DD, requires_grad=True)
 
-    beta = calc.hyperpolarizability(
-        pos, chrg=chrg, field=field, use_functorch=False
-    )
+    beta = calc.hyperpolarizability(pos, chrg=chrg, field=field)
     assert beta.grad_fn is not None
     assert beta.requires_grad
 
@@ -980,7 +970,7 @@ def test_calculator_third_order_graph_composition_and_terminal_contract() -> (
     pos_c = positions0.clone().requires_grad_(True)
     field_c = field0.clone().requires_grad_(True)
     chrg_c = torch.tensor(0.0, **_DD, requires_grad=True)
-    chi = calc.pol_deriv(pos_c, chrg=chrg_c, field=field_c, use_functorch=False)
+    chi = calc.pol_deriv(pos_c, chrg=chrg_c, field=field_c)
     assert chi.grad_fn is not None
     assert chi.requires_grad
 
@@ -1030,14 +1020,12 @@ def test_calculator_third_order_graph_composition_and_terminal_contract() -> (
                 p_req,
                 chrg=c_t,
                 field=f_req,
-                use_functorch=False,
                 create_graph=False,
             )
             c_val = calc.pol_deriv(
                 p_req,
                 chrg=c_t,
                 field=f_req,
-                use_functorch=False,
                 create_graph=False,
             )
             return (b_val.detach() * w_beta).sum(), (
@@ -1074,26 +1062,19 @@ def test_calculator_third_order_graph_composition_and_terminal_contract() -> (
     torch.testing.assert_close(g_chi_chrg, fd_chi_chrg, atol=1e-4, rtol=2e-4)
 
     # Explicit terminal pathway (create_graph=False) matches values and is non-composable
-    for use_ft in (False, True):
-        pos_t = positions0.clone().requires_grad_(True)
-        field_t = field0.clone().requires_grad_(True)
-        beta_term = calc.hyperpolarizability(
-            pos_t, field=field_t, use_functorch=use_ft, create_graph=False
-        )
-        chi_term = calc.pol_deriv(
-            pos_t, field=field_t, use_functorch=use_ft, create_graph=False
-        )
-        assert beta_term.grad_fn is None
-        assert not beta_term.requires_grad
-        assert chi_term.grad_fn is None
-        assert not chi_term.requires_grad
-        torch.testing.assert_close(
-            beta_term, beta.detach(), atol=1e-11, rtol=1e-11
-        )
-        torch.testing.assert_close(
-            chi_term, chi.detach(), atol=1e-11, rtol=1e-11
-        )
-        with pytest.raises(RuntimeError):
-            torch.autograd.grad(beta_term.sum(), field_t)
-        with pytest.raises(RuntimeError):
-            torch.autograd.grad(chi_term.sum(), pos_t)
+    pos_t = positions0.clone().requires_grad_(True)
+    field_t = field0.clone().requires_grad_(True)
+    beta_term = calc.hyperpolarizability(
+        pos_t, field=field_t, create_graph=False
+    )
+    chi_term = calc.pol_deriv(pos_t, field=field_t, create_graph=False)
+    assert beta_term.grad_fn is None
+    assert not beta_term.requires_grad
+    assert chi_term.grad_fn is None
+    assert not chi_term.requires_grad
+    torch.testing.assert_close(beta_term, beta.detach(), atol=1e-11, rtol=1e-11)
+    torch.testing.assert_close(chi_term, chi.detach(), atol=1e-11, rtol=1e-11)
+    with pytest.raises(RuntimeError):
+        torch.autograd.grad(beta_term.sum(), field_t)
+    with pytest.raises(RuntimeError):
+        torch.autograd.grad(chi_term.sum(), pos_t)

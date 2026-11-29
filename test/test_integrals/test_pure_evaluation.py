@@ -58,8 +58,6 @@ def test_integral_matrices_are_history_independent(driver: int) -> None:
     h0_setup = calc.system.h0_setup
     ihelp = calc.system.ihelp
     assert setup is not None and h0_setup is not None
-    assert calc.system.exact_core is not None
-    assert calc.system.exact_core.index is ihelp
     assert not hasattr(setup, "index")
     core_setup = setup.pytorch
     structural_snapshot = None
@@ -631,10 +629,10 @@ assert "tad_libcint" not in sys.modules
 
 
 @pytest.mark.parametrize("batch_mode", [1, 2])
-def test_batched_calculator_keeps_legacy_integral_adapter(
+def test_batched_calculator_uses_batch_plan_1d_integral_setups(
     batch_mode: int,
 ) -> None:
-    """Existing batch modes remain on Calculator-local legacy builders."""
+    """Batched Calculators own 1D System integral setups in calc.plan."""
     positions = torch.tensor(
         [
             [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]],
@@ -650,7 +648,7 @@ def test_batched_calculator_keeps_legacy_integral_adapter(
         opts={"verbosity": 0, "int_driver": labels.INTDRIVER_PYTORCH},
         batch_mode=batch_mode,
     )
-    assert calc.system.integral_setup is None
+    assert calc.plan.groups[0].system.integral_setup is not None
     assert not hasattr(calc, "integrals")
 
     charges = torch.tensor([0.0, 1.0], dtype=positions.dtype)

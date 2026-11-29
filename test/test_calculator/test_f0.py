@@ -45,7 +45,7 @@ class _TrainingEnergy(nn.Module):
                 method="gfn1-xtb",
                 int_driver="pytorch",
                 fermi_etemp=0.0,
-                maxiter=14,
+                maxiter=50,
                 x_atol=1.0e-10,
             ),
         )

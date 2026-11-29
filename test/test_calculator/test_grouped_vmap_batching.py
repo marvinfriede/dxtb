@@ -31,17 +31,15 @@ import pytest
 import torch
 
 from dxtb import GFN1_XTB, GFN2_XTB, Calculator, ParamModule, labels, scf
-from dxtb._src.calculators import lane_evaluation
-from dxtb._src.calculators.lane_evaluation import (
+from dxtb._src.calculators.batch import (
+    _sp_fixed,
     can_vmap_system,
+    evaluate_lane_group,
+    evaluate_packed_systems,
     evaluate_systems_independently,
     group_lanes,
 )
 from dxtb._src.calculators.model import Model, System
-from dxtb._src.calculators.packed_result import (
-    build_calculator_lane_systems,
-    evaluate_packed_systems,
-)
 from dxtb._src.calculators.result import Result
 from dxtb.config import Config
 
@@ -218,7 +216,7 @@ def _assert_lane_matches(
 def test_repeated_compositions_share_one_setup_per_composition(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Five lanes with two compositions need exactly two Model.setup calls."""
+    """Five lanes with two compositions build Systems once in Calculator.__init__."""
     calls: list[tuple[int, ...]] = []
     original_setup = Model.setup
 
@@ -227,23 +225,29 @@ def test_repeated_compositions_share_one_setup_per_composition(
         return original_setup(self, numbers, *args, **kwargs)
 
     compositions = (H2O, CH4, H2O, H2O, CH4)
-    calc = _calculator(compositions)
     monkeypatch.setattr(Model, "setup", counting_setup)
-    systems = build_calculator_lane_systems(calc)
+    calc = _calculator(compositions)
+    systems = calc.plan.lane_systems
 
     assert sorted(calls) == sorted([H2O, CH4])
     assert systems[0] is systems[2] is systems[3]
     assert systems[1] is systems[4]
     assert systems[0] is not systems[1]
 
+    # Subsequent evaluations and dtype conversions do not re-run Model.setup.
+    calls.clear()
+    _ = calc.singlepoint(_packed_positions(compositions, range(5)))
+    calc.type(torch.float32)
+    calc.type(DTYPE)
+    assert calls == []
+
 
 def test_group_lanes_keeps_heterogeneous_source_order() -> None:
     """Shared Systems form vmap groups; a unique lane stays a singleton."""
     compositions = (H2O, CH4, H2O, NH3, CH4, H2O)
-    systems = build_calculator_lane_systems(_calculator(compositions))
-    none = [None] * len(systems)
+    systems = _calculator(compositions).plan.lane_systems
 
-    groups = group_lanes(systems, none, none, none)
+    groups = group_lanes(systems)
 
     assert _group_layout(groups) == [
         ((0, 2, 5), True),
@@ -252,34 +256,26 @@ def test_group_lanes_keeps_heterogeneous_source_order() -> None:
     ]
 
 
-def test_group_lanes_separates_optional_call_modes() -> None:
-    """spin/field presence changes the mapped call and splits groups."""
-    system = _setup(_model(), H2O)
-    systems = (system,) * 4
-    spin = torch.tensor(0.0, dtype=DTYPE)
-    field = torch.zeros(3, dtype=DTYPE)
+def test_perturbation_sequences_rejected_and_conformers_stay_grouped() -> None:
+    """Python perturbation sequences are rejected while tensor perturbations keep one vmap group."""
+    compositions = (H2O, H2O, H2O)
+    calc = _calculator(compositions)
+    assert _group_layout(calc.plan.groups) == [((0, 1, 2), True)]
 
-    groups = group_lanes(
-        systems,
-        [None, spin, None, spin],
-        [None, None, field, None],
-        [None, None, None, None],
-    )
-
-    assert _group_layout(groups) == [
-        ((0,), False),
-        ((1, 3), True),
-        ((2,), False),
-    ]
+    positions = _packed_positions(compositions, (0, 1, 2))
+    f0 = torch.tensor([0.01, -0.02, 0.015], dtype=DTYPE)
+    with pytest.raises(TypeError, match="field"):
+        calc.singlepoint(positions, field=[f0, None, f0])  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="spin"):
+        calc.singlepoint(positions, spin=[0.0, None, 0.0])  # type: ignore[arg-type]
 
 
 def test_distinct_but_equivalent_systems_are_not_merged() -> None:
     """Grouping uses System identity, never structural comparison."""
     model = _model()
     first, second = _setup(model, H2O), _setup(model, H2O)
-    none = [None, None]
 
-    groups = group_lanes((first, second), none, none, none)
+    groups = group_lanes((first, second))
 
     assert _group_layout(groups) == [((0,), False), ((1,), False)]
 
@@ -291,11 +287,8 @@ def test_conformer_batch_is_one_vmap_group_matching_serial() -> None:
     """batch_mode=2 conformers run as one mapped group with serial parity."""
     compositions = (H2O, H2O, H2O)
     calc = _calculator(compositions)
-    systems = build_calculator_lane_systems(calc)
-    none = [None] * 3
-    assert _group_layout(group_lanes(systems, none, none, none)) == [
-        ((0, 1, 2), True)
-    ]
+    systems = calc.plan.lane_systems
+    assert _group_layout(group_lanes(systems)) == [((0, 1, 2), True)]
 
     positions = _packed_positions(compositions, (0, 1, 2))
     positions.requires_grad_(True)
@@ -315,7 +308,7 @@ def test_conformer_batch_is_one_vmap_group_matching_serial() -> None:
 def test_repeated_compositions_full_result_parity_in_source_order() -> None:
     """Every Result field of grouped and singleton lanes equals serial."""
     compositions = (H2O, CH4, H2O, NH3, CH4, H2O)
-    systems = build_calculator_lane_systems(_calculator(compositions))
+    systems = _calculator(compositions).plan.lane_systems
     positions = tuple(
         _geometry(composition, seed)
         for seed, composition in enumerate(compositions)
@@ -337,9 +330,8 @@ def test_repeated_compositions_full_result_parity_in_source_order() -> None:
 def test_fully_heterogeneous_batch_equals_independent_evaluation() -> None:
     """Without repeated Systems the batch degenerates to independent lanes."""
     compositions = (H2, H2O, CH4, NH3)
-    systems = build_calculator_lane_systems(_calculator(compositions))
-    none = [None] * 4
-    groups = group_lanes(systems, none, none, none)
+    systems = _calculator(compositions).plan.lane_systems
+    groups = group_lanes(systems)
     assert all(not group.use_vmap for group in groups)
 
     positions = tuple(_geometry(c) for c in compositions)
@@ -364,69 +356,59 @@ def test_mapped_group_matches_independent_eager_evaluation() -> None:
     """Fixed-trip vmap and eager independent evaluation agree per lane."""
     system = _setup(_model(), H2O)
     positions = tuple(_geometry(H2O, seed) for seed in range(3))
-    charges = tuple(torch.tensor(0.0, dtype=DTYPE) for _ in range(3))
-    none = (None,) * 3
-    group = group_lanes((system,) * 3, none, none, none)[0]
+    pos_b = torch.stack(positions, dim=0)
+    chrg_b = torch.zeros(3, dtype=DTYPE)
+    group = group_lanes((system,) * 3)[0]
     assert group.use_vmap
 
-    mapped = lane_evaluation.evaluate_lane_group(
-        group, positions, charges, none, none, none
+    mapped = evaluate_lane_group(
+        group, _sp_fixed, pos_b, chrg_b, None, None, None
     )
-    eager = evaluate_systems_independently((system,) * 3, positions, charges)
+    eager = evaluate_systems_independently((system,) * 3, positions, 0.0)
 
     for lane in range(3):
         nao = system.ihelp.nao
-        _assert_lane_matches(
-            _stack_single(mapped[lane]), 0, eager[lane], 3, nao
-        )
+        _assert_lane_matches(mapped, lane, eager[lane], 3, nao)
 
 
-def _stack_single(result: Result) -> Result:
-    """Add a leading lane axis to a single Result for packed-style checks."""
-    from torch.utils._pytree import tree_map
+def test_public_padded_mode1_right_padding_and_interior_zero_rejection() -> (
+    None
+):
+    """Right-padded batches match serial lanes while interior zeros are rejected."""
+    for bad_nums in (
+        torch.tensor([[8, 1, 1], [1, 0, 1]], dtype=torch.int64),
+        torch.tensor([[0, 8, 1, 1], [8, 1, 1, 0]], dtype=torch.int64),
+    ):
+        with pytest.raises(ValueError, match="right-padded"):
+            Calculator(
+                bad_nums,
+                GFN1_XTB,
+                opts=dict(_SETTINGS, method=labels.GFN1_XTB, verbosity=0),
+                dtype=DTYPE,
+                auto_int_level=False,
+            )
 
-    return tree_map(lambda leaf: leaf.unsqueeze(0), result)
-
-
-def test_public_padded_mode1_trailing_and_noncontiguous_padding() -> None:
-    """Zero padding in public input resolves to real lanes before physics."""
-    calc = _calculator((H2O, H2, H2O))
-    numbers = calc.numbers.clone()
-    # Move lane 1's padding between its two real atoms.
-    numbers[1] = torch.tensor([1, 0, 1])
-    noncontiguous = Calculator(
-        numbers,
-        GFN1_XTB,
-        opts=dict(_SETTINGS, method=labels.GFN1_XTB, verbosity=0),
-        dtype=DTYPE,
-        auto_int_level=False,
-    )
-    positions = torch.zeros((3, 3, 3), dtype=DTYPE)
-    positions[0] = _geometry(H2O, 0)
-    positions[2] = _geometry(H2O, 1)
-    h2 = _geometry(H2)
-    positions[1, 0] = h2[0]
-    positions[1, 2] = h2[1]
-    positions[1, 1] = torch.tensor([9.0, 9.0, 9.0], dtype=DTYPE)
+    compositions = (H2O, H2, H2O)
+    calc = _calculator(compositions)
+    positions = _packed_positions(compositions, (0, 0, 1))
+    positions[1, 2] = torch.tensor([9.0, 9.0, 9.0], dtype=DTYPE)
     positions.requires_grad_(True)
 
-    packed = noncontiguous.singlepoint(positions)
+    packed = calc.singlepoint(positions)
     (packed_grad,) = torch.autograd.grad(packed.energy.sum(), positions)
 
-    systems = build_calculator_lane_systems(noncontiguous)
+    systems = calc.plan.lane_systems
     assert systems[0] is systems[2]
     assert systems[1].numbers.tolist() == [1, 1]
-    h2_grad = h2.detach().clone().requires_grad_(True)
+    h2_grad = positions[1, :2].detach().clone().requires_grad_(True)
     reference_h2 = systems[1].singlepoint(h2_grad)
     (reference_h2_grad,) = torch.autograd.grad(
         reference_h2.energy.sum(), h2_grad
     )
-    torch.testing.assert_close(
-        packed.energy[1, [0, 2]], reference_h2.energy, **TOL
-    )
-    torch.testing.assert_close(packed_grad[1, [0, 2]], reference_h2_grad, **TOL)
-    assert packed.energy[1, 1] == 0.0
-    assert torch.count_nonzero(packed_grad[1, 1]) == 0
+    torch.testing.assert_close(packed.energy[1, :2], reference_h2.energy, **TOL)
+    torch.testing.assert_close(packed_grad[1, :2], reference_h2_grad, **TOL)
+    assert packed.energy[1, 2] == 0.0
+    assert torch.count_nonzero(packed_grad[1, 2]) == 0
     for lane in (0, 2):
         lane_pos = positions[lane].detach().clone().requires_grad_(True)
         reference = systems[0].singlepoint(lane_pos)
@@ -448,9 +430,8 @@ def test_mixed_gfn1_gfn2_groups_are_separate() -> None:
     )
     systems = (gfn1, gfn2, gfn1, gfn2)
     positions = tuple(_geometry(H2O, seed) for seed in range(4))
-    none = [None] * 4
 
-    assert _group_layout(group_lanes(systems, none, none, none)) == [
+    assert _group_layout(group_lanes(systems)) == [
         ((0, 2), True),
         ((1, 3), True),
     ]
@@ -498,14 +479,9 @@ def test_spin_none_explicit_and_open_shell_lanes() -> None:
         _geometry(H2O, 1),
         _geometry(OH, 1),
     )
-    spins = (None, 1.0, None, 1.0)
+    spins = torch.tensor([0.0, 1.0, 0.0, 1.0], dtype=DTYPE)
 
-    groups = group_lanes(
-        systems,
-        [None, torch.tensor(1.0), None, torch.tensor(1.0)],
-        [None] * 4,
-        [None] * 4,
-    )
+    groups = group_lanes(systems)
     assert _group_layout(groups) == [((0, 2), True), ((1, 3), True)]
 
     positions_grad = tuple(p.clone().requires_grad_(True) for p in positions)
@@ -532,7 +508,11 @@ def test_invalid_electron_configuration_in_mapped_group_raises() -> None:
     positions = (_geometry(H2O, 0), _geometry(H2O, 1))
 
     with pytest.raises(ValueError) as excinfo:
-        evaluate_packed_systems((system, system), positions, spin=(0.0, 1.0))
+        evaluate_packed_systems(
+            (system, system),
+            positions,
+            spin=torch.tensor([0.0, 1.0], dtype=DTYPE),
+        )
     assert getattr(excinfo.value, "source_id", None) == 1
 
 
@@ -562,7 +542,7 @@ def test_field_inputs_match_serial_with_gradients(
             ).requires_grad_(True)
             for lane in range(3)
         )
-        call_value = lane_values
+        call_value = torch.stack(lane_values, dim=0)
         leaves = lane_values
 
     packed = evaluate_packed_systems(
@@ -732,8 +712,7 @@ def test_valid_non_vmap_systems_are_evaluated_independently() -> None:
         assert not can_vmap_system(system), name
         systems = (system, system)
         positions = (_geometry(H2O, 0), _geometry(H2O, 1))
-        none = [None, None]
-        assert _group_layout(group_lanes(systems, none, none, none)) == [
+        assert _group_layout(group_lanes(systems)) == [
             ((0,), False),
             ((1,), False),
         ], name
@@ -758,28 +737,26 @@ def test_invalid_configuration_raises_instead_of_falling_back() -> None:
 
 
 def test_result_fields_are_all_split_from_a_mapped_group() -> None:
-    """Splitting a mapped Result keeps every populated field and label."""
+    """Mapped group evaluation populates every expected Result field and label."""
     system = _setup(_model(), H2O)
-    positions = (_geometry(H2O, 0), _geometry(H2O, 1))
-    group = group_lanes((system, system), [None] * 2, [None] * 2, [None] * 2)[0]
-    charges = tuple(torch.tensor(0.0, dtype=DTYPE) for _ in range(2))
+    positions = torch.stack([_geometry(H2O, 0), _geometry(H2O, 1)], dim=0)
+    group = group_lanes((system, system))[0]
+    charges = torch.zeros(2, dtype=DTYPE)
 
-    lanes = lane_evaluation.evaluate_lane_group(
-        group, positions, charges, [None] * 2, [None] * 2, [None] * 2
+    mapped = evaluate_lane_group(
+        group, _sp_fixed, positions, charges, None, None, None
     )
     reference = system.singlepoint(positions[1])
 
     for field in fields(Result):
         expected = getattr(reference, field.name)
-        actual = getattr(lanes[1], field.name)
+        actual = getattr(mapped, field.name)
         assert (actual is None) == (expected is None), field.name
-    assert [label for label, _ in lanes[1].classical] == [
+    assert [label for label, _ in mapped.classical] == [
         label for label, _ in reference.classical
     ]
-    assert lanes[1].charges is not None and reference.charges is not None
-    assert (lanes[1].charges.dipole is None) == (
-        reference.charges.dipole is None
-    )
+    assert mapped.charges is not None and reference.charges is not None
+    assert (mapped.charges.dipole is None) == (reference.charges.dipole is None)
 
 
 @pytest.mark.parametrize(
@@ -788,11 +765,53 @@ def test_result_fields_are_all_split_from_a_mapped_group() -> None:
         "dxtb._src.calculators.canonical_padding",
         "dxtb._src.calculators.padding",
         "dxtb._src.calculators.padded_integrals",
+        "dxtb._src.calculators.lane_evaluation",
+        "dxtb._src.calculators.packed_result",
         "dxtb._src.scf.padded",
     ],
 )
 def test_cross_composition_padding_modules_are_removed(module: str) -> None:
-    """No canonical cross-composition padding implementation remains."""
+    """No legacy padding or split lane/packed modules remain."""
     from importlib.util import find_spec
 
     assert find_spec(module) is None
+
+
+def test_outer_jacrev_and_jacfwd_of_calculator_forces_match_hessian() -> None:
+    """Outer torch.func transforms see forces derivatives while eager create_graph=False stays detached."""
+    from torch.func import jacfwd, jacrev
+
+    calc_1d = Calculator(
+        torch.tensor(H2O),
+        GFN1_XTB,
+        dtype=DTYPE,
+        opts={"verbosity": 0},
+    )
+    pos_1d = _geometry(H2O, 0)
+    eager_1d = calc_1d.forces(pos_1d.clone().requires_grad_(True))
+    assert eager_1d.requires_grad is False
+
+    hess_1d = calc_1d.hessian(pos_1d)
+    torch.testing.assert_close(
+        -jacrev(calc_1d.forces)(pos_1d), hess_1d, atol=1e-9, rtol=1e-9
+    )
+    torch.testing.assert_close(
+        -jacfwd(calc_1d.forces)(pos_1d), hess_1d, atol=1e-9, rtol=1e-9
+    )
+
+    compositions = (H2O, CH4)
+    calc_2d = _calculator(compositions)
+    pos_2d = _packed_positions(compositions, (0, 1))
+    eager_2d = calc_2d.forces(pos_2d.clone().requires_grad_(True))
+    assert eager_2d.requires_grad is False
+
+    hess_2d = calc_2d.hessian(pos_2d)
+    jac_rev_2d = -jacrev(calc_2d.forces)(pos_2d)
+    for lane, comp in enumerate(compositions):
+        nat = len(comp)
+        torch.testing.assert_close(
+            jac_rev_2d[lane, :nat, :, lane, :nat, :],
+            hess_2d[lane, :nat, :, :nat, :],
+            atol=1e-9,
+            rtol=1e-9,
+        )

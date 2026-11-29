@@ -12,7 +12,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
 from functools import partial
 from typing import Callable
 
@@ -22,14 +21,7 @@ from tad_mctc.batch import real_pairs
 from tad_mctc.convert import any_to_tensor, symmetrize
 from tad_mctc.data import radii
 from tad_mctc.data.radii import ATOMIC_RADII
-from tad_mctc.ncoord import (
-    CNModel,
-    cn_d3,
-    cn_gfn2,
-    erf_count,
-    exp_count,
-    gfn2_count,
-)
+from tad_mctc.ncoord import CNModel, cn_d3, cn_gfn2, erf_count
 from tad_mctc.tree import Node, child, context
 from tad_mctc.typing import Tensor
 from tad_mctc.units import EV2AU
@@ -38,6 +30,14 @@ from tad_multicharge.model.eeq import EEQModel
 from dxtb import IndexHelper
 from dxtb._src.param import ParamModule
 from dxtb._src.utils.tensors import normalize_device, structure_charge
+
+__all__ = [
+    "H0Setup",
+    "build_hcore",
+    "build_hcore_raw",
+    "gather_hscale",
+    "setup_h0",
+]
 
 PAD = -1
 
@@ -60,92 +60,15 @@ def _resolve_cn_cutoff(cutoff: Tensor | float | int | None) -> float | None:
     )
 
 
-@dataclass(frozen=True, eq=False)
-class H0Setup:
-    """Immutable H0 data gathered from one composition and parametrization."""
-
-    method: str
-    numbers: Tensor
-    unique: Tensor
-    ihelp: IndexHelper
-    hscale: Tensor
-    kcn: Tensor
-    kpair: Tensor
-    refocc: Tensor
-    selfenergy: Tensor
-    shpoly: Tensor
-    valence: Tensor
-    en: Tensor
-    enscale: Tensor
-    rad: Tensor
-    cn: CNModel | Callable[[Tensor, Tensor], Tensor] | None = None
-    kq: Tensor | None = None
-    kqat: Tensor | None = None
-    h0rad: Tensor | None = None
-    kdiff: Tensor | None = None
-    enshell: Tensor | None = None
-    enscale4: Tensor | None = None
-    eeq_model: EEQModel | None = None
-    cn_radii: Tensor | None = None
-    cn_cutoff: float | None = None
-    cn_max: Tensor | None = None
-    cn_kcn: Tensor | None = None
-
-    def to(
-        self,
-        device: torch.device | str | None = None,
-        dtype: torch.dtype | None = None,
-    ) -> H0Setup:
-        """Return converted setup data without casting structural tensors."""
-        values: dict[str, object] = {}
-        for name in (
-            "hscale",
-            "kcn",
-            "kpair",
-            "refocc",
-            "selfenergy",
-            "shpoly",
-            "en",
-            "enscale",
-            "rad",
-            "kq",
-            "kqat",
-            "h0rad",
-            "kdiff",
-            "enshell",
-            "enscale4",
-            "cn_radii",
-            "cn_max",
-            "cn_kcn",
-        ):
-            value = getattr(self, name)
-            values[name] = (
-                None if value is None else value.to(device=device, dtype=dtype)
-            )
-        values["cn_cutoff"] = _resolve_cn_cutoff(self.cn_cutoff)
-        values["numbers"] = self.numbers.to(device=device)
-        values["unique"] = self.unique.to(device=device)
-        values["valence"] = self.valence.to(device=device)
-        values["ihelp"] = self.ihelp.to(device=device)
-        if self.eeq_model is not None:
-            values["eeq_model"] = EEQModel(
-                chi=self.eeq_model.chi.to(device=device, dtype=dtype),
-                kcn=self.eeq_model.kcn.to(device=device, dtype=dtype),
-                eta=self.eeq_model.eta.to(device=device, dtype=dtype),
-                rad=self.eeq_model.rad.to(device=device, dtype=dtype),
-            )
-        return replace(self, **values)
-
-
-class H0SetupNode(Node):
-    """Captured, differentiable H0 data without a live IndexHelper."""
+class H0Setup(Node):
+    """Immutable PyTree-compatible H0 data gathered from one composition and parametrization."""
 
     method: str = context()
-    cn_kind: str = context()
     cn_cutoff: float | None = context(default=None)
 
     numbers: Tensor = child(keep_dtype=True)
     unique: Tensor = child(keep_dtype=True)
+    ihelp: IndexHelper = child(keep_dtype=True)
     hscale: Tensor = child()
     kcn: Tensor = child()
     kpair: Tensor = child()
@@ -156,149 +79,23 @@ class H0SetupNode(Node):
     en: Tensor = child()
     enscale: Tensor = child()
     rad: Tensor = child()
-    kq: Tensor | None = child()
-    kqat: Tensor | None = child()
-    h0rad: Tensor | None = child()
-    kdiff: Tensor | None = child()
-    enshell: Tensor | None = child()
-    enscale4: Tensor | None = child()
-    eeq_model: EEQModel | None = child()
-    cn_radii: Tensor | None = child()
-    cn_max: Tensor | None = child()
-    cn_kcn: Tensor | None = child()
-
-    @property
-    def cn(self) -> CNModel | None:
-        """Create the validated stateless built-in CN model locally."""
-        if self.cn_kind == "cn_d3":
-            return cn_d3
-        if self.cn_kind == "cn_gfn2":
-            return cn_gfn2
-        if self.cn_kind == "erf_count":
-            return None
-        raise RuntimeError(
-            f"Unknown H0 coordination descriptor '{self.cn_kind}'."
-        )
-
-
-def _h0_cn_kind(setup: H0Setup) -> str:
-    """Validate an H0 setup's CN callable and return its static descriptor."""
-    if setup.method == "gfn0":
-        if setup.cn is not None:
-            raise TypeError(
-                "GFN0 H0 Node conversion requires the built-in erf CN."
-            )
-        return "erf_count"
-
-    expected = {
-        "gfn1": ("cn_d3", cn_d3, exp_count),
-        "gfn2": ("cn_gfn2", cn_gfn2, gfn2_count),
-    }
-    if setup.method not in expected:
-        raise TypeError(
-            f"Unsupported H0 method '{setup.method}' for Node conversion."
-        )
-
-    kind, expected_model, counting_function = expected[setup.method]
-    function = setup.cn
-    if function is expected_model:
-        return kind
-    if isinstance(function, CNModel):
-        count_func = (
-            function.count.func
-            if isinstance(function.count, partial)
-            else function.count
-        )
-        count_keywords = (
-            function.count.keywords
-            if isinstance(function.count, partial)
-            else {}
-        )
-        expected_keywords = (
-            expected_model.count.keywords
-            if isinstance(expected_model.count, partial)
-            else {}
-        )
-        if (
-            count_func is counting_function
-            and count_keywords == expected_keywords
-            and function.cutoff == expected_model.cutoff
-            and function.cn_max == expected_model.cn_max
-            and function.rcov is expected_model.rcov
-            and function.en is expected_model.en
-            and function.pair_weight is expected_model.pair_weight
-        ):
-            return kind
-        raise TypeError(
-            f"H0 Node conversion requires the built-in {setup.method.upper()} CN strategy."
-        )
-    raise TypeError(
-        f"H0 Node conversion does not support custom {setup.method.upper()} CN callables."
+    cn: CNModel | Callable[[Tensor, Tensor], Tensor] | None = child(
+        default=None
     )
+    kq: Tensor | None = child(default=None)
+    kqat: Tensor | None = child(default=None)
+    h0rad: Tensor | None = child(default=None)
+    kdiff: Tensor | None = child(default=None)
+    enshell: Tensor | None = child(default=None)
+    enscale4: Tensor | None = child(default=None)
+    eeq_model: EEQModel | None = child(default=None)
+    cn_radii: Tensor | None = child(default=None)
+    cn_max: Tensor | None = child(default=None)
+    cn_kcn: Tensor | None = child(default=None)
 
-
-def core_h0_setup(setup: H0Setup) -> H0SetupNode:
-    """Capture an H0 setup as an isolated Node, preserving autograd edges."""
-    cn_kind = _h0_cn_kind(setup)
-
-    def clone(value: Tensor | None) -> Tensor | None:
-        return None if value is None else value.clone()
-
-    eeq_model = None
-    if setup.eeq_model is not None:
-        eeq_model = EEQModel(
-            chi=setup.eeq_model.chi.clone(),
-            kcn=setup.eeq_model.kcn.clone(),
-            eta=setup.eeq_model.eta.clone(),
-            rad=setup.eeq_model.rad.clone(),
-        )
-
-    return H0SetupNode(
-        method=setup.method,
-        cn_kind=cn_kind,
-        cn_cutoff=_resolve_cn_cutoff(setup.cn_cutoff),
-        numbers=setup.numbers.clone(),
-        unique=setup.unique.clone(),
-        hscale=setup.hscale.clone(),
-        kcn=setup.kcn.clone(),
-        kpair=setup.kpair.clone(),
-        refocc=setup.refocc.clone(),
-        selfenergy=setup.selfenergy.clone(),
-        shpoly=setup.shpoly.clone(),
-        valence=setup.valence.clone(),
-        en=setup.en.clone(),
-        enscale=setup.enscale.clone(),
-        rad=setup.rad.clone(),
-        kq=clone(setup.kq),
-        kqat=clone(setup.kqat),
-        h0rad=clone(setup.h0rad),
-        kdiff=clone(setup.kdiff),
-        enshell=clone(setup.enshell),
-        enscale4=clone(setup.enscale4),
-        eeq_model=eeq_model,
-        cn_radii=clone(setup.cn_radii),
-        cn_max=clone(setup.cn_max),
-        cn_kcn=clone(setup.cn_kcn),
-    )
-
-
-def setup_h0_core(
-    numbers: Tensor,
-    par: ParamModule,
-    ihelp: IndexHelper,
-    *,
-    device: torch.device | None = None,
-    dtype: torch.dtype | None = None,
-) -> H0SetupNode:
-    """Build and capture one H0 setup for the exact single-System path."""
-    if not isinstance(par, ParamModule):
-        raise TypeError(
-            "setup_h0_core requires a ParamModule instance, "
-            f"got {type(par).__name__}."
-        )
-    return core_h0_setup(
-        setup_h0(numbers, par, ihelp, device=device, dtype=dtype)
-    )
+    def _normalize(self) -> dict[str, object]:
+        cutoff = _resolve_cn_cutoff(self.cn_cutoff)
+        return {} if cutoff == self.cn_cutoff else {"cn_cutoff": cutoff}
 
 
 def gather_hscale(
@@ -466,12 +263,12 @@ def setup_h0(
     # Initialize Hamiltonian parameters
 
     # atom-resolved parameters
-    rad = ATOMIC_RADII(**dd)[unique]
+    rad = ATOMIC_RADII(**dd)[unique].clone()
     en = par.get_elem_param(unique, "en", pad_val=PAD).to(**dd)
     enscale = (
         torch.tensor(0.0, **dd)
         if par.is_none("hamiltonian.xtb.enscale")
-        else par.get("hamiltonian.xtb.enscale").to(**dd)
+        else par.get("hamiltonian.xtb.enscale").to(**dd).clone()
     )
 
     # shell-resolved element parameters
@@ -508,6 +305,8 @@ def setup_h0(
         cn_function = cn_d3
     if name == "gfn2" and cn_function is None:
         cn_function = cn_gfn2
+    if isinstance(cn_function, CNModel):
+        cn_function = cn_function.to(**dd)
 
     extras: dict[str, object] = {}
     if name == "gfn0":
@@ -539,30 +338,30 @@ def setup_h0(
             "kqat": par.get_elem_param(unique, "kqat", pad_val=0).to(**dd)
             * EV2AU,
             "h0rad": par.get_elem_param(unique, "h0rad", pad_val=1).to(**dd),
-            "kdiff": par.get("hamiltonian.xtb.kdiff").to(**dd),
-            "enshell": par.get("hamiltonian.xtb.enshell").to(**dd),
-            "enscale4": par.get("hamiltonian.xtb.enscale4").to(**dd),
+            "kdiff": par.get("hamiltonian.xtb.kdiff").to(**dd).clone(),
+            "enshell": par.get("hamiltonian.xtb.enshell").to(**dd).clone(),
+            "enscale4": par.get("hamiltonian.xtb.enscale4").to(**dd).clone(),
             "eeq_model": eeq,
-            "cn_radii": radii.COV_D3(**dd),
+            "cn_radii": radii.COV_D3(**dd).clone(),
             "cn_cutoff": _resolve_cn_cutoff(par.get("eeq.cutoff")),
-            "cn_max": par.get("eeq.cn_max").to(**dd),
-            "cn_kcn": par.get("eeq.kcn").to(**dd),
+            "cn_max": par.get("eeq.cn_max").to(**dd).clone(),
+            "cn_kcn": par.get("eeq.kcn").to(**dd).clone(),
         }
         cn_function = None
 
     return H0Setup(
         method=name,
-        numbers=numbers,
-        unique=unique,
+        numbers=numbers.clone(),
+        unique=unique.clone(),
         ihelp=ihelp,
         hscale=hscale,
         kcn=kcn,
         kpair=kpair,
-        refocc=refocc,
+        refocc=refocc.clone(),
         selfenergy=selfenergy,
-        shpoly=shpoly,
-        valence=valence,
-        en=en,
+        shpoly=shpoly.clone(),
+        valence=valence.clone(),
+        en=en.clone(),
         enscale=enscale,
         rad=rad,
         cn=cn_function,
@@ -571,7 +370,7 @@ def setup_h0(
 
 
 def build_hcore(
-    setup: H0Setup | H0SetupNode,
+    setup: H0Setup,
     positions: Tensor,
     overlap: Tensor,
     charge: Tensor | float | int | None = None,
@@ -583,7 +382,7 @@ def build_hcore(
 
 
 def build_hcore_raw(
-    setup: H0Setup | H0SetupNode,
+    setup: H0Setup,
     positions: Tensor,
     charge: Tensor | float | int | None = None,
     *,
@@ -594,7 +393,7 @@ def build_hcore_raw(
 
 
 def _build_hcore(
-    setup: H0Setup | H0SetupNode,
+    setup: H0Setup,
     positions: Tensor,
     overlap: Tensor | None,
     charge: Tensor | float | int | None,
@@ -603,13 +402,7 @@ def _build_hcore(
 ) -> tuple[Tensor, Tensor]:
     """Implement the shared H0 formula for the true and pre-overlap forms."""
     if ihelp is None:
-        if isinstance(setup, H0Setup):
-            ihelp = setup.ihelp
-        else:
-            raise ValueError(
-                "H0SetupNode evaluation requires an explicit IndexHelper "
-                "passed via `ihelp=`."
-            )
+        ihelp = setup.ihelp
     if setup.method == "gfn0":
         if charge is None:
             raise ValueError("Total molecular charge is required for GFN0 H0.")

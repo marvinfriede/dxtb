@@ -14,12 +14,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""
-Vibrational Analysis: Result Container
-======================================
-
-Base class for vibrational analysis results.
-"""
+"""Base result container for vibrational analysis."""
 
 from __future__ import annotations
 
@@ -33,16 +28,9 @@ __all__ = ["BaseResult"]
 
 
 class BaseResult(TensorLike):
-    """
-    Base class for vibrational analysis results.
-    Vibrational results always stored the frequencies (in atomic units).
-    """
+    """Base class for vibrational analysis results storing frequencies in a.u."""
 
-    converter_freqs: dict[str, float] = {
-        "a.u.": 1.0,
-        "cm^-1": AU2RCM,
-    }
-
+    converter_freqs: dict[str, float] = {"a.u.": 1.0, "cm^-1": AU2RCM}
     __slots__ = ["_freqs", "_freqs_unit"]
 
     def __init__(
@@ -52,14 +40,11 @@ class BaseResult(TensorLike):
         dtype: torch.dtype | None = None,
     ) -> None:
         super().__init__(
-            device=device if device is not None else freqs.device,
-            dtype=dtype if dtype is not None else freqs.dtype,
+            device=freqs.device if device is None else device,
+            dtype=freqs.dtype if dtype is None else dtype,
         )
-
         self._freqs = freqs
         self._freqs_unit = "a.u."
-
-    # frequencies
 
     @property
     def freqs(self) -> Tensor:
@@ -67,12 +52,7 @@ class BaseResult(TensorLike):
 
     @freqs.setter
     def freqs(self, *_) -> NoReturn:
-        raise RuntimeError(
-            "Setting IR frequencies is not supported. Internally, the "
-            "frequencies should always be stored in atomic units. Use "
-            "the `to_unit` method to convert to a different unit or set the "
-            "`freqs_unit` attribute."
-        )
+        raise RuntimeError("Setting frequencies is not supported.")
 
     @property
     def freqs_unit(self) -> str:
@@ -87,76 +67,27 @@ class BaseResult(TensorLike):
     def _convert(
         self, value: Tensor, unit: str, converter: dict[str, float]
     ) -> Tensor:
-        """
-        Convert a tensor from one unit to another based on the converter
-        dictionary.
-
-        Parameters
-        ----------
-        value : Tensor
-            The tensor to convert.
-        unit : str
-            The unit to convert to.
-        converter : dict[str, float]
-            The dictionary with the conversion factors.
-
-        Returns
-        -------
-        Tensor
-            The converted tensor.
-
-        Raises
-        ------
-        ValueError
-            If the unit is not supported.
-        """
         if unit not in converter:
             raise ValueError(f"Unsupported unit for conversion: {unit}")
-
         return value * converter[unit]
 
     def save_prop_to_pt(
         self, prop: str, filepath: PathLike | None = None
     ) -> None:
-        """
-        Save the results to a PyTorch file.
-
-        Parameters
-        ----------
-        prop : str
-            The property to save.
-        filepath : PathLike
-            Path to save the results to.
-        """
-        s = get_all_slots(self)
-        if prop not in s:
-            # remove underscore
-            s = [i[1:] for i in s]
-            if prop not in s:
-                raise ValueError(f"Invalid property: {prop}")
-
-        # use custom __getitem__ method
-        tensor = self[prop]
-
+        """Save property ``prop`` to a PyTorch ``.pt`` file."""
+        slots = get_all_slots(self)
+        if prop not in slots and prop not in [s[1:] for s in slots]:
+            raise ValueError(f"Invalid property: {prop}")
         if filepath is None:
             name = self.__class__.__name__.casefold().replace("result", "")
             filepath = f"{name}-{prop.replace('_', '')}.pt"
-
-        torch.save(tensor.detach(), filepath)
+        torch.save(self[prop].detach(), filepath)
 
     def save_all_to_pt(self, filepaths: list[PathLike] | None = None) -> None:
-        """
-        Save all results to a PyTorch file (".pt").
-
-        Parameters
-        ----------
-        filepath : PathLike
-            Path to save the results to.
-        """
-        s = get_all_slots(self)
-        paths = [None] * len(s) if filepaths is None else filepaths
-
-        for prop, path in zip(s, paths):
+        """Save all tensor properties to PyTorch ``.pt`` files."""
+        slots = get_all_slots(self)
+        paths = [None] * len(slots) if filepaths is None else filepaths
+        for prop, path in zip(slots, paths):
             if "unit" not in prop:
                 self.save_prop_to_pt(prop, path)
 
@@ -166,39 +97,24 @@ class BaseResult(TensorLike):
         )
 
     def __getitem__(self, key: str) -> Tensor:
-        s = get_all_slots(self)
-
-        # Check if key is a property first (properties won't be in __slots__)
-        if hasattr(self.__class__, key):
-            if isinstance(getattr(self.__class__, key), property):
-                return getattr(self, key)
-
-        if key not in s:
-            key = f"_{key}"
-
-        if key in s:
+        if isinstance(getattr(self.__class__, key, None), property):
             return getattr(self, key)
-
+        slots = get_all_slots(self)
+        k = key if key in slots else f"_{key}"
+        if k in slots:
+            return getattr(self, k)
         raise KeyError(
-            f"Invalid key: '{key}'. Possible keys are '{', '.join(s)}'."
+            f"Invalid key: '{k}'. Possible keys: '{', '.join(slots)}'."
         )
 
     def __str__(self) -> str:  # pragma: no cover
-        text = ""
+        parts = []
         for s in get_all_slots(self):
             attr = getattr(self, s)
-
-            if "unit" not in s:
-                attr = attr.shape
-
-            if s.startswith("_"):
-                s = s[1:]
-
-            text += f"{s}: {attr}, "
-
-        # remove last comma and space
-        text = text[:-2]
-        return f"{self.__class__.__name__}({text})"
+            parts.append(
+                f"{s.lstrip('_')}: {attr if 'unit' in s else attr.shape}"
+            )
+        return f"{self.__class__.__name__}({', '.join(parts)})"
 
     def __repr__(self) -> str:  # pragma: no cover
         return str(self)

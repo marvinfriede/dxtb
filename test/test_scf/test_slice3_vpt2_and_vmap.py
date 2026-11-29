@@ -26,14 +26,17 @@ from torch.func import grad, hessian, jacfwd, jacrev, jvp, vmap
 
 import dxtb
 from dxtb import GFN1_XTB, GFN2_XTB, labels
-from dxtb._src.calculators.lane_evaluation import (
+from dxtb._src.calculators.batch import (
     LaneGroup,
     can_vmap_system,
     evaluate_lane_group,
+    evaluate_packed_systems,
 )
 from dxtb._src.calculators.model import Model, System
-from dxtb._src.calculators.packed_result import evaluate_packed_systems
-from dxtb._src.calculators.singlepoint import system_singlepoint
+from dxtb._src.calculators.singlepoint import (
+    _singlepoint_core,
+    system_singlepoint,
+)
 from dxtb._src.scf.spectral import symmetric_inverse_sqrt
 from dxtb.config import Config
 
@@ -321,25 +324,27 @@ def test_implicit_vmap_conformer_batching(mixer: str, variable: str) -> None:
     conformers = (pos0, pos1, pos2)
     batch_pos = torch.stack(conformers)
 
-    ran_mapped: list[bool] = []
-    zero_c = torch.zeros((), dtype=torch.float64)
-    group = LaneGroup(system=sys_imp, source_ids=(0, 1, 2), use_vmap=True)
-    group_res = evaluate_lane_group(
-        group,
-        conformers,
-        (zero_c, zero_c, zero_c),
-        (None, None, None),
-        (None, None, None),
-        (None, None, None),
-        _ran_mapped=ran_mapped,
+    zero_c = torch.zeros((3, 1), dtype=torch.float64)
+    group = LaneGroup(
+        system=sys_imp,
+        lane_indices=(0, 1, 2),
+        index_tensor=torch.tensor([0, 1, 2], dtype=torch.int64),
+        nat=int(sys_imp.numbers.shape[0]),
+        use_vmap=True,
     )
-    assert ran_mapped == [True]
+
+    def sp_kernel(sys, p, c, s, f, fg):
+        return _singlepoint_core(sys, p, c, s, f, fg, eager=False)
+
+    group_res = evaluate_lane_group(
+        group, sp_kernel, batch_pos, zero_c, None, None, None
+    )
 
     packed = evaluate_packed_systems((sys_imp,) * 3, conformers)
     for idx, p in enumerate(conformers):
         ref = sys_imp.singlepoint(p)
         torch.testing.assert_close(
-            group_res[idx].energy, ref.energy, atol=1e-11, rtol=1e-11
+            group_res.energy[idx], ref.energy, atol=1e-11, rtol=1e-11
         )
         torch.testing.assert_close(
             packed.energy[idx], ref.energy, atol=1e-11, rtol=1e-11

@@ -127,20 +127,9 @@ def execute(
     # Explicit field values remain differentiable without list mutation.
     field_vector.requires_grad_(True)
 
-    # manual jacobian
-    dip1 = tensor_to_numpy(
-        calc.dipole(positions, charge, field=field_vector, use_functorch=False)
-    )
-    assert pytest.approx(npref, abs=atol, rel=rtol) == dip1
-    assert pytest.approx(num, abs=atol, rel=rtol) == dip1
-
-    # jacrev of energy
-    dip2 = tensor_to_numpy(
-        calc.dipole(positions, charge, field=field_vector, use_functorch=True)
-    )
-    assert pytest.approx(npref, abs=atol, rel=rtol) == dip2
-    assert pytest.approx(num, abs=atol, rel=rtol) == dip2
-    assert pytest.approx(dip1, abs=atol, rel=rtol) == dip2
+    dip = tensor_to_numpy(calc.dipole(positions, charge, field=field_vector))
+    assert pytest.approx(npref, abs=atol, rel=rtol) == dip
+    assert pytest.approx(num, abs=atol, rel=rtol) == dip
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")

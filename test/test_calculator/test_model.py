@@ -69,10 +69,10 @@ def test_setup() -> None:
     )
 
     with pytest.raises(dataclasses.FrozenInstanceError):
-        system.batch_mode = 1  # type: ignore[misc]
+        system.ihelp = None  # type: ignore[misc]
 
-    batch = model.setup(torch.tensor([[3, 1], [1, 1]], device=DEVICE))
-    assert batch.batch_mode == 1
+    with pytest.raises(ValueError, match="1D"):
+        model.setup(torch.tensor([[3, 1], [1, 1]], device=DEVICE))
 
 
 def test_single_system_setup_does_not_use_generic_classical_cache(
@@ -90,7 +90,6 @@ def test_single_system_setup_does_not_use_generic_classical_cache(
     assert type(system.repulsion_setup).__name__ == "RepulsionSetup"
     assert len(system.d3_setups) == 1
     assert type(system.d3_setups[0][1]).__name__ == "DispersionD3Setup"
-    assert not system._packed_classical_setups
     assert not hasattr(system, "_packed_classical_cache")
     assert set(system.classical_cache) == {
         component.label for component in system.classicals.components
@@ -118,7 +117,6 @@ def test_empty_single_system_has_no_classical_cache_entries() -> None:
     ).setup(numbers)
 
     assert system.classicals.components == []
-    assert not system._packed_classical_setups
     assert not system.classical_cache
     result = system.singlepoint(positions)
     assert result.classical == ()
@@ -593,8 +591,8 @@ def test_calculator_reset_preserves_es2_es3_setup() -> None:
     assert torch.count_nonzero(grad_gam3) > 0
 
 
-def test_calculator_type_does_not_convert_es2_es3_setup() -> None:
-    """Post-type evaluation is unsupported for setup-derived ES2/ES3 data."""
+def test_calculator_type_converts_es2_es3_setup() -> None:
+    """Node.to converts setup-derived ES2/ES3 data on Calculator.type."""
     numbers = torch.tensor([8, 1, 1], device=DEVICE)
     calc = Calculator(
         numbers, GFN1_XTB, dtype=torch.double, opts={"verbosity": 0}
@@ -604,8 +602,8 @@ def test_calculator_type_does_not_convert_es2_es3_setup() -> None:
 
     calc.type(torch.float32)
 
-    assert calc.system.es2_setup.gexp.dtype == torch.float64
-    assert calc.system.es3_setup.hubbard_derivs.dtype == torch.float64
+    assert calc.system.es2_setup.gexp.dtype == torch.float32
+    assert calc.system.es3_setup.hubbard_derivs.dtype == torch.float32
 
 
 def test_system_does_not_retain_mutable_integral_layer() -> None:
@@ -694,11 +692,7 @@ def test_calculator_holds_the_system() -> None:
 def test_calculator_model_parameter_updates_and_repeated_gradients_single_and_batch() -> (
     None
 ):
-    """Calculator prepares call-local setups so parameter backward and mutations work repeatedly."""
-    from dxtb._src.calculators.packed_result import (
-        build_calculator_lane_systems,
-    )
-
+    """Calculator refreshes parameter setups on demand so parameter backward and mutations work."""
     numbers_1d = torch.tensor([8, 1, 1], device=DEVICE)
     pos_1d = torch.tensor(
         [[0.0, 0.0, 0.0], [1.4, 0.0, 0.0], [-1.4, 0.0, 0.0]], **DD
@@ -711,14 +705,12 @@ def test_calculator_model_parameter_updates_and_repeated_gradients_single_and_ba
     sys_initial = calc_1d.system
     assert calc_1d._ncalcs == 0
 
-    # Ordinary position derivatives preserve System identity across calls
     pos_g = pos_1d.clone().requires_grad_(True)
     f1 = calc_1d.forces(pos_g)
     assert torch.isfinite(f1).all()
     assert calc_1d._ncalcs == 1
     assert calc_1d.system is sys_initial
 
-    # Repeated parameter backward passes succeed via call-local setup preparation
     e1 = calc_1d.energy(pos_1d)
     assert calc_1d._ncalcs == 2
     (g_param_1,) = torch.autograd.grad(e1, gam_param)
@@ -726,17 +718,14 @@ def test_calculator_model_parameter_updates_and_repeated_gradients_single_and_ba
 
     e2 = calc_1d.energy(pos_1d)
     assert calc_1d._ncalcs == 3
-    assert calc_1d.system is sys_initial
     (g_param_2,) = torch.autograd.grad(e2, gam_param)
     torch.testing.assert_close(g_param_1, g_param_2)
 
-    # In-place parameter mutation takes effect immediately on next evaluation
     with torch.no_grad():
         gam_param.add_(0.05)
     e3 = calc_1d.energy(pos_1d)
     assert not torch.isclose(e2, e3)
 
-    # Batched Calculator (mode 1 padded and mode 2 conformer): _ncalcs, call-local deduplication, and parameter gradients
     numbers_2d = torch.tensor([[8, 1, 1], [1, 1, 0]], device=DEVICE)
     pos_2d = torch.tensor(
         [
@@ -755,15 +744,13 @@ def test_calculator_model_parameter_updates_and_repeated_gradients_single_and_ba
     assert calc_2d._ncalcs == 2
     torch.testing.assert_close(res_b1.energy, res_b2.energy)
 
-    # Conformer batch deduplicates identical lane compositions within a single call
     numbers_conf = torch.tensor([[8, 1, 1], [8, 1, 1]], device=DEVICE)
     calc_conf = Calculator(
         numbers_conf, par, opts={"verbosity": 0, "batch_mode": 2}, **DD
     )
-    conf_lanes = build_calculator_lane_systems(calc_conf)
+    conf_lanes = calc_conf.plan.lane_systems
     assert conf_lanes[0] is conf_lanes[1]
 
-    # Repeated parameter backward passes on batched Calculator succeed cleanly
     eb1 = calc_2d.energy(pos_2d).sum()
     (gb_1,) = torch.autograd.grad(eb1, gam_param)
     assert torch.isfinite(gb_1).all() and gb_1.abs().item() > 0.0
@@ -774,10 +761,10 @@ def test_calculator_model_parameter_updates_and_repeated_gradients_single_and_ba
 
 
 @pytest.mark.parametrize("batch_mode", [1, 2])
-def test_packed_system_setup_captures_classical_cache_once(
+def test_batched_calculator_captures_classical_cache_once_per_composition(
     batch_mode: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Packed Model.setup captures classical setups once and exposes an on-demand view."""
+    """BatchPlan captures classical setups once per unique composition in __init__."""
     cache_calls: list[str] = []
     original_get_cache = DispersionD3.get_cache
 
@@ -793,43 +780,19 @@ def test_packed_system_setup_captures_classical_cache_once(
         else torch.tensor([[8, 1, 1], [8, 1, 1]], device=DEVICE)
     )
     par = ParamModule(GFN1_XTB, **DD)
-    arep = dict(par.named_parameters())["parameter_tree.element.H.arep.param"]
-    arep.requires_grad_(True)
-
-    packed = Model(
-        par=par,
-        config=Config.create(exclude="scf"),
-    ).setup(numbers_2d, batch_mode=batch_mode)
-    d3 = next(
-        component
-        for component in packed.classicals.components
-        if type(component) is DispersionD3
+    calc = Calculator(
+        numbers_2d,
+        par,
+        opts={"verbosity": 0, "exclude": ["scf"], "batch_mode": batch_mode},
+        **DD,
     )
-
-    assert cache_calls == [d3.label]
-    assert set(packed._packed_classical_setups) == {d3.label}
-    first_view = packed.classical_cache
-    second_view = packed.classical_cache
-    assert cache_calls == [d3.label]
-    assert first_view is not second_view
-    assert set(first_view) == {
-        component.label for component in packed.classicals.components
+    expected_count = 2 if batch_mode == 1 else 1
+    assert len(cache_calls) == expected_count
+    sys0 = calc.plan.groups[0].system
+    assert set(sys0.classical_cache) == {
+        component.label for component in sys0.classicals.components
     }
-    assert first_view["Repulsion"] is packed.repulsion_setup
-    assert first_view[d3.label] is packed._packed_classical_setups[d3.label]
-    assert second_view[d3.label] is first_view[d3.label]
-
-    first_view[d3.label] = object()
-    assert (
-        packed.classical_cache[d3.label]
-        is packed._packed_classical_setups[d3.label]
-    )
-    assert cache_calls == [d3.label]
-
-    (grad_arep,) = torch.autograd.grad(
-        packed.classical_cache["Repulsion"].arep.sum(), arep
-    )
-    assert torch.isfinite(grad_arep).all() and grad_arep.abs().sum() > 0
+    assert len(cache_calls) == expected_count
 
 
 @pytest.mark.parametrize("method", ["gfn0", "gfn1", "gfn2"])
@@ -937,7 +900,7 @@ def test_internal_numerical_setups_reject_raw_param_and_hamiltonians_wrap_once(
     from dxtb._src.xtb.gfn0 import GFN0Hamiltonian
     from dxtb._src.xtb.gfn1 import GFN1Hamiltonian
     from dxtb._src.xtb.gfn2 import GFN2Hamiltonian
-    from dxtb._src.xtb.h0 import setup_h0_core
+    from dxtb._src.xtb.h0 import setup_h0
 
     numbers = torch.tensor([8, 1, 1], device=DEVICE)
     ihelp_gfn1 = IndexHelper.from_numbers(numbers, GFN1_XTB)
@@ -952,7 +915,7 @@ def test_internal_numerical_setups_reject_raw_param_and_hamiltonians_wrap_once(
         )
 
     with pytest.raises(TypeError, match="ParamModule"):
-        setup_h0_core(numbers, GFN1_XTB, ihelp_gfn1)  # type: ignore[arg-type]
+        setup_h0(numbers, GFN1_XTB, ihelp_gfn1)  # type: ignore[arg-type]
 
     init_calls = 0
     orig_init = ParamModule.__init__

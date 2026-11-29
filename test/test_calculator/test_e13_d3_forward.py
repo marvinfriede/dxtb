@@ -45,6 +45,7 @@ def _system(
         int_driver=labels.INTDRIVER_PYTORCH,
         int_level=labels.INTLEVEL_HCORE,
         **scf_options("linear", "charge"),
+        differentiation="unrolled",
         maxiter=2,
         fermi_etemp=0.0,
         x_atol=0.0,

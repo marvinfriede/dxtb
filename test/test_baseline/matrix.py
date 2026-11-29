@@ -519,16 +519,11 @@ def _run(cell: Cell) -> Tensor | dict[str, Tensor]:
             return calc().forces_numerical(positions.clone(), charge)
 
     if q == "dipole":
-        if path == "autograd":
-            return calc(True).dipole(
-                positions.clone(), charge, field=zero_field()
-            )
-        if path == "functorch":
+        if path in ("autograd", "functorch"):
             return calc(True).dipole(
                 positions.clone(),
                 charge,
-                field=zero_field(),
-                use_functorch=True,
+                field=zero_field(path == "autograd"),
             )
         if path == "forward":
             c = calc(True)
@@ -540,10 +535,8 @@ def _run(cell: Cell) -> Tensor | dict[str, Tensor]:
             )
 
     if q == "hessian":
-        if path == "autograd":
+        if path in ("autograd", "functorch"):
             return calc().hessian(pos_grad(), charge)
-        if path == "functorch":
-            return calc().hessian(pos_grad(), charge, use_functorch=True)
         if path == "forward":
             c = calc()
             h = jacfwd(jacrev(_func_energy(c, charge)))(positions.clone())
@@ -556,8 +549,7 @@ def _run(cell: Cell) -> Tensor | dict[str, Tensor]:
             return calc(True).polarizability(
                 positions.clone(),
                 charge,
-                field=zero_field(),
-                use_functorch=path == "functorch",
+                field=zero_field(path == "autograd"),
             )
         if path == "forward":
             c = calc(True)
@@ -573,8 +565,7 @@ def _run(cell: Cell) -> Tensor | dict[str, Tensor]:
             return calc(True).dipole_deriv(
                 pos_grad(),
                 charge,
-                field=zero_field(),
-                use_functorch=path == "functorch",
+                field=zero_field(path == "autograd"),
             )
         if path == "forward":
             c = calc(True)
@@ -595,8 +586,7 @@ def _run(cell: Cell) -> Tensor | dict[str, Tensor]:
             return calc(True).hyperpolarizability(
                 positions.clone(),
                 charge,
-                field=zero_field(),
-                use_functorch=path == "functorch",
+                field=zero_field(path == "autograd"),
             )
         if path == "forward":
             c = calc(True)
@@ -612,8 +602,7 @@ def _run(cell: Cell) -> Tensor | dict[str, Tensor]:
             return calc(True).pol_deriv(
                 pos_grad(),
                 charge,
-                field=zero_field(),
-                use_functorch=path == "functorch",
+                field=zero_field(path == "autograd"),
             )
         if path == "forward":
             c = calc(True)

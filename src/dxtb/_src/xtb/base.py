@@ -23,8 +23,6 @@ Base class for xTB Hamiltonians.
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import torch
 from tad_mctc.exceptions import DeviceError, DtypeError
 from tad_mctc.ncoord import CNModel
@@ -146,9 +144,9 @@ class BaseHamiltonian(HamiltonianABC, TensorLike):
                 cn=cn,
             )
             if has_custom_cn and cn is None:
-                setup = replace(setup, cn=None)
+                setup = setup.replace(cn=None)
         elif has_custom_cn:
-            setup = replace(setup, cn=cn)
+            setup = setup.replace(cn=cn)
         self.setup = setup
         self.numbers = setup.numbers
         self.unique = setup.unique
@@ -319,5 +317,5 @@ class BaseHamiltonian(HamiltonianABC, TensorLike):
         if device is not None:
             obj.ihelp = self.ihelp.to(device=obj.device)
             if obj.setup is not None:
-                obj.setup = replace(obj.setup, ihelp=obj.ihelp)
+                obj.setup = obj.setup.replace(ihelp=obj.ihelp)
         return obj

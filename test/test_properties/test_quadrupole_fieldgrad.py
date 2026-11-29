@@ -80,12 +80,6 @@ def test_autograd_vs_numerical(name: str) -> None:
     assert pytest.approx(auto.cpu(), abs=1e-8) == via_get.cpu()
     assert pytest.approx(auto.cpu(), abs=1e-8) == via_sys.cpu()
 
-    calc_ft, fg_ft = _calc(numbers, dd, grad=True)
-    quad_ft = calc_ft.quadrupole(
-        positions, field_grad=fg_ft, use_functorch=True
-    ).detach()
-    assert pytest.approx(auto.cpu(), abs=1e-8) == quad_ft.cpu()
-
     calc, fg = _calc(numbers, dd, grad=False)
     num = calc.quadrupole_numerical(positions, field_grad=fg, step_size=1e-4)
 
@@ -164,11 +158,12 @@ def test_requires_field_gradient() -> None:
         calc.quadrupole_numerical(positions)
 
 
-def test_requires_grad() -> None:
+def test_no_requires_grad_needed_under_torch_func() -> None:
     dd: DD = {"dtype": torch.double, "device": DEVICE}
     numbers = samples["H2O"]["numbers"].to(DEVICE)
     positions = samples["H2O"]["positions"].to(**dd)
 
     calc, fg = _calc(numbers, dd, grad=False)
-    with pytest.raises(RuntimeError, match="requires_grad"):
-        calc.quadrupole(positions, field_grad=fg)
+    quad = calc.quadrupole(positions, field_grad=fg)
+    assert quad.shape == (6,)
+    assert torch.isfinite(quad).all()

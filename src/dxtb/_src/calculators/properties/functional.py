@@ -14,65 +14,17 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Pure functional 1st, 2nd, and 3rd order property evaluators (B8a/B8b/E8).
-
-All functions in this module operate on immutable
-:class:`~dxtb._src.calculators.model.System` and
-:class:`~dxtb._src.calculators.model.Model` values via :mod:`torch.func`
-transforms without mutating or resetting component caches.
-
-Conventions and Units
----------------------
-All evaluators use atomic units (Hartree ``Eh``, Bohr ``a0``, elementary charge
-``e``) and match the sign and packing conventions of
-:class:`~dxtb._src.calculators.types.autograd.AutogradCalculator`:
-
-- ``system_energy``: Scalar total energy :math:`E` in :math:`\\text{E}_\\text{h}`
-  (includes the Mermin electronic free-energy term :math:`F_\\text{el} = -T S_\\text{el}`
-  by default when ``include_free_energy=True``).
-- ``system_forces``: Nuclear forces :math:`F = -\\partial E / \\partial R` in
-  :math:`\\text{E}_\\text{h}/\\text{a}_0`, shape ``(nat, 3)``.
-- ``system_hessian``: Nuclear Hessian :math:`H = \\partial^2 E / \\partial R^2`
-  in :math:`\\text{E}_\\text{h}/\\text{a}_0^2`, shape ``(nat, 3, nat, 3)`` or
-  ``(3*nat, 3*nat)`` when ``matrix=True``.
-- ``system_dipole``: Electric dipole moment :math:`\\mu = -\\partial E / \\partial F`
-  in :math:`\\text{e}\\cdot\\text{a}_0`, shape ``(3,)``.
-- ``system_quadrupole``: Traceless electric quadrupole moment
-  :math:`\\Theta_{ij} = -3\\,\\partial E / \\partial G_{ij}` in
-  :math:`\\text{e}\\cdot\\text{a}_0^2`, packed in lower-triangular order
-  ``(xx, yx, yy, zx, zy, zz)`` of shape ``(6,)``.
-- ``system_polarizability``: Static dipole polarizability
-  :math:`\\alpha = \\partial \\mu / \\partial F = -\\partial^2 E / \\partial F^2`
-  in :math:`\\text{a}_0^3`, shape ``(3, 3)``.
-- ``system_dipole_deriv``: Cartesian dipole derivative
-  :math:`\\mu' = \\partial \\mu / \\partial R = -\\partial^2 E / (\\partial F \\partial R)`
-  in :math:`\\text{e}`, shape ``(3, nat, 3)``.
-- ``system_pol_deriv``: Cartesian polarizability derivative
-  :math:`\\chi = \\partial \\alpha / \\partial R = -\\partial^3 E / (\\partial F^2 \\partial R)`
-  in :math:`\\text{a}_0^2`, shape ``(3, 3, nat, 3)``.
-- ``system_hyperpolarizability``: Static first hyperpolarizability
-  :math:`\\beta = \\partial \\alpha / \\partial F = -\\partial^3 E / \\partial F^3`
-  in :math:`\\text{a}_0^5 / \\text{e}`, shape ``(3, 3, 3)``.
-- ``system_third_order_directional``: Third directional nuclear energy
-  derivative :math:`D^3 E(R)[v_1, v_2, v_3]`, scalar ``()``.
-- ``system_parameter_force_jacobian``: Mixed parameter-force Jacobian
-  :math:`\\partial F(R, \\theta) / \\partial \\theta = -\\partial^2 E(R, \\theta) / (\\partial R \\partial \\theta)`.
-- ``system_bond_orders``: Wiberg bond order matrix (unitless), shape ``(nat, nat)``.
-- ``system_vibration``, ``system_ir``, ``system_raman``: Eager spectroscopic
-  analyzers returning :class:`VibResult`, :class:`IRResult` (``ints`` convertible
-  to ``km/mol``), and :class:`RamanResult` (``ints`` convertible to ``A^4/amu``).
-  Physical normal-mode interpretation requires a stationary (equilibrium)
-  geometry where :math:`\\partial E / \\partial R = 0`; because :func:`vib_analysis`
-  uses data-dependent linearity detection, rank thresholding, QR projection, and
-  eigendecomposition, these three spectroscopic wrappers are eager single-System
-  post-processors over the transform-compatible derivative tensors.
-"""
+"""Pure functional 1st, 2nd, and 3rd order ``torch.func`` property evaluators."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
+from typing import TYPE_CHECKING
 
 import torch
+import torch.nn.functional as F
 
 from dxtb._src.calculators.model import Model, ModelParameterNode, System
 from dxtb._src.calculators.properties.vibration import (
@@ -87,7 +39,13 @@ from dxtb._src.constants import defaults
 from dxtb._src.typing import Tensor
 from dxtb._src.wavefunction.wiberg import get_bond_order
 
+if TYPE_CHECKING:
+    from dxtb._src.calculators.batch import BatchPlan
+
 __all__ = [
+    "batch_ir_from_tensors",
+    "batch_raman_from_tensors",
+    "batch_vibration_from_hessian",
     "system_bond_orders",
     "system_dipole",
     "system_dipole_deriv",
@@ -105,94 +63,72 @@ __all__ = [
     "system_vibration",
 ]
 
+Scalar = Tensor | float | int
 
-def _default_field(positions: Tensor, field: Tensor | None) -> Tensor:
+
+def _f0(pos: Tensor, field: Tensor | None) -> Tensor:
     return (
-        positions.new_zeros((3,))
+        pos.new_zeros((3,))
         if field is None
-        else field.to(device=positions.device, dtype=positions.dtype)
+        else field.to(pos.device, pos.dtype)
     )
 
 
-def _default_field_grad(positions: Tensor, field_grad: Tensor | None) -> Tensor:
-    return (
-        positions.new_zeros((3, 3))
-        if field_grad is None
-        else field_grad.to(device=positions.device, dtype=positions.dtype)
-    )
+def _g0(pos: Tensor, fg: Tensor | None) -> Tensor:
+    return pos.new_zeros((3, 3)) if fg is None else fg.to(pos.device, pos.dtype)
 
 
 def system_energy(
     system: System,
     positions: Tensor,
-    chrg: Tensor | float | int = defaults.CHRG,
-    spin: Tensor | float | int | None = defaults.SPIN,
+    chrg: Scalar = defaults.CHRG,
+    spin: Scalar | None = defaults.SPIN,
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
     *,
     include_free_energy: bool = True,
 ) -> Tensor:
-    """Return the scalar total energy of ``system`` at ``positions``.
-
-    Note: ``Result.energy`` already includes ``Result.fenergy`` (the Mermin
-    electronic free-energy contribution ``-T * S_el``). Setting
-    ``include_free_energy=False`` subtracts ``Result.fenergy`` to return the
-    internal energy ``E_classical + E_scf``.
-    """
-    res = system.singlepoint(
-        positions, chrg=chrg, spin=spin, field=field, field_grad=field_grad
-    )
+    """Return the scalar total energy of ``system`` at ``positions``."""
+    res = system.singlepoint(positions, chrg, spin, field, field_grad)
     if not include_free_energy and res.fenergy is not None:
         return (res.energy - res.fenergy).sum(-1)
     return res.energy.sum(-1)
 
 
+_GRAD_E_POS = torch.func.grad(system_energy, argnums=1)
+_HESS_E_POS = torch.func.jacrev(_GRAD_E_POS, argnums=1)
+_JAC_E_FIELD = torch.func.jacrev(system_energy, argnums=4)
+_JAC_E_FGRAD = torch.func.jacrev(system_energy, argnums=5)
+
+
 def system_forces(
     system: System,
     positions: Tensor,
-    chrg: Tensor | float | int = defaults.CHRG,
-    spin: Tensor | float | int | None = defaults.SPIN,
+    chrg: Scalar = defaults.CHRG,
+    spin: Scalar | None = defaults.SPIN,
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Tensor:
     """Return nuclear forces ``-dE/dR`` of shape ``(nat, 3)`` via ``torch.func``."""
-
-    def energy_fn(pos: Tensor) -> Tensor:
-        return system_energy(
-            system,
-            pos,
-            chrg=chrg,
-            spin=spin,
-            field=field,
-            field_grad=field_grad,
-        )
-
-    return -torch.func.grad(energy_fn)(positions).contiguous()
+    return (
+        -_GRAD_E_POS(system, positions, chrg, spin, field, field_grad)
+    ).contiguous()
 
 
 def system_hessian(
     system: System,
     positions: Tensor,
-    chrg: Tensor | float | int = defaults.CHRG,
-    spin: Tensor | float | int | None = defaults.SPIN,
+    chrg: Scalar = defaults.CHRG,
+    spin: Scalar | None = defaults.SPIN,
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
     *,
     matrix: bool = False,
 ) -> Tensor:
-    """Return the nuclear Hessian ``d^2E/dR^2`` via ``jacfwd(grad(E))``."""
-
-    def energy_fn(pos: Tensor) -> Tensor:
-        return system_energy(
-            system,
-            pos,
-            chrg=chrg,
-            spin=spin,
-            field=field,
-            field_grad=field_grad,
-        )
-
-    hess = torch.func.jacfwd(torch.func.grad(energy_fn))(positions).contiguous()
+    """Return nuclear Hessian ``d^2E/dR^2`` via ``jacrev(grad(E))``."""
+    hess = _HESS_E_POS(
+        system, positions, chrg, spin, field, field_grad
+    ).contiguous()
     if matrix:
         dof = int(positions.shape[-2]) * 3
         return hess.reshape(*positions.shape[:-2], dof, dof)
@@ -202,145 +138,122 @@ def system_hessian(
 def system_dipole(
     system: System,
     positions: Tensor,
-    chrg: Tensor | float | int = defaults.CHRG,
-    spin: Tensor | float | int | None = defaults.SPIN,
+    chrg: Scalar = defaults.CHRG,
+    spin: Scalar | None = defaults.SPIN,
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Tensor:
     """Return electric dipole moment ``-dE/dF`` of shape ``(3,)``."""
-    f0 = _default_field(positions, field)
-
-    def energy_of_field(f: Tensor) -> Tensor:
-        return system_energy(
-            system,
-            positions,
-            chrg=chrg,
-            spin=spin,
-            field=f,
-            field_grad=field_grad,
-        )
-
-    return -torch.func.jacrev(energy_of_field)(f0).contiguous()
+    f = _f0(positions, field)
+    return (
+        -_JAC_E_FIELD(system, positions, chrg, spin, f, field_grad)
+    ).contiguous()
 
 
 def system_quadrupole(
     system: System,
     positions: Tensor,
-    chrg: Tensor | float | int = defaults.CHRG,
-    spin: Tensor | float | int | None = defaults.SPIN,
+    chrg: Scalar = defaults.CHRG,
+    spin: Scalar | None = defaults.SPIN,
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Tensor:
-    """Return packed lower-triangular electric quadrupole ``-3 dE/dG`` of shape ``(6,)``."""
-    g0 = _default_field_grad(positions, field_grad)
-
-    def energy_of_fgrad(g: Tensor) -> Tensor:
-        return system_energy(
-            system,
-            positions,
-            chrg=chrg,
-            spin=spin,
-            field=field,
-            field_grad=g,
-        )
-
-    deriv = torch.func.jacrev(energy_of_fgrad)(g0)
+    """Return packed electric quadrupole ``-3 dE/dG`` of shape ``(6,)``."""
+    g = _g0(positions, field_grad)
+    deriv = _JAC_E_FGRAD(system, positions, chrg, spin, field, g)
     rows, cols = torch.tril_indices(3, 3, device=deriv.device).unbind()
     return (-3.0 * deriv[..., rows, cols]).contiguous()
+
+
+_JAC_DIP_FIELD = torch.func.jacrev(system_dipole, argnums=4)
+_JAC_DIP_POS = torch.func.jacrev(system_dipole, argnums=1)
 
 
 def system_polarizability(
     system: System,
     positions: Tensor,
-    chrg: Tensor | float | int = defaults.CHRG,
-    spin: Tensor | float | int | None = defaults.SPIN,
+    chrg: Scalar = defaults.CHRG,
+    spin: Scalar | None = defaults.SPIN,
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Tensor:
-    """Return static electric polarizability ``-d^2E/dF^2`` of shape ``(3, 3)``."""
-    f0 = _default_field(positions, field)
-
-    def dipole_of_field(f: Tensor) -> Tensor:
-        return system_dipole(
-            system,
-            positions,
-            chrg=chrg,
-            spin=spin,
-            field=f,
-            field_grad=field_grad,
-        )
-
-    return torch.func.jacfwd(dipole_of_field)(f0).contiguous()
+    """Return static polarizability ``-d^2E/dF^2`` of shape ``(3, 3)``."""
+    f = _f0(positions, field)
+    return _JAC_DIP_FIELD(
+        system, positions, chrg, spin, f, field_grad
+    ).contiguous()
 
 
 def system_dipole_deriv(
     system: System,
     positions: Tensor,
-    chrg: Tensor | float | int = defaults.CHRG,
-    spin: Tensor | float | int | None = defaults.SPIN,
+    chrg: Scalar = defaults.CHRG,
+    spin: Scalar | None = defaults.SPIN,
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Tensor:
     """Return Cartesian dipole derivative ``d(mu)/dR`` of shape ``(3, nat, 3)``."""
+    return _JAC_DIP_POS(
+        system, positions, chrg, spin, field, field_grad
+    ).contiguous()
 
-    def dipole_of_pos(pos: Tensor) -> Tensor:
-        return system_dipole(
-            system,
-            pos,
-            chrg=chrg,
-            spin=spin,
-            field=field,
-            field_grad=field_grad,
-        )
 
-    return torch.func.jacrev(dipole_of_pos)(positions).contiguous()
+_JAC_POL_POS = torch.func.jacrev(system_polarizability, argnums=1)
+_JAC_POL_FIELD = torch.func.jacrev(system_polarizability, argnums=4)
 
 
 def system_pol_deriv(
     system: System,
     positions: Tensor,
-    chrg: Tensor | float | int = defaults.CHRG,
-    spin: Tensor | float | int | None = defaults.SPIN,
+    chrg: Scalar = defaults.CHRG,
+    spin: Scalar | None = defaults.SPIN,
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Tensor:
     """Return Cartesian polarizability derivative ``d(alpha)/dR`` of shape ``(3, 3, nat, 3)``."""
-
-    def pol_of_pos(pos: Tensor) -> Tensor:
-        return system_polarizability(
-            system,
-            pos,
-            chrg=chrg,
-            spin=spin,
-            field=field,
-            field_grad=field_grad,
-        )
-
-    return torch.func.jacrev(pol_of_pos)(positions).contiguous()
+    return _JAC_POL_POS(
+        system, positions, chrg, spin, field, field_grad
+    ).contiguous()
 
 
 def system_hyperpolarizability(
     system: System,
     positions: Tensor,
-    chrg: Tensor | float | int = defaults.CHRG,
-    spin: Tensor | float | int | None = defaults.SPIN,
+    chrg: Scalar = defaults.CHRG,
+    spin: Scalar | None = defaults.SPIN,
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Tensor:
-    """Return static first hyperpolarizability ``beta = -d^3E/dF^3`` of shape ``(3, 3, 3)``."""
-    f0 = _default_field(positions, field)
+    """Return static first hyperpolarizability ``-d^3E/dF^3`` of shape ``(3, 3, 3)``."""
+    f = _f0(positions, field)
+    return _JAC_POL_FIELD(
+        system, positions, chrg, spin, f, field_grad
+    ).contiguous()
 
-    def pol_of_field(f: Tensor) -> Tensor:
-        return system_polarizability(
-            system,
-            positions,
-            chrg=chrg,
-            spin=spin,
-            field=f,
-            field_grad=field_grad,
-        )
 
-    return torch.func.jacfwd(pol_of_field)(f0).contiguous()
+def _grad_energy_pos(
+    pos: Tensor,
+    *,
+    system: System,
+    chrg: Scalar,
+    spin: Scalar | None,
+    field: Tensor | None,
+    field_grad: Tensor | None,
+) -> Tensor:
+    """Evaluate nuclear energy gradient ``dE/dR`` at ``pos``."""
+    return _GRAD_E_POS(system, pos, chrg, spin, field, field_grad)
+
+
+def _hvp_contraction(
+    pos: Tensor,
+    *,
+    grad_fn: Callable[[Tensor], Tensor],
+    d2: Tensor,
+    d3: Tensor,
+) -> Tensor:
+    """Contract Hessian-vector product along ``d2`` with ``d3``."""
+    _, hvp = torch.func.jvp(grad_fn, (pos,), (d2,))
+    return (hvp * d3).sum()
 
 
 def system_third_order_directional(
@@ -349,30 +262,23 @@ def system_third_order_directional(
     v1: Tensor,
     v2: Tensor | None = None,
     v3: Tensor | None = None,
-    chrg: Tensor | float | int = defaults.CHRG,
-    spin: Tensor | float | int | None = defaults.SPIN,
+    chrg: Scalar = defaults.CHRG,
+    spin: Scalar | None = defaults.SPIN,
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Tensor:
     """Return the third directional energy derivative along ``(v1, v2, v3)``."""
-    d2 = v1 if v2 is None else v2
-    d3 = v1 if v3 is None else v3
-
-    def energy_fn(pos: Tensor) -> Tensor:
-        return system_energy(
-            system,
-            pos,
-            chrg=chrg,
-            spin=spin,
-            field=field,
-            field_grad=field_grad,
-        )
-
-    def hvp_contraction(pos: Tensor) -> Tensor:
-        _, hvp = torch.func.jvp(torch.func.grad(energy_fn), (pos,), (d2,))
-        return (hvp * d3).sum()
-
-    _, third = torch.func.jvp(hvp_contraction, (positions,), (v1,))
+    d2, d3 = (v1 if v2 is None else v2), (v1 if v3 is None else v3)
+    grad_fn = partial(
+        _grad_energy_pos,
+        system=system,
+        chrg=chrg,
+        spin=spin,
+        field=field,
+        field_grad=field_grad,
+    )
+    hvp_fn = partial(_hvp_contraction, grad_fn=grad_fn, d2=d2, d3=d3)
+    _, third = torch.func.jvp(hvp_fn, (positions,), (v1,))
     return third
 
 
@@ -381,52 +287,49 @@ def system_parameter_force_jacobian(
     numbers: Tensor,
     positions: Tensor,
     parameter_key: str,
-    chrg: Tensor | float | int = defaults.CHRG,
-    spin: Tensor | float | int | None = defaults.SPIN,
+    chrg: Scalar = defaults.CHRG,
+    spin: Scalar | None = defaults.SPIN,
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Tensor:
     """Return mixed parameter-force Jacobian ``dF(R, theta)/d(theta)``."""
-    base_tree = model.parameter_tree
-    if parameter_key not in base_tree.parameters.params:
+    btree = model.parameter_tree
+    if parameter_key not in btree.parameters.params:
         raise KeyError(
             f"Parameter key '{parameter_key}' not found in Model.parameter_tree."
         )
-    base_param = base_tree.parameters.params[parameter_key]
+    bparam = btree.parameters.params[parameter_key]
 
-    def forces_of_param(param_val: Tensor) -> Tensor:
-        updated = dict(base_tree.parameters.params)
-        updated[parameter_key] = param_val
+    def forces_of_param(pval: Tensor) -> Tensor:
+        upd = {**btree.parameters.params, parameter_key: pval}
+        pnode = replace(btree.parameters, params=upd)
         tree = ModelParameterNode(
-            parameters=replace(base_tree.parameters, params=updated),
-            config=base_tree.config,
-            auto_int_level=base_tree.auto_int_level,
+            parameters=pnode,
+            config=btree.config,
+            auto_int_level=btree.auto_int_level,
         )
-        sys = model.setup_functional(numbers, tree)
         return system_forces(
-            sys,
+            model.setup_functional(numbers, tree),
             positions,
-            chrg=chrg,
-            spin=spin,
-            field=field,
-            field_grad=field_grad,
+            chrg,
+            spin,
+            field,
+            field_grad,
         )
 
-    return torch.func.jacfwd(forces_of_param)(base_param).contiguous()
+    return torch.func.jacfwd(forces_of_param)(bparam).contiguous()
 
 
 def system_bond_orders(
     system: System,
     positions: Tensor,
-    chrg: Tensor | float | int = defaults.CHRG,
-    spin: Tensor | float | int | None = defaults.SPIN,
+    chrg: Scalar = defaults.CHRG,
+    spin: Scalar | None = defaults.SPIN,
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Tensor:
     """Return the Wiberg bond order matrix ``(nat, nat)``."""
-    res = system.singlepoint(
-        positions, chrg=chrg, spin=spin, field=field, field_grad=field_grad
-    )
+    res = system.singlepoint(positions, chrg, spin, field, field_grad)
     if res.overlap is None or res.density is None:
         raise RuntimeError("Bond orders require overlap and density matrices.")
     return get_bond_order(res.overlap, res.density, system.ihelp)
@@ -435,8 +338,8 @@ def system_bond_orders(
 def system_vibration(
     system: System,
     positions: Tensor,
-    chrg: Tensor | float | int = defaults.CHRG,
-    spin: Tensor | float | int | None = defaults.SPIN,
+    chrg: Scalar = defaults.CHRG,
+    spin: Scalar | None = defaults.SPIN,
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
     *,
@@ -444,15 +347,7 @@ def system_vibration(
     project_rotational: bool = True,
 ) -> VibResult:
     """Perform vibrational analysis purely via ``System`` transforms."""
-    hess = system_hessian(
-        system,
-        positions,
-        chrg=chrg,
-        spin=spin,
-        field=field,
-        field_grad=field_grad,
-        matrix=False,
-    )
+    hess = system_hessian(system, positions, chrg, spin, field, field_grad)
     return vib_analysis(
         system.numbers,
         positions,
@@ -465,42 +360,34 @@ def system_vibration(
 def system_ir(
     system: System,
     positions: Tensor,
-    chrg: Tensor | float | int = defaults.CHRG,
-    spin: Tensor | float | int | None = defaults.SPIN,
+    chrg: Scalar = defaults.CHRG,
+    spin: Scalar | None = defaults.SPIN,
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
     *,
     project_translational: bool = True,
     project_rotational: bool = True,
 ) -> IRResult:
-    """Calculate IR frequencies and intensities without mutable cache resets."""
-    vib_res = system_vibration(
+    """Calculate IR frequencies and intensities purely via ``System`` transforms."""
+    vr = system_vibration(
         system,
         positions,
-        chrg=chrg,
-        spin=spin,
-        field=field,
-        field_grad=field_grad,
+        chrg,
+        spin,
+        field,
+        field_grad,
         project_translational=project_translational,
         project_rotational=project_rotational,
     )
-    dmu_dr = system_dipole_deriv(
-        system,
-        positions,
-        chrg=chrg,
-        spin=spin,
-        field=field,
-        field_grad=field_grad,
-    )
-    intensities = ir_ints(dmu_dr, vib_res.modes)
-    return IRResult(vib_res.freqs, intensities)
+    dmu = system_dipole_deriv(system, positions, chrg, spin, field, field_grad)
+    return IRResult(vr.freqs, ir_ints(dmu, vr.modes))
 
 
 def system_raman(
     system: System,
     positions: Tensor,
-    chrg: Tensor | float | int = defaults.CHRG,
-    spin: Tensor | float | int | None = defaults.SPIN,
+    chrg: Scalar = defaults.CHRG,
+    spin: Scalar | None = defaults.SPIN,
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
     *,
@@ -508,23 +395,98 @@ def system_raman(
     project_rotational: bool = True,
 ) -> RamanResult:
     """Calculate Raman frequencies, intensities, and depolarization ratios."""
-    vib_res = system_vibration(
+    vr = system_vibration(
         system,
         positions,
-        chrg=chrg,
-        spin=spin,
-        field=field,
-        field_grad=field_grad,
+        chrg,
+        spin,
+        field,
+        field_grad,
         project_translational=project_translational,
         project_rotational=project_rotational,
     )
-    da_dr = system_pol_deriv(
-        system,
-        positions,
-        chrg=chrg,
-        spin=spin,
-        field=field,
-        field_grad=field_grad,
+    da = system_pol_deriv(system, positions, chrg, spin, field, field_grad)
+    ints, depol = raman_ints_depol(da, vr.modes)
+    return RamanResult(vr.freqs, ints, depol)
+
+
+def _pad_1d(items: list[Tensor], width: int) -> Tensor:
+    return torch.stack(
+        [
+            F.pad(t, (0, width - t.shape[-1])) if t.shape[-1] < width else t
+            for t in items
+        ]
     )
-    intensities, depol = raman_ints_depol(da_dr, vib_res.modes)
-    return RamanResult(vib_res.freqs, intensities, depol)
+
+
+def batch_vibration_from_hessian(
+    plan: BatchPlan,
+    positions: Tensor,
+    hessian: Tensor,
+    *,
+    project_translational: bool = True,
+    project_rotational: bool = True,
+) -> VibResult:
+    """Run ``vib_analysis`` for 1D or right-padded 2D structures."""
+    kw = {
+        "project_translational": project_translational,
+        "project_rotational": project_rotational,
+    }
+    if not plan.is_batched:
+        return vib_analysis(plan.numbers, positions, hessian, **kw)
+    vrs = [
+        vib_analysis(
+            plan.lane_systems[b].numbers,
+            positions[b, : plan.nats[b]],
+            hessian[b, : plan.nats[b], :, : plan.nats[b], :],
+            **kw,
+        )
+        for b in range(plan.batch_size)
+    ]
+    mm, md = max(int(v.freqs.shape[-1]) for v in vrs), 3 * plan.max_nat
+    modes = torch.stack(
+        [
+            F.pad(
+                v.modes, (0, mm - v.modes.shape[-1], 0, md - v.modes.shape[-2])
+            )
+            for v in vrs
+        ]
+    )
+    return VibResult(_pad_1d([v.freqs for v in vrs], mm), modes)
+
+
+def batch_ir_from_tensors(
+    plan: BatchPlan, vr: VibResult, dmu: Tensor
+) -> IRResult:
+    """Compute IR intensities from 1D or batched ``VibResult`` and ``dmu_dr``."""
+    if not plan.is_batched:
+        return IRResult(vr.freqs, ir_ints(dmu, vr.modes))
+    mm = int(vr.freqs.shape[-1])
+    ints = [
+        ir_ints(
+            dmu[b, :, : plan.nats[b], :], vr.modes[b, : 3 * plan.nats[b], :]
+        )
+        for b in range(plan.batch_size)
+    ]
+    return IRResult(vr.freqs, _pad_1d(ints, mm))
+
+
+def batch_raman_from_tensors(
+    plan: BatchPlan, vr: VibResult, da: Tensor
+) -> RamanResult:
+    """Compute Raman intensities and depolarization ratios for 1D or 2D batches."""
+    if not plan.is_batched:
+        ints, depol = raman_ints_depol(da, vr.modes)
+        return RamanResult(vr.freqs, ints, depol)
+    mm = int(vr.freqs.shape[-1])
+    ps = [
+        raman_ints_depol(
+            da[b, :, :, : plan.nats[b], :], vr.modes[b, : 3 * plan.nats[b], :]
+        )
+        for b in range(plan.batch_size)
+    ]
+    return RamanResult(
+        vr.freqs,
+        _pad_1d([p[0] for p in ps], mm),
+        _pad_1d([p[1] for p in ps], mm),
+    )

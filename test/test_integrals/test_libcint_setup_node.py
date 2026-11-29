@@ -910,9 +910,6 @@ def test_cuda_system_with_cpu_libcint_and_native_pytorch_no_index_transfer(
     # Verify ownership and residency on CUDA.
     for calc in (calc_pt, calc_lc):
         assert calc.system.ihelp.device == cuda_device
-        assert calc.system.exact_core is not None
-        assert calc.system.exact_core.index is calc.system.ihelp
-        assert calc.system.exact_core.index.device == cuda_device
         assert calc.system.integral_setup is not None
         assert calc.system.integral_setup.logical_device == cuda_device
     assert calc_pt.system.integral_setup.pytorch is not None
