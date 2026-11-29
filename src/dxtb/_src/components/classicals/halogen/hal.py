@@ -24,8 +24,10 @@ This module implements the halogen bond correction class. The
 
 The numbers-dependent data is gathered once into a :class:`HalogenSetup`
 (:func:`setup_halogen`); :func:`halogen_energy` then evaluates the energy
-for given positions. All tensors have a fixed shape, i.e., halogen-base pairs
-and nearest neighbors are selected with masks instead of index lists.
+for given positions. Only the rows of the halogen atoms are evaluated, which
+makes the cost proportional to the number of halogens times the number of
+atoms. All tensors have a fixed shape, i.e., halogen-base pairs and nearest
+neighbors are selected with masks instead of index lists.
 """
 
 from __future__ import annotations
@@ -85,6 +87,13 @@ class HalogenSetup(Node):
     base_mask: Tensor = child(keep_dtype=True)
     """Base atoms (shape: ``(..., nat)``)."""
 
+    halogen_index: Tensor = child(keep_dtype=True)
+    """
+    Indices of the halogen atoms (shape: ``(..., nhal)``). In a padded batch,
+    structures with fewer halogens are filled up with distinct non-halogen
+    atoms, which ``halogen_mask`` marks as inactive.
+    """
+
 
 def setup_halogen(
     halogen: Halogen, numbers: Tensor, ihelp: IndexHelper
@@ -114,6 +123,11 @@ def setup_halogen(
     for atomic_number in halogen.bases:
         base_mask = base_mask | (numbers == atomic_number)
 
+    # Sorting puts the halogens first, followed by all other atoms, so the
+    # first `nhal` entries are the halogens (and distinct filler atoms).
+    nhal = int(halogen_mask.sum(-1).max())
+    order = torch.argsort((~halogen_mask).to(torch.int8), dim=-1, stable=True)
+
     radii = ATOMIC_RADII(device=halogen.device, dtype=halogen.dtype)[numbers]
 
     return HalogenSetup(
@@ -124,6 +138,7 @@ def setup_halogen(
         cutoff=halogen.cutoff.clone(),
         halogen_mask=halogen_mask,
         base_mask=base_mask,
+        halogen_index=order[..., :nhal],
     )
 
 
@@ -147,8 +162,11 @@ def halogen_energy(setup: HalogenSetup, positions: Tensor) -> Tensor:
         Atomwise energy contributions from halogen bonds (shape:
         ``(..., nat)``). The energy of a pair is assigned to the halogen.
     """
-    # find all halogen-base pairs
-    pair_mask = setup.halogen_mask.unsqueeze(-1) & setup.base_mask.unsqueeze(-2)
+    index = setup.halogen_index
+    is_halogen = setup.halogen_mask.gather(-1, index)
+
+    # find all halogen-base pairs (rows: halogens, columns: all atoms)
+    pair_mask = is_halogen.unsqueeze(-1) & setup.base_mask.unsqueeze(-2)
 
     # Return if no pairs are present. The zero is built from all inputs, which
     # keeps the shape and the gradients (all zero) for positions and
@@ -162,28 +180,27 @@ def halogen_energy(setup: HalogenSetup, positions: Tensor) -> Tensor:
             + setup.cutoff
         )
 
-    # squared distances between all atoms (delta[x, j] points from x to j)
-    delta = positions.unsqueeze(-3) - positions.unsqueeze(-2)
+    # squared distances from the halogens to all atoms (delta[x, j] points
+    # from halogen x to atom j)
+    xpos = _gather_positions(positions, index)
+    delta = positions.unsqueeze(-3) - xpos.unsqueeze(-2)
     r2 = torch.sum(delta * delta, dim=-1)
 
     # find nearest neighbor of halogen (skipping padding and atoms at the
     # same position as the halogen, including the halogen itself)
     neighbor_mask = (
-        setup.halogen_mask.unsqueeze(-1)
+        is_halogen.unsqueeze(-1)
         & (setup.numbers != 0).unsqueeze(-2)
         & (r2 > 0.0)
     )
-    nearest = _nearest_neighbor(neighbor_mask, r2)
-    knear = torch.gather(
-        positions, -2, nearest.unsqueeze(-1).expand(*nearest.shape, 3)
-    )
+    knear = _gather_positions(positions, _nearest_neighbor(neighbor_mask, r2))
 
     # Only pairs within the cutoff contribute. Unity distances for all other
     # pairs avoid divisions by zero (and NaN gradients) in masked elements.
     active = pair_mask & (r2 <= setup.cutoff.square())
     d2xj = torch.where(active, r2, torch.ones_like(r2))  # distance hal-acc
 
-    dxk = knear - positions
+    dxk = knear - xpos
     d2xk = torch.sum(dxk * dxk, dim=-1)  # distance hal-neighbor
     d2xk = torch.where(neighbor_mask.any(-1), d2xk, torch.ones_like(d2xk))
 
@@ -194,7 +211,8 @@ def halogen_energy(setup: HalogenSetup, positions: Tensor) -> Tensor:
     xy = torch.sqrt(d2xk.unsqueeze(-1) * d2xj)
 
     # Lennard-Jones like potential
-    r0xj = setup.atomic_radii.unsqueeze(-1) + setup.atomic_radii.unsqueeze(-2)
+    xradii = setup.atomic_radii.gather(-1, index)
+    r0xj = xradii.unsqueeze(-1) + setup.atomic_radii.unsqueeze(-2)
     lj6 = torch.pow(r0xj / rxj, 6.0)
     lj12 = torch.pow(lj6, 2.0)
     lj = (lj12 - setup.damp * lj6) / (1.0 + lj12)
@@ -205,27 +223,54 @@ def halogen_energy(setup: HalogenSetup, positions: Tensor) -> Tensor:
     # angle-dependent damping function
     fdamp = torch.pow(0.5 - 0.25 * cosa, 6.0)
 
+    xbond = setup.xbond.gather(-1, index)
     energies = torch.where(
-        active, lj * fdamp * setup.xbond.unsqueeze(-1), torch.zeros_like(lj)
+        active, lj * fdamp * xbond.unsqueeze(-1), torch.zeros_like(lj)
     )
-    return torch.sum(energies, dim=-1)
+
+    # assign the energy of every halogen row to its atom
+    return torch.zeros_like(setup.xbond).scatter_add(
+        -1, index, torch.sum(energies, dim=-1)
+    )
 
 
-def _nearest_neighbor(neighbor_mask: Tensor, r2: Tensor) -> Tensor:
+def _gather_positions(positions: Tensor, index: Tensor) -> Tensor:
     """
-    Index of the nearest allowed neighbor of every atom.
+    Select the positions of the given atoms.
 
     Parameters
     ----------
-    neighbor_mask : Tensor
-        Allowed neighbors (shape: ``(..., nat, nat)``).
-    r2 : Tensor
-        Squared distances between all atoms (shape: ``(..., nat, nat)``).
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+    index : Tensor
+        Atom indices (shape: ``(..., n)``).
 
     Returns
     -------
     Tensor
-        Index of the nearest neighbor (shape: ``(..., nat)``). Atoms without
+        Cartesian coordinates of the selected atoms (shape: ``(..., n, 3)``).
+    """
+    return torch.gather(
+        positions, -2, index.unsqueeze(-1).expand(*index.shape, 3)
+    )
+
+
+def _nearest_neighbor(neighbor_mask: Tensor, r2: Tensor) -> Tensor:
+    """
+    Index of the nearest allowed neighbor of every row atom.
+
+    Parameters
+    ----------
+    neighbor_mask : Tensor
+        Allowed neighbors (shape: ``(..., n, nat)``).
+    r2 : Tensor
+        Squared distances from the row atoms to all atoms (shape:
+        ``(..., n, nat)``).
+
+    Returns
+    -------
+    Tensor
+        Index of the nearest neighbor (shape: ``(..., n)``). Rows without
         allowed neighbors get index 0.
     """
     masked_r2 = torch.where(neighbor_mask, r2, torch.full_like(r2, torch.inf))

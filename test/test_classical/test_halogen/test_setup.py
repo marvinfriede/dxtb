@@ -107,7 +107,9 @@ def test_setup_is_frozen_and_contains_only_structural_values() -> None:
         "cutoff",
         "halogen_mask",
         "base_mask",
+        "halogen_index",
     }
+    assert setup.halogen_index.tolist() == [0, 1]
     assert setup.halogen_mask.dtype == torch.bool
     assert setup.base_mask.dtype == torch.bool
     assert not any(
