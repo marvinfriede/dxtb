@@ -16,11 +16,17 @@
 # limitations under the License.
 """
 Isotropic Electrostatics: Class
-==============================
+===============================
 
 This module implements the isotropic electrostatics class. The
 :class:`dxtb.components.IES` class is constructed similar to the
 :class:`dxtb.components.Halogen` class.
+
+The isotropic electrostatics (IES) is the electrostatic energy of atomic
+charges from the electronegativity equilibration (EEQ) model, which depend on
+the coordination numbers. The numbers-dependent data is gathered once into an
+:class:`IESSetup` (:func:`setup_ies`); :func:`ies_energy` then solves the EEQ
+model for given positions and total charge.
 """
 
 from __future__ import annotations
@@ -54,52 +60,67 @@ LABEL_IES = "IES"
 """Label for the :class:`.IES` component, coinciding with the class name."""
 
 
-def _resolve_cutoff(cutoff: Tensor | float | int) -> float:
-    """Resolve an IES coordination-number cutoff to a static Python float."""
-    if isinstance(cutoff, Tensor):
-        if cutoff.ndim != 0 and cutoff.numel() != 1:
-            raise ValueError(
-                "IES coordination-number cutoff must be a scalar value."
-            )
-        return float(cutoff.detach())
-    if isinstance(cutoff, (int, float)) and not isinstance(cutoff, bool):
-        return float(cutoff)
-    raise TypeError(
-        "IES coordination-number cutoff must be a scalar float or Tensor, "
-        f"got {type(cutoff).__name__}."
-    )
-
-
 class IESSetup(Node):
-    """Numbers- and parameter-derived data for one IES term.
+    """
+    Numbers-dependent data of the isotropic electrostatics.
 
-    ``EEQModel`` is an immutable tad-multicharge Node. Its ``solve`` method
-    constructs all geometry-dependent values locally and does not update the
-    model.
+    It only becomes useful if ``numbers`` remain unchanged and ``positions``
+    vary, i.e., during geometry optimization.
     """
 
     numbers: Tensor = child(keep_dtype=True)
+    """Atomic numbers for all atoms in the system (shape: ``(..., nat)``)."""
+
     eeq: EEQModel = child()
+    """
+    Electronegativity equilibration model. Solving it builds all
+    geometry-dependent values locally and leaves the model unchanged.
+    """
+
     rcov: Tensor = child()
+    """Covalent radii of all elements (indexed by atomic number)."""
+
     cutoff: float = context()
+    """Real space cutoff of the coordination number."""
+
     cn_max: Tensor = child()
+    """Maximum coordination number."""
+
     cn_kcn: Tensor = child()
+    """Steepness of the error-function counting function."""
 
 
 def setup_ies(ies: IES, numbers: Tensor) -> IESSetup:
-    """Gather all numbers-only IES values into immutable System setup."""
-    dd = ies.dd
+    """
+    Gather the numbers-dependent data for the energy calculation.
+
+    The setup owns copies of all parameters, so later changes to the
+    component do not change it.
+
+    Parameters
+    ----------
+    ies : IES
+        Isotropic electrostatics.
+    numbers : Tensor
+        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+
+    Returns
+    -------
+    IESSetup
+        Setup for the isotropic electrostatics.
+    """
     eeq = EEQModel(
-        chi=ies.chi.to(**dd).clone(),
-        kcn=ies.eeq_kcn.to(**dd).clone(),
-        eta=ies.eta.to(**dd).clone(),
-        rad=ies.rad.to(**dd).clone(),
+        chi=ies.chi.clone(),
+        kcn=ies.eeq_kcn.clone(),
+        eta=ies.eta.clone(),
+        rad=ies.rad.clone(),
     )
     return IESSetup(
         numbers=numbers,
         eeq=eeq,
         rcov=ies.rcov.clone(),
-        cutoff=_resolve_cutoff(ies.cutoff),
+        # A Python float: the coordination number applies it as a hard mask.
+        cutoff=float(ies.cutoff),
         cn_max=ies.cn_max.clone(),
         cn_kcn=ies.cn_kcn.clone(),
     )
@@ -112,23 +133,39 @@ def ies_energy(
     *,
     solve_mode: SolveMode = "schur",
 ) -> Tensor:
-    """Evaluate IES from frozen setup and explicit geometry/total charge."""
-    if positions.device != setup.numbers.device:
-        raise RuntimeError(
-            "IES setup and positions must be on the same device."
-        )
-    if positions.dtype != setup.rcov.dtype:
-        raise RuntimeError("IES setup and positions must have the same dtype.")
+    """
+    Calculate the isotropic electrostatics energy using the EEQ model.
 
+    Parameters
+    ----------
+    setup : IESSetup
+        Numbers-dependent data of the isotropic electrostatics.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+    charge : Tensor | float | int
+        Total charge of the system.
+    solve_mode : SolveMode, optional
+        Linear solver backend for the EEQ model. Defaults to ``"schur"``.
+
+    Returns
+    -------
+    Tensor
+        Atomwise isotropic electrostatics energy (shape: ``(..., nat)``).
+    """
     total_charge = any_to_tensor(
         charge, device=positions.device, dtype=positions.dtype
     )
+
+    # The setup may hold one structure for several geometries (e.g., the
+    # conformers of a molecule), so the numbers follow the positions' shape.
     numbers = setup.numbers.expand(positions.shape[:-1])
     structure = Structure(
         numbers=numbers,
         positions=positions,
         charge=structure_charge(total_charge, numbers),
     )
+
+    # coordination numbers with the error-function counting function
     cn_model = CNModel(
         count=partial(erf_count, kcn=setup.cn_kcn),
         cutoff=setup.cutoff,
@@ -136,6 +173,8 @@ def ies_energy(
         rcov=setup.rcov,
     )
     cn = cn_model(structure)
+
+    # EEQ charges and their electrostatic energy (only the energy is needed)
     _charges, energy = setup.eeq.solve(
         structure, cn, return_energy=True, solve_mode=solve_mode
     )
@@ -144,7 +183,8 @@ def ies_energy(
 
 class IES(Classical):
     """
-    Isotropic electrostatics (IES) Classical of a tight-binding Method.
+    Representation of the isotropic electrostatics (IES) component in a
+    tight-binding model.
     """
 
     chi: Tensor = child()
@@ -172,6 +212,7 @@ class IES(Classical):
     """Steepness of the erf counting function."""
 
     def _normalize(self) -> dict[str, Any]:
+        # scalar parameters may be given as Python numbers
         return {
             **super()._normalize(),
             **numbers_to_tensors(
@@ -184,19 +225,19 @@ class IES(Classical):
         self, numbers: Tensor, ihelp: IndexHelper | None = None, **_: Any
     ) -> IESSetup:
         """
-        Build fresh coordinate-independent data for the EEQ solve.
+        Store variables that are independent of the atomic positions.
 
         Parameters
         ----------
         numbers : Tensor
-            Atomic numbers of the Structure (shape: ``(natom,)``).
+            Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
         ihelp : IndexHelper | None
-            Helper class for indexing.
+            Helper class for indexing (not used).
 
         Returns
         -------
         IESSetup
-            Frozen setup containing coordinate-independent data.
+            Setup for the isotropic electrostatics.
         """
         return setup_ies(self, numbers)
 
@@ -216,21 +257,21 @@ class IES(Classical):
         Parameters
         ----------
         positions : Tensor
-            Atomic positions of the Structure (shape: ``(natom, 3)``).
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
         cache : IESSetup
-            Frozen coordinate-independent data for the EEQ solve.
+            Setup for the isotropic electrostatics.
         charge : Tensor | float | int | None
-            Total molecular charge. If None, the energy is not computed.
+            Total molecular charge. Required; ``None`` raises.
         solve_mode : SolveMode, optional
-            Linear solver backend for the EEQ solve. Defaults to ``"schur"``.
+            Linear solver backend for the EEQ model. Defaults to ``"schur"``.
 
         Returns
         -------
         Tensor
-            Isotropic electrostatics energy of the Structure (shape: ``()``).
+            Atomwise isotropic electrostatics energy (shape: ``(..., nat)``).
         """
         if not isinstance(cache, IESSetup):
-            raise TypeError(f"Setup in {self.label} is not of type 'IESSetup'.")
+            raise TypeError(f"Cache in {self.label} is not of type 'IESSetup'.")
         if charge is None:
             raise ValueError("Total molecular charge is required for IES.")
         return ies_energy(cache, positions, charge, solve_mode=solve_mode)
