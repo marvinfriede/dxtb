@@ -69,12 +69,9 @@ def test_single(
 
     ihelp = IndexHelper.from_numbers(numbers, _par)
     cache = rep.get_cache(numbers, ihelp)
-    e = rep.get_energy(positions, cache, atom_resolved=False)
-    atom_energy = rep.get_energy(positions, cache, atom_resolved=True)
+    e = rep.get_energy(positions, cache)
 
-    torch.testing.assert_close(atom_energy, 0.5 * e.sum(-1))
-
-    assert pytest.approx(ref.cpu(), abs=tol) == 0.5 * e.sum((-2, -1)).cpu()
+    assert pytest.approx(ref.cpu(), abs=tol) == e.sum(-1).cpu()
 
 
 # Every sample is already checked individually in `test_single`; the batched

@@ -34,7 +34,7 @@ from dxtb._src.components.classicals import (
     RepulsionSetup,
     new_repulsion,
 )
-from dxtb._src.components.classicals.repulsion.base import repulsion_energy
+from dxtb._src.components.classicals.repulsion import repulsion_energy
 from dxtb._src.param import Param
 from dxtb.config import Config
 
@@ -167,19 +167,8 @@ def test_core_repulsion_transforms_and_legacy_parity() -> None:
     torch.testing.assert_close(jacobian, core_pos_grad.detach())
 
     pos_batch = torch.stack((positions, positions + 0.01))
-    vmapped = vmap(
-        lambda pos: repulsion_energy(
-            pos, core.mask, core.arep, core.kexp, core.zeff, core.cutoff
-        )
-    )(pos_batch)
-    expected = torch.stack(
-        [
-            repulsion_energy(
-                pos, core.mask, core.arep, core.kexp, core.zeff, core.cutoff
-            )
-            for pos in pos_batch
-        ]
-    )
+    vmapped = vmap(lambda pos: repulsion_energy(core, pos))(pos_batch)
+    expected = torch.stack([repulsion_energy(core, pos) for pos in pos_batch])
     torch.testing.assert_close(vmapped, expected)
 
 

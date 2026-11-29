@@ -30,7 +30,7 @@ from torch.func import jacfwd, jacrev, jvp, vmap
 
 from dxtb import GFN1_XTB, IndexHelper
 from dxtb._src.components.classicals import Repulsion, new_repulsion
-from dxtb._src.components.classicals.repulsion.base import RepulsionSetup
+from dxtb._src.components.classicals.repulsion import RepulsionSetup
 from dxtb._src.typing import DD, Callable, Tensor
 
 from ...conftest import DEVICE

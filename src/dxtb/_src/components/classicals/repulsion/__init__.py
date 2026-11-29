@@ -22,9 +22,8 @@ This module implements the classical repulsion energy term.
 
 Note
 ----
-Element pair parameters are resolved from unique atomic numbers, and
-composition-dependent setup data is built via ``get_cache``. Positions are
-supplied to ``get_energy`` (or ``get_gradient``).
+The parameters are gathered for the atomic numbers once (``get_cache``). The
+positions, however, must be supplied to the ``get_energy`` method.
 
 Example
 -------
@@ -57,17 +56,20 @@ Example
     print(energy.sum(-1))
 """
 
-from .base import (
+from .factory import new_repulsion
+from .rep import (
+    LABEL_REPULSION,
+    Repulsion,
     RepulsionSetup,
+    repulsion_energy,
     setup_repulsion,
 )
-from .factory import new_repulsion
-from .rep import LABEL_REPULSION, Repulsion
 
 __all__ = [
     "LABEL_REPULSION",
     "new_repulsion",
     "Repulsion",
     "RepulsionSetup",
+    "repulsion_energy",
     "setup_repulsion",
 ]

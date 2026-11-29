@@ -147,6 +147,10 @@ intentionally retired the following stateful legacy APIs:
   ``build_es2_cache`` and ``build_es3_cache``. The D3, D4 and D4SC setups hold
   the parameters as a dict (``setup.param``) and the D4 model as a
   ``D4Model`` Node (``setup.model``).
+- ``BaseRepulsion``, the module ``repulsion.base`` and the ``atom_resolved``
+  option of ``Repulsion.get_energy``: ``Repulsion`` is a single class, and
+  ``repulsion_energy(setup, positions)`` returns the atomwise energy, like the
+  other classical ``*_energy`` functions.
 - Legacy SCF option and composition wrappers (``LegacySCFOptions``,
   ``strict_e6bcompat``, low-level ``scf_results`` override kwargs,
   ``LegacyCompositionResult``, ``LegacySystemRoute``, ``classify_legacy_system``):

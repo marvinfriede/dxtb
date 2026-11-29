@@ -29,7 +29,7 @@ from dxtb._src.components.classicals.dispersion.d3 import dispersion_d3_energy
 from dxtb._src.components.classicals.dispersion.d4 import dispersion_d4_energy
 from dxtb._src.components.classicals.halogen import halogen_energy
 from dxtb._src.components.classicals.ies import ies_energy
-from dxtb._src.components.classicals.repulsion.base import repulsion_energy
+from dxtb._src.components.classicals.repulsion import repulsion_energy
 from dxtb._src.components.classicals.shortrangebond import (
     short_range_bond_energy,
 )
@@ -102,9 +102,7 @@ def _evaluate_classical_descriptor(
     if k == "d3":
         return dispersion_d3_energy(s, pos)
     if k == "repulsion":
-        return 0.5 * repulsion_energy(
-            pos, s.mask, s.arep, s.kexp, s.zeff, s.cutoff
-        ).sum(-1)
+        return repulsion_energy(s, pos)
     if k == "srb":
         return short_range_bond_energy(s, pos)
     if k == "d4":
