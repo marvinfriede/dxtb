@@ -180,12 +180,10 @@ def test_h3_7_d4sc_casimir_polder_derivatives_and_compatibility() -> None:
     1. Analytical D4SC atom potential matches autograd `dE_disp/dq`.
     2. Second derivatives (`d^2E/dq^2` and `d^2E/dr dq`) match finite differences
        and `torch.func` Jacobians.
-    3. Custom `D4Model` subclasses are preserved in `setup_d4sc` / `D4SCSetup`,
-       while non-`RationalDamping` strategies are explicitly rejected with `TypeError`.
+    3. Custom `D4Model` subclasses are preserved in `setup_d4sc` / `D4SCSetup`.
     """
-    from dxtb._src.components.classicals.dispersion import (
-        _d4_adapter as d4_compat,
-    )
+    from tad_dftd import D4Model
+
     from dxtb._src.components.interactions.dispersion.d4sc import (
         DispersionD4SC,
         build_d4sc_cache,
@@ -231,39 +229,21 @@ def test_h3_7_d4sc_casimir_polder_derivatives_and_compatibility() -> None:
         d2e_dqdr_pot, d2e_dqdr_ene, rtol=1e-12, atol=1e-13
     )
 
-    # Custom D4Model subclass preserved; non-RationalDamping rejected
-    class _ScaledD4Model(d4_compat.model.D4Model):
+    # Custom D4Model subclass preserved
+    class _ScaledD4Model(D4Model):
         scale: float = context(default=1.25)
 
-        def weight_references(self, cn, q, with_dgwdcn=False, with_dgwdq=False):
-            res = super().weight_references(
-                cn, q, with_dgwdcn=with_dgwdcn, with_dgwdq=with_dgwdq
-            )
+        def weights(self, *args, **kwargs):
+            res = super().weights(*args, **kwargs)
             if isinstance(res, tuple):
                 return tuple(r * self.scale for r in res)
             return res * self.scale
 
-    comp_custom_mod = DispersionD4SC(
-        param=comp.param,
-        model=_ScaledD4Model.create(numbers, ref_charges="gfn2", **dd),
-        rcov=comp.rcov,
-        r4r2=comp.r4r2,
-        cutoff=comp.cutoff,
-    ).to(**dd)
+    scaled = _ScaledD4Model(qmodel="gfn2", cutoff=comp.model.cutoff)
+    comp_custom_mod = DispersionD4SC(param=comp.param, model=scaled).to(**dd)
     setup_custom = setup_d4sc(comp_custom_mod, numbers)
     cache_custom = build_d4sc_cache(setup_custom, positions)
     e_custom = comp_custom_mod.get_monopole_atom_energy(cache_custom, q0).sum()
     torch.testing.assert_close(
         e_custom, (1.25**2) * energy_fn(positions, q0), rtol=1e-13, atol=1e-14
     )
-
-    comp_bad_damp = DispersionD4SC(
-        param=comp.param,
-        model=comp.model,
-        rcov=comp.rcov,
-        r4r2=comp.r4r2,
-        cutoff=comp.cutoff,
-        damping_function=d4_compat.ZeroDamping(),
-    ).to(**dd)
-    with pytest.raises(TypeError, match="RationalDamping"):
-        setup_d4sc(comp_bad_damp, numbers)

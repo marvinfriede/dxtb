@@ -19,6 +19,16 @@ Interactions: Self-consistent D4 Dispersion
 ===========================================
 
 Self-consistent D4 dispersion correction.
+
+The two-body D4 dispersion energy depends on the atomic charges through the
+charge scaling of the reference C6 coefficients. In the SCF, the damped
+two-body interactions of all reference pairs are precomputed for the
+geometry (the dispersion matrix, :func:`build_d4sc_cache`); every iteration
+then only contracts it with the charge-dependent reference weights.
+
+The numbers-dependent data (reference C6 coefficients of all atom pairs,
+element tables, and the D4 model of :mod:`tad_dftd`) is gathered once into a
+:class:`D4SCSetup` (:func:`setup_d4sc`).
 """
 
 from __future__ import annotations
@@ -27,25 +37,18 @@ from typing import Any
 
 import torch
 from tad_mctc import Structure
-from tad_mctc.data import PAULING
 from tad_mctc.exceptions import DeviceError
-from tad_mctc.ncoord import erf_count
-from tad_mctc.tree import Node, child, context
-from tad_mctc.typing import (
-    DD,
-    CountingFunction,
-    Tensor,
-    get_default_dtype,
-    override,
-)
+from tad_mctc.tree import Node, child
+from tad_mctc.typing import DD, Tensor, get_default_dtype, override
 
 from dxtb import IndexHelper
-from dxtb._src.components.classicals.dispersion import _d4_adapter as d4
 from dxtb._src.param import Param, ParamModule, as_param_module
 from dxtb._src.utils.tensors import disable_functorch, normalize_device
+from tad_dftd import D4Model, Environment
 from tad_dftd import defaults as d4_defaults
 from tad_dftd.damping import DampingParam, RationalTwoBody
 from tad_dftd.data import GAM, ZEFF
+from tad_dftd.data.table import element_table
 from tad_dftd.model.d4 import (
     _eval_dispersion2,
     _validate_d4_numbers,
@@ -100,20 +103,28 @@ def _cached_d4_reference(
 
 def _d4sc_reference_tables(
     numbers: Tensor,
-    model: d4.model.D4Model,
+    model: D4Model,
     dtype: torch.dtype,
 ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor] | None:
-    """Gather cached D4 reference tables indexed for ``numbers`` when static."""
+    """
+    Gather the reference tables of the charge scaling for ``numbers``, which
+    make the SCF iterations cheaper. Only the plain D4 model with scalar
+    charge-scaling parameters and default tables is supported; other models
+    return ``None`` and use :func:`_reference_weights`.
+    """
     if (
-        type(model) is not d4.model.D4Model
-        or model.ref_charges not in ("eeq", "gfn2")
+        type(model) is not D4Model
+        or model.qmodel not in ("eeq", "gfn2")
         or isinstance(model.ga, Tensor)
         or isinstance(model.gc, Tensor)
+        or model.ref is not None
+        or model.zeff_table is not None
+        or model.gam_table is not None
     ):
         return None
     dev = numbers.device
     ref = _cached_d4_reference(
-        model.ref_charges, float(model.ga), float(model.gc), dev, dtype
+        model.qmodel, float(model.ga), float(model.gc), dev, dtype
     )
     refn = ref.refn[numbers]
     ngw = ref.ngw[numbers]
@@ -127,44 +138,123 @@ def _d4sc_reference_tables(
 
 
 class D4SCSetup(Node):
-    """Static numbers and parameter data for self-consistent D4."""
+    """
+    Numbers-dependent data of the self-consistent D4 dispersion.
+
+    The dispersion parameters (a1, a2, ...) are given in the constructor of
+    the interaction and copied into the setup.
+    """
 
     numbers: Tensor = child(keep_dtype=True)
-    param: d4.Param = child()
+    """Atomic numbers for all atoms in the system (shape: ``(..., nat)``)."""
+
+    param: dict[str, Tensor] = child()
+    """Dispersion parameters."""
+
+    model: D4Model = child()
+    """
+    D4 model: reference charges, charge scaling, element tables, cutoffs, and
+    counting function of the coordination number.
+    """
+
+    rc6: Tensor = child()
+    """
+    Reference C6 coefficients of all atom pairs (shape:
+    ``(..., nat, nat, nref, nref)``).
+    """
+
     rcov: Tensor = child()
+    """Covalent radii of all atoms (shape: ``(..., nat)``)."""
+
     r4r2: Tensor = child()
-    cn_cutoff: Tensor = child()
+    """Expectation values r4/r2 of all atoms (shape: ``(..., nat)``)."""
+
     pair_weight: Tensor = child()
-    model: d4.model.D4Model = child()
-    counting_function: CountingFunction = context()
+    """
+    Electronegativity weights of the pair counts in the coordination number
+    (shape: ``(..., nat, nat)``).
+    """
 
 
 def setup_d4sc(component: DispersionD4SC, numbers: Tensor) -> D4SCSetup:
-    """Gather D4SC parameter and model tables for one System."""
-    if type(component.damping_function) is not d4.damping.RationalDamping:
-        raise TypeError(
-            "DispersionD4SC setup requires RationalDamping; "
-            "custom damping strategies are only supported via a "
-            "DispersionD4SC subclass overriding get_cache."
-        )
-    en = PAULING(device=numbers.device, dtype=component.rcov.dtype)[numbers]
+    """
+    Gather the numbers-dependent data for the dispersion matrix and the
+    charge-dependent reference weights.
+
+    Parameters
+    ----------
+    component : DispersionD4SC
+        Self-consistent D4 dispersion interaction.
+    numbers : Tensor
+        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+
+    Returns
+    -------
+    D4SCSetup
+        Setup for the self-consistent D4 dispersion.
+    """
+    model = component.model
+    dtype = next(
+        (value.dtype for value in component.param.values()),
+        get_default_dtype(),
+    )
+    like = torch.empty(0, device=numbers.device, dtype=dtype)
+
+    # electronegativity weights of the coordination number (as in D4)
+    en = element_table(model.en_table, "en_table", like)[numbers]
     endiff = torch.abs(en.unsqueeze(-2) - en.unsqueeze(-1))
     pair_weight = d4_defaults.D4_K4 * torch.exp(
         -((endiff + d4_defaults.D4_K5) ** 2.0) / d4_defaults.D4_K6
     )
 
-    model = component.model
+    ref = _model_reference(model, like)
     return D4SCSetup(
         numbers=numbers.clone(),
         param={name: value.clone() for name, value in component.param.items()},
-        rcov=component.rcov.clone(),
-        r4r2=component.r4r2.clone(),
-        cn_cutoff=component.cutoff.cn.clone(),
+        model=model,
+        rc6=ref.c6[numbers.unsqueeze(-1), numbers.unsqueeze(-2)],
+        rcov=element_table(model.rcov_table, "rcov_table", like)[numbers],
+        r4r2=element_table(model.r4r2_table, "r4r2_table", like)[numbers],
         pair_weight=pair_weight,
-        model=model.replace(
-            numbers=numbers.clone(), wf=model.wf.clone(), rc6=model.rc6.clone()
-        ),
-        counting_function=component.counting_function,
+    )
+
+
+def _model_reference(model: D4Model, like: Tensor) -> D4Reference:
+    """Reference data of ``model`` on the device and dtype of ``like``."""
+    if model.ref is not None:
+        return model.ref
+    if isinstance(model.ga, Tensor) or isinstance(model.gc, Tensor):
+        return load_d4(
+            qmod=model.qmodel,
+            ga=model.ga,
+            gc=model.gc,
+            device=like.device,
+            dtype=like.dtype,
+        )
+    return _cached_d4_reference(
+        model.qmodel, float(model.ga), float(model.gc), like.device, like.dtype
+    )
+
+
+def _reference_weights(
+    model: D4Model,
+    numbers: Tensor,
+    cn: Tensor,
+    q: Tensor,
+    *,
+    with_dgwdq: bool = False,
+) -> Tensor | tuple[Tensor, Tensor]:
+    """
+    Charge-dependent reference weights (and their charge derivatives) from
+    the D4 model, so that a subclass of the model can change them.
+    """
+    # The positions only give the element tables and the reference data
+    # their device and dtype.
+    structure = Structure(
+        numbers=numbers, positions=cn.new_zeros((*cn.shape, 3))
+    )
+    return model.weights(
+        structure, Environment(cn=cn, q=q), with_dgwdq=with_dgwdq
     )
 
 
@@ -177,9 +267,9 @@ def _d4sc_cn_and_gwk(
     cn = coordination_number(
         setup.numbers,
         positions,
-        counting_function=setup.counting_function,
+        counting_function=setup.model.counting_function,
         rcov=setup.rcov,
-        cutoff=setup.cn_cutoff,
+        cutoff=setup.model.cutoff.cn,
         pair_weight=setup.pair_weight,
     )
     if ref_tabs is None:
@@ -214,7 +304,7 @@ def build_d4sc_cache(
         positions,
         setup.param,
         setup.r4r2,
-        model.rc6,
+        setup.rc6,
         cutoff=d4_defaults.D4_DISP2_CUTOFF,
     )
     disp_2d = valid_ref = zeff_i = gi = qref_eff = None
@@ -230,6 +320,8 @@ def build_d4sc_cache(
     return DispersionD4SCCache(
         cn=cn,
         dispmat=dispmat,
+        numbers=numbers,
+        rc6=setup.rc6,
         model=model,
         gwk=gwk,
         disp_2d=disp_2d,
@@ -297,6 +389,8 @@ def build_d4sc_energy_cache(
     return DispersionD4SCCache(
         cn=cn,
         dispmat=edisp_unit,
+        numbers=setup.numbers,
+        rc6=setup.rc6,
         model=setup.model,
         gwk=gwk,
         edisp_unit=edisp_unit,
@@ -326,7 +420,16 @@ class DispersionD4SCCache(InteractionCache):
     except for multiplication with C6 and C8.
     """
 
-    model: d4.model.D4Model = child()
+    numbers: Tensor = child(keep_dtype=True)
+    """Atomic numbers for all atoms in the system (shape: ``(..., nat)``)."""
+
+    rc6: Tensor = child()
+    """
+    Reference C6 coefficients of all atom pairs (shape:
+    ``(..., nat, nat, nref, nref)``).
+    """
+
+    model: D4Model = child()
     """D4 model of the setup."""
 
     gwk: Tensor | None = child(default=None)
@@ -343,35 +446,15 @@ class DispersionD4SC(Interaction):
     Self-consistent D4 dispersion correction (:class:`.DispersionD4SC`).
     """
 
-    param: d4.Param = child()
-    """Dispersion parameters."""
+    param: dict[str, Tensor] = child()
+    """Dispersion parameters (rational damping)."""
 
-    model: d4.model.D4Model = child()
-    """Model for the D4 dispersion correction."""
-
-    rcov: Tensor = child()
-    """Covalent radii of all atoms."""
-
-    r4r2: Tensor = child()
-    """R4/R2 ratio of all atoms."""
-
-    cutoff: d4.cutoff.Cutoff = child()
-    """Real-space cutoff for the D4 dispersion correction."""
-
-    counting_function: CountingFunction = context(default=erf_count)
+    model: D4Model = child()
     """
-    Counting function for the coordination number.
-
-    :default: :func:`tad_mctc.ncoord.erf_count`
-    """
-
-    damping_function: d4.damping.Damping = context(
-        default=d4.damping.RationalDamping()
-    )
-    """
-    Damping function for the dispersion correction.
-
-    :default: :func:`d4.damping.RationalDamping`
+    Model for the D4 dispersion correction: reference charges, charge
+    scaling, element tables, and cutoff and counting function of the
+    coordination number. The two-body interactions always use the D4 default
+    cutoff (``tad_dftd.defaults.D4_DISP2_CUTOFF``), as in tblite.
     """
 
     # pylint: disable=unused-argument
@@ -456,9 +539,9 @@ class DispersionD4SC(Interaction):
             )
             weights = cache.gwk * z
             if cache.edisp_unit is not None:
-                rw = (
-                    cache.model.rc6 @ weights.unsqueeze(-3).unsqueeze(-1)
-                ).squeeze(-1)
+                rw = (cache.rc6 @ weights.unsqueeze(-3).unsqueeze(-1)).squeeze(
+                    -1
+                )
                 c6 = (rw * weights.unsqueeze(-2)).sum(dim=-1)
                 return 0.5 * (cache.edisp_unit * c6).sum(dim=-1)
             if cache.disp_2d is not None:
@@ -467,7 +550,7 @@ class DispersionD4SC(Interaction):
                 v_ref = (cache.disp_2d.mT @ w_flat).reshape_as(weights)
                 return 0.5 * (v_ref * weights).sum(dim=-1)
 
-        weights = cache.model.weight_references(cache.cn, qat)
+        weights = _reference_weights(cache.model, cache.numbers, cache.cn, qat)
 
         return d4sc_atom_energy(cache.dispmat, weights)
 
@@ -518,8 +601,8 @@ class DispersionD4SC(Interaction):
             v_ref = (cache.disp_2d @ w_flat).reshape_as(weights)
             return (v_ref * dgwdq).sum(dim=-1)
 
-        weights, dgwdq = cache.model.weight_references(
-            cache.cn, qat, with_dgwdq=True
+        weights, dgwdq = _reference_weights(
+            cache.model, cache.numbers, cache.cn, qat, with_dgwdq=True
         )
 
         return d4sc_atom_potential(cache.dispmat, weights, dgwdq)
@@ -568,31 +651,16 @@ def new_d4sc(
     assert target_device is not None
     dd: DD = {"device": target_device, "dtype": resolved_dtype}
 
-    param = d4.Param(
-        **{
-            key: (
-                val.to(**dd)
-                if isinstance(val := par.get(f"dispersion.d4.{key}"), Tensor)
-                else val
-            )
-            for key in ("a1", "a2", "s6", "s8", "s9", "s10")
-        }
-    )
-
-    rcov = d4.data.COV_D3(**dd)[numbers]
-    r4r2 = d4.data.R4R2(**dd)[numbers]
+    param = {
+        key: (
+            val.to(**dd)
+            if isinstance(val := par.get(f"dispersion.d4.{key}"), Tensor)
+            else torch.tensor(val, **dd)
+        )
+        for key in ("a1", "a2", "s6", "s8", "s9", "s10")
+    }
     _validate_d4_numbers(numbers)
-    ref = _cached_d4_reference(
-        "gfn2",
-        float(d4_defaults.D4_GA),
-        float(d4_defaults.D4_GC),
-        target_device,
-        resolved_dtype,
-    )
-    rc6 = ref.c6[numbers.unsqueeze(-1), numbers.unsqueeze(-2)]
-    model = d4.model.D4Model.create(numbers, ref_charges="gfn2", rc6=rc6, **dd)
-    cutoff = d4.cutoff.Cutoff.create(disp2=50.0, disp3=25.0, **dd)
 
-    return DispersionD4SC(
-        param=param, model=model, rcov=rcov, r4r2=r4r2, cutoff=cutoff
-    )
+    # GFN2-xTB uses the GFN2 reference charges of D4
+    model = D4Model(qmodel="gfn2")
+    return DispersionD4SC(param=param, model=model)

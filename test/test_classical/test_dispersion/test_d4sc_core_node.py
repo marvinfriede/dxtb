@@ -28,7 +28,6 @@ from torch.utils import _pytree
 from dxtb import GFN2_XTB, ParamModule
 from dxtb._src.calculators.model import Model
 from dxtb._src.calculators.singlepoint import _interaction_data
-from dxtb._src.components.classicals.dispersion import _d4_adapter as d4
 from dxtb._src.components.interactions import InteractionList
 from dxtb._src.components.interactions.dispersion.d4sc import (
     D4SCSetup,
@@ -39,6 +38,8 @@ from dxtb._src.components.interactions.dispersion.d4sc import (
 )
 from dxtb._src.typing import Tensor
 from dxtb.config import Config
+
+from tad_dftd import D4Model
 
 from ...utils import scf_options
 from .samples import samples
@@ -71,13 +72,10 @@ def _setup_tensors(setup: D4SCSetup) -> list[Tensor]:
     return [
         setup.numbers,
         *setup.param.values(),
+        setup.rc6,
         setup.rcov,
         setup.r4r2,
-        setup.cn_cutoff,
         setup.pair_weight,
-        setup.model.numbers,
-        setup.model.wf,
-        setup.model.rc6,
     ]
 
 
@@ -90,12 +88,11 @@ def test_setup_roundtrip_has_complete_dynamic_tensor_leaves() -> None:
     assert [field.name for field in fields(setup)] == [
         "numbers",
         "param",
+        "model",
+        "rc6",
         "rcov",
         "r4r2",
-        "cn_cutoff",
         "pair_weight",
-        "model",
-        "counting_function",
     ]
 
     leaves, spec = _pytree.tree_flatten(setup)
@@ -108,8 +105,7 @@ def test_setup_roundtrip_has_complete_dynamic_tensor_leaves() -> None:
         str(path) for path, _ in _pytree.tree_flatten_with_path(setup)[0]
     ]
     assert any("param" in path for path in rendered_paths)
-    assert any("model" in path for path in rendered_paths)
-    assert rebuilt.counting_function is setup.counting_function
+    assert any("rc6" in path for path in rendered_paths)
     assert type(rebuilt.model) is type(setup.model)
     assert rebuilt.model.ga == setup.model.ga
     assert setup.to() is setup
@@ -134,12 +130,11 @@ def test_setup_conversion_and_compatible_stack_vmap() -> None:
     converted = first.to(dtype=torch.float32)
     assert converted.numbers.dtype == first.numbers.dtype
     assert converted.rcov.dtype == torch.float32
-    assert converted.model.rc6.dtype == torch.float32
+    assert converted.rc6.dtype == torch.float32
     assert all(v.dtype == torch.float32 for v in converted.param.values())
-    assert converted.counting_function is first.counting_function
     meta = first.to(device="meta")
     assert meta.numbers.device.type == "meta"
-    assert meta.model.rc6.device.type == "meta"
+    assert meta.rc6.device.type == "meta"
     assert all(v.device.type == "meta" for v in meta.param.values())
     with pytest.raises(FrozenInstanceError):
         first.rcov = torch.ones_like(first.rcov)  # type: ignore[misc]
@@ -169,7 +164,7 @@ def test_system_owns_core_node_and_core_builder_matches_legacy() -> None:
     core_data = build_d4sc_cache(setup, positions)
     torch.testing.assert_close(core_data.cn, legacy_data.cn)
     torch.testing.assert_close(core_data.dispmat, legacy_data.dispmat)
-    torch.testing.assert_close(core_data.model.rc6, legacy_data.model.rc6)
+    torch.testing.assert_close(core_data.rc6, legacy_data.rc6)
     q = torch.tensor([0.1, -0.1], **DD)
     torch.testing.assert_close(
         system.d4sc_interaction.get_monopole_atom_energy(core_data, q),
@@ -186,11 +181,11 @@ def test_implicit_d4sc_uses_system_setup_and_preserves_gradients() -> None:
     """Implicit SCF uses System D4SC setup and differentiates custom D4Model state."""
     numbers, base_positions = _sample()
 
-    class ScaledD4Model(d4.model.D4Model):
+    class ScaledD4Model(D4Model):
         scale: Tensor = child(default=None)
 
-        def weight_references(self, *args, **kwargs):
-            weights = super().weight_references(*args, **kwargs)
+        def weights(self, *args, **kwargs):
+            weights = super().weights(*args, **kwargs)
             if isinstance(weights, tuple):
                 return tuple(self.scale * value for value in weights)
             return self.scale * weights
@@ -198,18 +193,12 @@ def test_implicit_d4sc_uses_system_setup_and_preserves_gradients() -> None:
     par = ParamModule(GFN2_XTB, **DD)
     interaction = new_d4sc(numbers, par, **DD)
     assert interaction is not None
-    original_model = interaction.model
-    custom_model = ScaledD4Model.create(
-        numbers,
-        ga=original_model.ga,
-        gc=original_model.gc,
-        wf=original_model.wf,
-        ref_charges=original_model.ref_charges,
-        rc6=original_model.rc6,
-        **DD,
-    )
     source_scale = torch.tensor(1.07, **DD, requires_grad=True)
-    custom_model = custom_model.replace(scale=source_scale)
+    custom_model = ScaledD4Model(
+        qmodel=interaction.model.qmodel,
+        cutoff=interaction.model.cutoff,
+        scale=source_scale,
+    )
     interaction = interaction.replace(model=custom_model)
 
     model = Model(
@@ -260,20 +249,14 @@ def test_independent_systems_and_alternate_d4sc_setup_authority() -> None:
     alt_list = InteractionList(alternate)
     alt_data = _interaction_data(system_a, positions, alt_list)
     assert alt_data.d4sc_setup is None
-    assert torch.allclose(
-        alt_data[alternate.label].model.wf, alternate.model.wf
-    )
+    assert alt_data[alternate.label].model is alternate.model
 
     class CustomD4SC(DispersionD4SC):
         pass
 
-    subclass = CustomD4SC(
-        param=alternate.param,
-        model=alternate.model,
-        rcov=alternate.rcov,
-        r4r2=alternate.r4r2,
-        cutoff=alternate.cutoff,
-    ).to(**DD)
+    subclass = CustomD4SC(param=alternate.param, model=alternate.model).to(
+        **DD
+    )
     sub_system = Model(
         par=model_a.par,
         config=Config.create(exclude=("es2", "es3", "aes2", "d4sc")),

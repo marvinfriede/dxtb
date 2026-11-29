@@ -578,6 +578,7 @@ def test_batched_implicit_solve_and_all_interaction_metadata_guards(
     from dxtb._src.components.interactions.dispersion.d4sc import (
         DispersionD4SCCache,
         new_d4sc,
+        setup_d4sc,
     )
     from dxtb._src.components.interactions.field.efield import ElectricField
     from dxtb._src.components.interactions.field.efieldgrad import (
@@ -845,9 +846,7 @@ def test_batched_implicit_solve_and_all_interaction_metadata_guards(
             )
             valid_entry = valid_d4_cache[comp.label]
             bad_disp = ic2_h2[comp.label].dispmat
-            valid_d4_cache[comp.label] = DispersionD4SCCache(
-                cn=valid_entry.cn, dispmat=bad_disp, model=valid_entry.model
-            )
+            valid_d4_cache[comp.label] = valid_entry.replace(dispmat=bad_disp)
             with pytest.raises(ValueError, match=r"d4sc\.dispmat"):
                 setup_scf_inputs(
                     nums_h2o,
@@ -881,21 +880,23 @@ def test_batched_implicit_solve_and_all_interaction_metadata_guards(
     assert d4_f64 is not None
     d4_h2 = new_d4sc(nums_h2, par2, dtype=torch.float64)
     assert d4_h2 is not None
-    for bad_model, error in (
-        (d4_f32.model, DtypeError),
-        (d4_h2.model, ValueError),
+    for bad_setup, error in (
+        (setup_d4sc(d4_f32, nums_h2o), DtypeError),
+        (setup_d4sc(d4_h2, nums_h2), ValueError),
     ):
         bad_d4_ic = InteractionList(d4_f64).get_cache(
             numbers=nums_h2o, positions=pos_h2o, ihelp=calc2.ihelp
         )
         entry = bad_d4_ic[d4_f64.label]
-        dtype = bad_model.rc6.dtype
+        dtype = bad_setup.rc6.dtype
         bad_d4_ic[d4_f64.label] = DispersionD4SCCache(
             cn=entry.cn.to(dtype),
             dispmat=entry.dispmat.to(dtype),
-            model=bad_model,
+            numbers=bad_setup.numbers,
+            rc6=bad_setup.rc6,
+            model=entry.model,
         )
-        with pytest.raises(error, match="d4sc.model"):
+        with pytest.raises(error, match=r"d4sc\.(rc6|numbers)"):
             setup_scf_inputs(
                 nums_h2o,
                 mats2,

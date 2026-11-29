@@ -362,16 +362,13 @@ def _build_entries(
                     f"{pfx}.{fn}", getattr(cache, fn), dev, fdt, (*b, *fs)
                 )
         elif isinstance(cache, DispersionD4SCCache):
-            rc6 = getattr(cache.model, "rc6", None)
-            _chk_tensor("d4sc.model.rc6", rc6, dev, fdt)
-            assert isinstance(rc6, Tensor)
+            rc6 = cache.rc6
+            _chk_tensor("d4sc.rc6", rc6, dev, fdt)
             if rc6.ndim != len(b) + 4 or rc6.shape[-2] != rc6.shape[-1]:
-                raise ValueError("SCFInputs 'd4sc.model.rc6' invalid.")
+                raise ValueError("SCFInputs 'd4sc.rc6' invalid.")
             nr = int(rc6.shape[-1])
-            _chk_tensor(
-                "d4sc.model.numbers", cache.model.numbers, dev, None, (*b, nat)
-            )
-            _chk_tensor("d4sc.model.rc6", rc6, dev, fdt, (*b, nat, nat, nr, nr))
+            _chk_tensor("d4sc.numbers", cache.numbers, dev, None, (*b, nat))
+            _chk_tensor("d4sc.rc6", rc6, dev, fdt, (*b, nat, nat, nr, nr))
             for lf in pytree.tree_leaves(cache.model):
                 if isinstance(lf, Tensor):
                     _chk_tensor(

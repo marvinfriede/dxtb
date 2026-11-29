@@ -32,13 +32,14 @@ from dxtb._src.components.classicals import (
     DispersionD4,
     DispersionD4Setup,
 )
-from dxtb._src.components.classicals.dispersion import _d4_adapter as d4
 from dxtb._src.components.classicals.dispersion.d4 import (
     dispersion_d4_energy,
 )
 from dxtb._src.param import Param
 from dxtb._src.typing import Tensor
 from dxtb.config import Config
+
+from tad_dftd import Cutoff, D4Model, damping_from_name
 
 from ...conftest import DEVICE
 from .samples import samples
@@ -83,12 +84,7 @@ def test_setup_is_frozen_and_uses_immutable_parameter_structure() -> None:
         "numbers",
         "param",
         "model",
-        "rcov",
-        "r4r2",
-        "cutoff",
-        "counting_function",
-        "damping_function",
-        "ref_charges",
+        "damping",
     }
     assert isinstance(setup.param, dict)
     forbidden = (Param, ParamModule, Model, DispersionD4)
@@ -97,13 +93,13 @@ def test_setup_is_frozen_and_uses_immutable_parameter_structure() -> None:
         for field in fields(setup)
         for value in (getattr(setup, field.name),)
     )
-    assert isinstance(setup.cutoff, d4.Cutoff)
-    assert type(setup.damping_function) is d4.damping.RationalDamping
+    assert type(setup.model) is D4Model
+    assert setup.damping is None
     assert not any("positions" in field.name for field in fields(setup))
     assert not any("energy" in field.name for field in fields(setup))
     assert not any("charge" == field.name for field in fields(setup))
     with pytest.raises(FrozenInstanceError):
-        setup.ref_charges = "gfn2"  # type: ignore[misc]
+        setup.damping = None  # type: ignore[misc]
 
     first = system.d4_classical.get_cache(numbers)
     second = system.d4_classical.get_cache(numbers)
@@ -121,14 +117,14 @@ def test_setup_is_frozen_and_uses_immutable_parameter_structure() -> None:
     assert type(rebuilt) is DispersionD4Setup
     assert all(a is b for a, b in zip(leaves, _pytree.tree_leaves(rebuilt)))
     converted = setup.to(dtype=torch.float32)
-    assert converted.model.wf.dtype == torch.float32
+    assert converted.param["a1"].dtype == torch.float32
     assert converted.numbers.dtype == numbers.dtype
     meta = setup.to(device=torch.device("meta"))
     assert meta.numbers.device.type == "meta"
-    assert meta.model.wf.device.type == "meta"
+    assert meta.param["a1"].device.type == "meta"
     stacked = stack((setup, setup))
     assert type(stacked) is DispersionD4Setup
-    assert stacked.model.wf.shape[0] == 2
+    assert stacked.param["a1"].shape[0] == 2
 
 
 def test_gfn2_d4_classical_list_compatibility_view_parity() -> None:
@@ -166,16 +162,21 @@ def test_setup_q_override_is_rejected() -> None:
 
 
 def test_direct_compatibility_preserves_d4_model_subclass() -> None:
-    """Direct legacy setup preserves caller D4Model extensions."""
+    """Direct setup preserves caller D4Model extensions."""
     numbers, positions = _geometry()
 
-    class CustomD4Model(d4.model.D4Model):
-        def get_atomic_c6(self, gw: Tensor) -> Tensor:
-            return 2.0 * super().get_atomic_c6(gw)
+    class CustomD4Model(D4Model):
+        def _weights(self, *args: Any, **kwargs: Any) -> Tensor:
+            return 1.1 * super()._weights(*args, **kwargs)
 
-    dispersion = DispersionD4(numbers=numbers, param={'a1': torch.tensor(0.5, **DD), 'a2': torch.tensor(5.0, **DD)}, charge=torch.tensor(0.0, **DD)).to(**DD)
-    model = CustomD4Model.create(numbers, ref_charges='eeq', **DD)
-    setup = dispersion.get_cache(numbers, model=model)
+    param = {
+        name: torch.tensor(value, **DD)
+        for name, value in (("a1", 0.5), ("a2", 5.0), ("s6", 1.0), ("s8", 1.0))
+    }
+    dispersion = DispersionD4(
+        numbers=numbers, param=param, charge=torch.tensor(0.0, **DD)
+    ).to(**DD)
+    setup = dispersion.get_cache(numbers, model=CustomD4Model())
     assert isinstance(setup.model, CustomD4Model)
     assert type(setup.model) is CustomD4Model
     custom = dispersion.get_energy(positions, setup)
@@ -199,8 +200,8 @@ def test_classical_d4_modes_keep_distinct_configuration() -> None:
     assert ordinary_setup is not None and atm_setup is not None
     ordinary_param = ordinary_setup.param
     atm_param = atm_setup.param
-    assert ordinary_setup.ref_charges == "eeq"
-    assert atm_setup.ref_charges == "gfn2"
+    assert ordinary_setup.model.qmodel == "eeq"
+    assert atm_setup.model.qmodel == "gfn2"
     assert ordinary_param["s6"] != 0.0
     assert ordinary_param["s8"] != 0.0
     assert atm_param["s6"] == 0.0
@@ -231,18 +232,12 @@ def test_core_charge_is_explicit_and_history_independent() -> None:
 
 
 def test_d4_model_tables_are_not_mutated_by_geometry_or_charge_calls() -> None:
-    """External D4 model tables stay unchanged across A/B/A evaluations."""
+    """Setup values stay unchanged across A/B/A evaluations."""
     numbers, positions = _geometry()
     system = _system(_parameters(self_consistent=False)).setup(numbers)
     setup = system.d4_setup
     assert setup is not None
-    before_numbers = setup.model.numbers.clone()
-    before_wf = setup.model.wf.clone()
-    before_rc6 = setup.model.rc6.clone()
-    before_cutoff = tuple(
-        getattr(setup.cutoff, name).clone()
-        for name in ("disp2", "disp3", "cn", "cn_eeq")
-    )
+    before_numbers = setup.numbers.clone()
     before_parameters = {k: v.clone() for k, v in setup.param.items()}
 
     a1 = dispersion_d4_energy(setup, positions, 0.0)
@@ -255,11 +250,7 @@ def test_d4_model_tables_are_not_mutated_by_geometry_or_charge_calls() -> None:
     a2 = dispersion_d4_energy(setup, positions.clone(), 0.0)
 
     torch.testing.assert_close(a1, a2)
-    torch.testing.assert_close(setup.model.numbers, before_numbers)
-    torch.testing.assert_close(setup.model.wf, before_wf)
-    torch.testing.assert_close(setup.model.rc6, before_rc6)
-    for name, value in zip(("disp2", "disp3", "cn", "cn_eeq"), before_cutoff):
-        torch.testing.assert_close(getattr(setup.cutoff, name), value)
+    torch.testing.assert_close(setup.numbers, before_numbers)
     assert setup.param.keys() == before_parameters.keys()
     for name, value in setup.param.items():
         torch.testing.assert_close(value, before_parameters[name])
@@ -521,26 +512,29 @@ def test_core_node_call_q_model_gradients_and_unsupported_types() -> None:
     )
 
     wf = torch.tensor(6.0, **DD, requires_grad=True)
-    rc6 = base_core.model.rc6.detach().clone().requires_grad_(True)
-    model = d4.model.D4Model.create(numbers, wf=wf, rc6=rc6, ref_charges='eeq', **DD)
-    cutoff = d4.Cutoff.create(disp2=torch.tensor(2.0, **DD), **DD)
-    core = dispersion.get_cache(numbers, model=model, cutoff=cutoff)
+    model = D4Model(wf=wf, cutoff=Cutoff.from_model("d4", disp2=2.0))
+    core = dispersion.get_cache(numbers, model=model)
+    assert core.model.wf is not wf
     energy = dispersion_d4_energy(core, positions, 0.0).sum()
-    grads = torch.autograd.grad(energy, (wf, rc6))
-    assert all(torch.isfinite(g).all() and (g.abs() > 0).any() for g in grads)
-    cutoff.disp2.fill_(0.0)
-    torch.testing.assert_close(
-        dispersion_d4_energy(core, positions, 0.0).sum(), energy
-    )
+    (grad,) = torch.autograd.grad(energy, wf)
+    assert torch.isfinite(grad) and grad.abs() > 0
 
-    class CustomD4Model(d4.model.D4Model):
+    class CustomD4Model(D4Model):
         pass
 
-    custom = dispersion.get_cache(
-        numbers, model=CustomD4Model.create(numbers, **DD)
-    )
+    custom = dispersion.get_cache(numbers, model=CustomD4Model())
     assert type(custom.model) is CustomD4Model
-    zero = dispersion.get_cache(
-        numbers, damping_function=d4.damping.ZeroDamping()
+    zero_param = {
+        **dispersion.param,
+        "rs6": torch.tensor(1.0, **DD),
+        "rs8": torch.tensor(1.0, **DD),
+    }
+    zero = dispersion.replace(param=zero_param).get_cache(
+        numbers, damping=damping_from_name("zero", model="d4")
     )
-    assert type(zero.damping_function) is d4.damping.ZeroDamping
+    assert zero.damping is not None
+    assert torch.isfinite(dispersion_d4_energy(zero, positions, 0.0)).all()
+    with pytest.raises(TypeError, match="model"):
+        dispersion.get_cache(numbers, model=object())
+    with pytest.raises(TypeError, match="rcov"):
+        dispersion.get_cache(numbers, rcov=torch.ones(numbers.shape, **DD))

@@ -29,7 +29,6 @@ from torch.func import vmap
 
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, IndexHelper, ParamModule
 from dxtb._src.calculators.model import Model
-from dxtb._src.components.classicals.dispersion import _d4_adapter as d4
 from dxtb._src.components.classicals.dispersion import new_dispersion
 from dxtb._src.components.classicals.dispersion.d4 import dispersion_d4_energy
 from dxtb._src.components.classicals.ies import ies_energy
@@ -44,6 +43,8 @@ from dxtb._src.xtb.gfn0 import (
 )
 from dxtb._src.xtb.h0 import build_hcore, setup_h0
 from dxtb.config import Config
+
+from tad_dftd import D4Model
 
 from .samples import samples
 
@@ -366,30 +367,16 @@ def test_d4_custom_counting_function_changes_cn_and_matches_reference() -> None:
     cn_exp = cn_d4.replace(count=exp_count)(structure)
     assert not torch.allclose(cn_erf, cn_exp, atol=1e-4)
 
-    e_erf = d4.dftd4(h2o_num, h2o_pos, 0.0, setup.param, q=q).sum()
+    e_erf = dispersion_d4_energy(setup, h2o_pos, 0.0, q=q).sum()
     (g_erf,) = torch.autograd.grad(e_erf, h2o_pos, retain_graph=True)
 
-    e_exp = d4.dftd4(
-        h2o_num,
-        h2o_pos,
-        0.0,
-        setup.param,
-        q=q,
-        counting_function=exp_count,
-    ).sum()
+    exp_model = D4Model(qmodel=setup.model.qmodel, counting_function=exp_count)
+    exp_setup = disp.get_cache(h2o_num, model=exp_model)
+    e_exp = dispersion_d4_energy(exp_setup, h2o_pos, 0.0, q=q).sum()
     (g_exp,) = torch.autograd.grad(e_exp, h2o_pos, retain_graph=True)
 
-    # Independent reference via explicit cn_d4.replace(count=exp_count) callable
-    e_exp_independent = d4.dftd4(
-        h2o_num,
-        h2o_pos,
-        0.0,
-        setup.param,
-        q=q,
-        cn_function=lambda num, pos, **_: cn_d4.replace(count=exp_count)(
-            Structure(numbers=num, positions=pos)
-        ),
-    ).sum()
+    # Independent reference: tad_dftd's model, evaluated directly
+    e_exp_independent = exp_model(structure, setup.param, q=q).sum()
     (g_exp_independent,) = torch.autograd.grad(e_exp_independent, h2o_pos)
 
     assert not torch.allclose(e_erf, e_exp, rtol=0.0, atol=1e-10)

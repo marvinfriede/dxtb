@@ -170,7 +170,7 @@ def test_classical_d4_uses_explicit_setup_without_persistent_cache() -> None:
     ), "Persistent classical D4 cache path returned: " + ", ".join(found)
     assert "class DispersionD4Setup(Node):" in d4
 
-    energy = d4.split("def dispersion_d4_energy(", maxsplit=1)[1].split(
+    energy = d4.split("def _eval_d4_general(", maxsplit=1)[1].split(
         "class DispersionD4(", maxsplit=1
     )[0]
     assert "self." not in energy

@@ -137,8 +137,7 @@ intentionally retired the following stateful legacy APIs:
   (``ES2(hubbard=..., gexp=...)``), and the inputs must already share one
   dtype and device (use ``.to(...)`` on the component afterwards, or the
   ``new_*`` factories, which convert for you).
-  ``GeneralizedBorn.create``, ``D4Model.create`` and ``Cutoff.create`` keep
-  the previous argument lists.
+  ``GeneralizedBorn.create`` keeps the previous argument list.
 - The ``*CoreSetup`` classes and ``core_*_setup`` converters of the built-in
   components (and ``DispersionD3Cache``): each built-in has one ``*Setup``
   Node, returned by ``get_cache`` (or ``setup_*``) and stored on ``System``
@@ -151,6 +150,26 @@ intentionally retired the following stateful legacy APIs:
   option of ``Repulsion.get_energy``: ``Repulsion`` is a single class, and
   ``repulsion_energy(setup, positions)`` returns the atomwise energy, like the
   other classical ``*_energy`` functions.
+- The classical D4 setup options ``rcov``, ``r4r2``, ``cutoff``,
+  ``counting_function`` and ``damping_function`` of
+  ``DispersionD4.get_cache``: the setup holds a :class:`tad_dftd.D4Model`
+  (``setup.model``), whose fields carry the element tables (``rcov_table``,
+  ``r4r2_table``, ...), the cutoffs (a :class:`tad_dftd.Cutoff`) and the
+  counting function. Pass a configured model (or a subclass) as
+  ``model=``, and a :class:`tad_dftd.Damping` as ``damping=``. Damping
+  parameters left out still take the D4 defaults, while the three-body
+  parameters ``rs9`` and ``alp3`` now take effect.
+- The D4 adapter module (``dispersion._d4_adapter``, emulating the
+  ``tad-dftd4`` interface: ``D4Model.create``, ``weight_references``,
+  ``Damping``/``RationalDamping``/``ZeroDamping``, ``Cutoff.create``,
+  ``dftd4``, ``dispersion2``) and the ``DispersionD4SC`` fields ``rcov``,
+  ``r4r2``, ``cutoff``, ``counting_function`` and ``damping_function``:
+  ``DispersionD4SC(param=..., model=...)`` takes a :class:`tad_dftd.D4Model`
+  and always uses rational damping. The per-system reference C6
+  coefficients moved from the model to ``D4SCSetup.rc6`` (and the D4SC
+  cache), and the setup fields ``cn_cutoff`` and ``counting_function`` are
+  ``setup.model.cutoff.cn`` and ``setup.model.counting_function``. A model
+  subclass changes the reference weights by overriding ``weights``.
 - Legacy SCF option and composition wrappers (``LegacySCFOptions``,
   ``strict_e6bcompat``, low-level ``scf_results`` override kwargs,
   ``LegacyCompositionResult``, ``LegacySystemRoute``, ``classify_legacy_system``):

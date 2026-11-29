@@ -27,7 +27,6 @@ from tad_mctc.batch import pack
 from dxtb import GFN2_XTB, Calculator, ParamModule
 from dxtb._src.calculators.model import Model
 from dxtb._src.calculators.singlepoint import _interaction_data
-from dxtb._src.components.classicals.dispersion import _d4_adapter as d4
 from dxtb._src.components.interactions import InteractionList
 from dxtb._src.components.interactions.base import InteractionCache
 from dxtb._src.components.interactions.dispersion.d4sc import (
@@ -41,6 +40,9 @@ from dxtb._src.components.interactions.dispersion.d4sc import (
 from dxtb._src.param import Param
 from dxtb._src.typing import Tensor
 from dxtb.config import Config
+
+from tad_dftd import D4Model
+from tad_dftd.reference.d4 import load_d4
 
 from ...conftest import DEVICE
 from .samples import samples
@@ -66,7 +68,7 @@ def _model(par: ParamModule, *, exclude: tuple[str, ...] = ()) -> Model:
 
 
 def test_old_culling_alias_is_removed() -> None:
-    """Local D4SC data never aliases the component model or exposes cull."""
+    """Local D4SC data leaves the setup unchanged and exposes no cull."""
     numbers1, positions1 = _sample("LiH")
     numbers2, positions2 = _sample("SiH4")
     numbers = pack((numbers1, numbers2))
@@ -75,14 +77,12 @@ def test_old_culling_alias_is_removed() -> None:
     assert interaction is not None
 
     setup = setup_d4sc(interaction, numbers)
-    persistent_numbers = interaction.model.numbers.clone()
-    persistent_wf = setup.model.wf.clone()
-    persistent_rc6 = setup.model.rc6.clone()
+    persistent_numbers = setup.numbers.clone()
+    persistent_rc6 = setup.rc6.clone()
     persistent_parameters = {k: v.clone() for k, v in setup.param.items()}
     local_positions = positions.clone().requires_grad_(True)
     data = build_d4sc_cache(setup, local_positions)
 
-    assert data.model is not interaction.model
     assert not hasattr(data, "cull")
     assert not hasattr(data, "restore")
     assert torch.equal(setup.numbers, persistent_numbers)
@@ -92,10 +92,8 @@ def test_old_culling_alias_is_removed() -> None:
     (position_grad,) = torch.autograd.grad(energy, local_positions)
     assert torch.isfinite(potential).all()
     assert torch.isfinite(position_grad).all()
-    assert torch.equal(interaction.model.numbers, persistent_numbers)
     assert torch.equal(setup.numbers, persistent_numbers)
-    assert torch.equal(setup.model.wf, persistent_wf)
-    assert torch.equal(setup.model.rc6, persistent_rc6)
+    assert torch.equal(setup.rc6, persistent_rc6)
     assert setup.param.keys() == persistent_parameters.keys()
     for name, value in setup.param.items():
         assert torch.equal(value, persistent_parameters[name])
@@ -113,8 +111,6 @@ def test_direct_get_cache_is_fresh_and_nonpersistent() -> None:
     second = interaction.get_cache(numbers=numbers, positions=positions)
     assert isinstance(first, DispersionD4SCCache)
     assert first is not second
-    assert first.model is not interaction.model
-    assert second.model is not interaction.model
     assert not hasattr(interaction, "cache")
     assert not hasattr(interaction, "_cachevars")
     assert not hasattr(interaction, "_cachegrad")
@@ -133,12 +129,11 @@ def test_setup_is_frozen_and_contains_only_static_data() -> None:
     assert {field.name for field in fields(setup)} == {
         "numbers",
         "param",
+        "model",
+        "rc6",
         "rcov",
         "r4r2",
-        "cn_cutoff",
         "pair_weight",
-        "model",
-        "counting_function",
     }
     assert isinstance(setup.param, dict)
     assert isinstance(setup_d4sc(system.d4sc_interaction, numbers), D4SCSetup)
@@ -163,7 +158,7 @@ def test_setup_is_frozen_and_contains_only_static_data() -> None:
         field.name for field in fields(setup)
     }
     with pytest.raises(FrozenInstanceError):
-        setup.cn_cutoff = torch.tensor(1.0, **DD)  # type: ignore[misc]
+        setup.rc6 = torch.ones_like(setup.rc6)  # type: ignore[misc]
 
 
 def test_core_singlepoint_bypasses_exact_get_cache(monkeypatch) -> None:
@@ -181,7 +176,6 @@ def test_core_singlepoint_bypasses_exact_get_cache(monkeypatch) -> None:
     monkeypatch.setattr(DispersionD4SC, "get_cache", fail_get_cache)
     data = _interaction_data(system, positions)
     assert isinstance(data[interaction.label], DispersionD4SCCache)
-    assert data[interaction.label].model is not interaction.model
     result = system.singlepoint(positions)
     assert torch.isfinite(result.energy).all()
 
@@ -194,14 +188,17 @@ def test_custom_model_subclass_is_reconstructed_for_direct_compatibility() -> (
     interaction = new_d4sc(numbers, _parameters(), **DD)
     assert interaction is not None
 
-    class ScaledD4Model(d4.model.D4Model):
-        def weight_references(self, *args, **kwargs):
-            result = super().weight_references(*args, **kwargs)
+    class ScaledD4Model(D4Model):
+        def weights(self, *args, **kwargs):
+            result = super().weights(*args, **kwargs)
             if isinstance(result, tuple):
                 return tuple(1.05 * value for value in result)
             return 1.05 * result
 
-    interaction = interaction.replace(model=ScaledD4Model.create(numbers, ga=interaction.model.ga, gc=interaction.model.gc, wf=interaction.model.wf, ref_charges=interaction.model.ref_charges, rc6=interaction.model.rc6, **DD))
+    model = interaction.model
+    interaction = interaction.replace(
+        model=ScaledD4Model(qmodel=model.qmodel, cutoff=model.cutoff)
+    )
     data = interaction.get_cache(numbers=numbers, positions=positions)
     assert type(data.model) is ScaledD4Model
     q = torch.tensor([0.0, 0.0], **DD)
@@ -360,8 +357,6 @@ def test_stale_component_mutation_does_not_change_existing_setup() -> None:
     leaf_before = original_leaf.clone()
     with torch.no_grad():
         interaction.param["a1"] = interaction.param["a1"] + 0.2
-        interaction.model.wf.add_(0.5)
-        interaction.model.rc6.mul_(1.1)
     torch.testing.assert_close(original_leaf, leaf_before)
     torch.testing.assert_close(energy(setup), before)
 
@@ -520,7 +515,7 @@ def test_duplicate_d4sc_labels_are_rejected() -> None:
     class D4SCExtension(DispersionD4SC):
         __slots__ = ()
 
-    extension = D4SCExtension(param=first.param, model=first.model, rcov=first.rcov, r4r2=first.r4r2, cutoff=first.cutoff, counting_function=first.counting_function, damping_function=first.damping_function).to(**DD)
+    extension = D4SCExtension(param=first.param, model=first.model).to(**DD)
     extension = extension.replace(label=first.label)
     with pytest.raises(ValueError, match="Duplicate"):
         InteractionList(first, extension)
@@ -641,22 +636,33 @@ def test_sparse_d4_parameters_are_preserved(missing: str) -> None:
     assert torch.isfinite(energy).all()
 
 
-def test_setup_d4sc_rejects_non_rational_damping() -> None:
-    """Exact D4SC setup rejects non-RationalDamping instead of ignoring it (H2.5)."""
-    numbers, _ = _sample("SiH4")
+@pytest.mark.parametrize("variant", ["ref", "tensor_ga"])
+def test_non_default_models_use_model_weights(variant: str) -> None:
+    """Models outside the precomputed tables give the same D4SC results."""
+    numbers, positions = _sample("SiH4")
     interaction = new_d4sc(numbers, _parameters(), **DD)
     assert interaction is not None
+    q = torch.tensor([0.05, -0.02, 0.01, -0.02, -0.02], **DD)
 
-    class CustomDamping:
-        pass
+    ga = torch.tensor(D4Model().ga, **DD, requires_grad=True)
+    if variant == "ref":
+        model = D4Model(qmodel="gfn2", ref=load_d4(qmod="gfn2", **DD))
+    else:
+        model = D4Model(qmodel="gfn2", ga=ga)
+    custom = interaction.replace(model=model)
 
-    interaction = interaction.replace(damping_function=CustomDamping())
-    with pytest.raises(TypeError, match="RationalDamping"):
-        setup_d4sc(interaction, numbers)
-    with pytest.raises(TypeError, match="RationalDamping"):
-        Model(
-            par=_parameters(),
-            interaction=(interaction,),
-            config=Config.create(exclude=("d4sc", "es2", "es3", "aes2")),
-            auto_int_level=False,
-        ).setup(numbers)
+    data = build_d4sc_cache(setup_d4sc(custom, numbers), positions)
+    assert data.gwk is None  # model weights, not the precomputed tables
+    reference = build_d4sc_cache(setup_d4sc(interaction, numbers), positions)
+
+    energy = custom.get_monopole_atom_energy(data, q)
+    torch.testing.assert_close(
+        energy, interaction.get_monopole_atom_energy(reference, q)
+    )
+    torch.testing.assert_close(
+        custom.get_monopole_atom_potential(data, q),
+        interaction.get_monopole_atom_potential(reference, q),
+    )
+    if variant == "tensor_ga":
+        (grad,) = torch.autograd.grad(energy.sum(), ga)
+        assert torch.isfinite(grad) and grad.abs() > 0
