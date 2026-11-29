@@ -14,7 +14,13 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Abstract ``get_<property>`` convenience mixin for calculators."""
+"""
+Calculators: ABC
+================
+
+Abstract helper classes for reduction of boilerplate method definitions (i.e.,
+duplication) in calculators.
+"""
 
 from __future__ import annotations
 
@@ -60,9 +66,14 @@ def _prop_getter(prop_name: str, attr: str | None = None) -> Callable[..., Any]:
 
 
 class GetPropertiesMixin(ABC):
-    """Mixin providing ``get_<property>`` methods backed by :meth:`get_property`."""
+    """
+    Mixin class which provides :meth:`get_energy`, :meth:`get_forces` and so on.
+
+    Inheriting classes must implement :meth:`get_property`.
+    """
 
     implemented_properties: list[str]
+    """Names of implemented methods of the Calculator."""
 
     def get_implemented_properties(self) -> list[str]:
         """Return sorted list of implemented property names."""
@@ -85,13 +96,36 @@ class GetPropertiesMixin(ABC):
         | RamanResult
         | None
     ):
-        """Evaluate and return the named property."""
+        """
+        Get the named property.
 
+        Parameters
+        ----------
+        name : str
+            Name of the property to get.
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+
+        Returns
+        -------
+        Tensor | ChargeResult | PotentialResult | VibResult | IRResult | RamanResult | None
+            The requested value from the current calculation.
+        """
+
+    # energy
     get_energy = _prop_getter("energy")
     get_potential_energy = get_energy
+
+    # nuclear derivatives
     get_hessian = _prop_getter("hessian")
     get_normal_modes = _prop_getter("normal_modes")
     get_frequencies = _prop_getter("frequencies")
+
+    # field derivatives
     get_dipole = _prop_getter("dipole")
     get_dipole_moment = get_dipole
     get_quadrupole = _prop_getter("quadrupole")
@@ -102,12 +136,17 @@ class GetPropertiesMixin(ABC):
     get_pol_deriv = _prop_getter("pol_deriv")
     get_polarizability_derivatives = get_pol_deriv
     get_hyperpolarizability = _prop_getter("hyperpolarizability")
+
+    # SCF properties
     get_bond_orders = _prop_getter("bond_orders")
     get_coefficients = _prop_getter("coefficients")
     get_density = _prop_getter("density")
     get_iterations = _prop_getter("iterations")
     get_mo_energies = _prop_getter("mo_energies")
     get_occupation = _prop_getter("occupation")
+    get_potential = _prop_getter("potential", "mono")
+
+    # spectra
     get_vibration = _prop_getter("vibration")
     get_ir = _prop_getter("ir")
     get_ir_intensities = _prop_getter("ir_intensities", "ints")
@@ -117,7 +156,6 @@ class GetPropertiesMixin(ABC):
     get_raman_intensity = get_raman_intensities
     get_raman_depol = _prop_getter("raman_depol", "depol")
     get_rama_depol = get_raman_depol
-    get_potential = _prop_getter("potential", "mono")
 
     def get_forces(
         self,
@@ -129,7 +167,32 @@ class GetPropertiesMixin(ABC):
         retain_graph: bool | None = None,
         **kwargs: Any,
     ) -> Tensor:
-        """Calculate nuclear forces ``-dE/dR`` of shape ``(..., nat, 3)``."""
+        r"""
+        Calculate the nuclear forces :math:`f` via AD.
+
+        .. math::
+
+            f = -\dfrac{\partial E}{\partial R}
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        create_graph : bool, optional
+            If ``True``, graph of the derivative will be constructed, allowing
+            to compute higher-order derivative products. Defaults to ``False``.
+        retain_graph : bool | None, optional
+            Whether to retain the computation graph. Defaults to ``None``.
+
+        Returns
+        -------
+        Tensor
+            Atomic forces of shape ``(..., nat, 3)``.
+        """
         prop = self.get_property(
             "forces",
             positions,
@@ -151,6 +214,22 @@ class GetPropertiesMixin(ABC):
     ) -> Tensor:
         """
         Get orbital-resolved Mulliken charges.
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        **kwargs : Any
+            Additional keyword arguments forwarded to :meth:`get_property`.
+
+        Returns
+        -------
+        Tensor
+            Orbital-resolved Mulliken charges of shape ``(..., nao)``.
 
         Example
         -------

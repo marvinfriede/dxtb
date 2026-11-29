@@ -362,6 +362,9 @@ def _matrix_fermi(
         fin_in & act_any, kt, 1.0
     )
 
+    # Detect only a genuinely overflowing diagonal subtraction. Large
+    # absolute energies that cancel against the chemical-potential shift can
+    # still have a small, supported exponent and must remain usable.
     diag, sh_d = s_mat.diagonal(dim1=-2, dim2=-1), s_sh.unsqueeze(-1)
     opp = ((diag < 0.0) & (sh_d > 0.0)) | ((diag > 0.0) & (sh_d < 0.0))
     ovf = (
@@ -371,6 +374,9 @@ def _matrix_fermi(
     s_mat = torch.where(ok[..., None, None], s_mat, 0.0)
     s_sh, s_kt = torch.where(ok, s_sh, 0.0), torch.where(ok, s_kt, 1.0)
 
+    # Select a scaling schedule from a detached bound on the active spectrum.
+    # This prevents wide finite-temperature spectra from overflowing during
+    # the matrix exponential while leaving the physical derivative unchanged.
     diff = s_mat - s_sh[..., None, None] * eye
     max_exp = _FERMI_MAX_SCALED_NORM * float(2**_FERMI_MAX_SCALE_POWER)
     ok = ok & ((diff.abs().amax(dim=(-1, -2)) / max_exp <= s_kt) | ~act_any)
@@ -722,6 +728,9 @@ def _fermi_free_energy_from_setup(
     gap_resp: tuple[Tensor, Tensor] | None = None,
 ) -> Tensor:
     """Assemble the electronic free-energy trace from a prepared ``_FermiFreeEnergySetup``."""
+    # Binary entropy: Tr[X (1 - 2f)] / 2 - Tr ln cosh(X/2) - ln(2) n. The
+    # gradient of Tr ln cosh(X/2) is tanh(X/2)/2 = 1/2 - f(X), so all its
+    # derivatives follow from those of the differentiable occupation.
     ident = torch.diag_embed(s.active.to(torch.float64))
     ht = 0.5 * (0.5 * ident - s.occupation + (0.5 * ident - s.occupation).mT)
     act_n = s.active.sum(-1).to(torch.float64)
@@ -732,6 +741,8 @@ def _fermi_free_energy_from_setup(
     )
     cd = s.target - s.target.detach()
     if _tracks_derivatives(nel) or _tracks_derivatives(cd):
+        # Retain linear electron-count response weighted by (mu - epsilon)
+        # across wide gaps where thermal tails fall below machine precision.
         gr, mu_g = (
             _gap_electron_response_and_mu(
                 s.h, s.spectral, s.active, s.below, s.gap_mask, s.safe_kt
@@ -969,6 +980,9 @@ def _projector(
     x = torch.where(
         zrk[..., None, None], eye, torch.where(frk[..., None, None], -eye, x)
     )
+    # Newton-Schulz sign iteration: fixed step count avoids data-dependent
+    # control flow under vmap, while the detached spectral-gap preconditioner
+    # balances the smallest and largest magnitudes without squaring cond(x).
     for _ in range(14):
         x = 0.5 * (x + torch.linalg.inv(x))
     return torch.where(

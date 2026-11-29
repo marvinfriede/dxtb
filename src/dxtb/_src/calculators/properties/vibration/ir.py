@@ -14,7 +14,12 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""IR intensities and result container."""
+"""
+Vibrational Analysis: IR Spectra
+================================
+
+Calculate IR intensities from the geometric dipole derivative.
+"""
 
 from __future__ import annotations
 
@@ -30,7 +35,12 @@ __all__ = ["IRResult", "ir_ints"]
 
 
 class IRResult(BaseResult):
-    """Vibrational frequencies and IR intensities."""
+    """
+    Data from the calculation of an IR spectrum.
+
+    - Vibrational frequencies
+    - IR intensities
+    """
 
     converter_ints: dict[str, float] = {"a.u.": 1.0, "km/mol": AU2KMMOL}
     __slots__ = ["_ints", "_ints_unit"]
@@ -42,6 +52,22 @@ class IRResult(BaseResult):
         device: torch.device | None = None,
         dtype: torch.dtype | None = None,
     ) -> None:
+        """
+        Initialize the IR result.
+
+        Parameters
+        ----------
+        freqs : Tensor
+            Vibrational frequencies in atomic units.
+        ints : Tensor
+            IR intensities in atomic units.
+        device : torch.device | None, optional
+            Device of the tensors. If ``None``, the device of ``freqs`` is used.
+            Defaults to ``None``.
+        dtype : torch.dtype | None, optional
+            Data type of the tensors. If ``None``, the data type of ``freqs`` is
+            used. Defaults to ``None``.
+        """
         super().__init__(
             freqs=freqs,
             device=freqs.device if device is None else device,
@@ -49,6 +75,8 @@ class IRResult(BaseResult):
         )
         self._ints = ints
         self._ints_unit = "a.u."
+
+    # intensities
 
     @property
     def ints(self) -> Tensor:
@@ -68,8 +96,13 @@ class IRResult(BaseResult):
             raise ValueError(f"Unsupported intensity unit: {value}")
         self._ints_unit = value
 
+    # conversion
+
     def to_unit(self, value: Literal["freqs", "ints"], unit: str) -> Tensor:
-        """Convert ``freqs`` or ``ints`` to ``unit``."""
+        """
+        Convert a value from one unit to another based on the converter
+        dictionary.
+        """
         if value == "freqs":
             return self._convert(self.freqs, unit, self.converter_freqs)
         if value == "ints":
@@ -77,12 +110,45 @@ class IRResult(BaseResult):
         raise ValueError(f"Unsupported value for conversion: {value}")
 
     def use_common_units(self) -> None:
-        """Set common units (``cm^-1`` and ``km/mol``)."""
+        """
+        Convert the frequencies and intensities to common units, that is,
+        ``cm^-1`` for frequencies and ``km/mol`` for intensities.
+        """
         self.freqs_unit = "cm^-1"
         self.ints_unit = "km/mol"
 
 
 def ir_ints(dmu_dr: Tensor, modes: Tensor) -> Tensor:
-    """Compute IR intensities from ``dmu_dr`` ``(..., 3, nat, 3)`` and ``modes``."""
-    dmu_dq = dmu_dr.reshape(*modes.shape[:-2], 3, -1) @ modes
+    r"""
+    Calculate IR intensities from the geometric dipole derivative.
+
+    .. math::
+
+        I_k^{\mathrm{IR}} = \sum_{x \in \{x, y, z\}}
+            \left(\frac{\partial \mu_x}{\partial Q_k}\right)^2,
+        \qquad
+        \frac{\partial \boldsymbol{\mu}}{\partial \mathbf{Q}}
+            = \frac{\partial \boldsymbol{\mu}}{\partial \mathbf{R}} \mathbf{L}
+
+    Parameters
+    ----------
+    dmu_dr : Tensor
+        Dipole derivative tensor of shape ``(..., 3, nat, 3)``.
+    modes : Tensor
+        Normal modes of shape ``(..., nat*3, nmodes)``.
+
+    Returns
+    -------
+    Tensor
+        IR intensities of shape ``(..., nfreqs)`` in atomic units.
+    """
+    # reshape for matmul: (..., 3, nat, 3) -> (..., 3, nat*3)
+    dmu_dr = dmu_dr.reshape(*modes.shape[:-2], 3, -1)
+
+    # convert cartesian to internal coordinate derivatives
+    # (..., 3, nat*3) @ (..., nat*3, nfreqs) = (..., 3, nfreqs)
+    dmu_dq = dmu_dr @ modes
+
+    # square deriv and sum along cartesian components for intensity
+    # (..., 3, nfreqs) * (..., 3, nfreqs) -> (..., nfreqs)
     return einsum("...xf,...xf->...f", dmu_dq, dmu_dq)

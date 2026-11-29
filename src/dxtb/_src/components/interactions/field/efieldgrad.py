@@ -49,11 +49,20 @@ def build_electric_field_grad_data(
     positions: Tensor, field_grad: Tensor
 ) -> ElectricFieldGradCache:
     """Build fresh field-gradient call data without retaining either input."""
+    # The trace of the field gradient does not couple to the traceless
+    # quadrupole moment; only its symmetric part is relevant for the
+    # monopole and dipole terms.
     eye = torch.eye(3, device=field_grad.device, dtype=field_grad.dtype)
     grad_tl = field_grad - torch.diagonal(field_grad).sum() / 3.0 * eye
     grad_sym = 0.5 * (grad_tl + grad_tl.mT)
+
+    # (..., nat, 3) @ (3, 3) -> (..., nat, 3)
     vdp = -(positions @ grad_sym.mT)
+    # (..., nat, 3) * (..., nat, 3) -> (..., nat)
     vat = 0.5 * (positions * vdp).sum(dim=-1)
+
+    # Packed lower triangle of the traceless quadrupole moment (xx, yx,
+    # yy, zx, zy, zz); the off-diagonal elements enter twice.
     rows, cols = torch.tril_indices(3, 3, device=field_grad.device).unbind()
     off = (rows != cols).to(field_grad.dtype)
     efg = field_grad[rows, cols] + off * field_grad[cols, rows]

@@ -8,7 +8,24 @@
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
-"""GFN2-xTB H0 specification and model builders."""
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""
+xTB Hamiltonians: GFN2-xTB
+==========================
+
+GFN2-xTB H0 specification and model builders.
+
+References
+----------
+- C. Bannwarth, S. Ehlert, S. Grimme, *J. Chem. Theory Comput.*, **2019**,
+  15, 1652-1671. DOI: `10.1021/acs.jctc.8b01176
+  <https://doi.org/10.1021/acs.jctc.8b01176>`__
+"""
 
 from __future__ import annotations
 
@@ -57,15 +74,50 @@ def gather_gfn2_hscale(
     par: ParamModule,
     dd: DD,
 ) -> Tensor:
-    """Build GFN2 shell-pair off-site scaling weighted by Slater exponents."""
+    r"""
+    Obtain the GFN2-xTB shell-pair off-site scaling factor ``hscale`` weighted
+    by Slater exponents.
+
+    Implements the Slater-exponent weighting factor :math:`Y(\zeta_l^A, \zeta_m^B)`
+    from Eq. 37 of C. Bannwarth, S. Ehlert, S. Grimme, *J. Chem. Theory Comput.*
+    2019, 15, 1652-1671:
+
+    .. math::
+
+        Y(\zeta_l^A, \zeta_m^B) =
+            \left(\frac{2\sqrt{\zeta_l^A \zeta_m^B}}
+            {\zeta_l^A + \zeta_m^B}\right)^{w_{\mathrm{exp}}}
+
+    Parameters
+    ----------
+    unique : Tensor
+        Unique atomic numbers in the system.
+    ihelp : IndexHelper
+        Index mapping for the basis set.
+    valence : Tensor
+        Unused valence-shell mask (all GFN2 shells are valence shells).
+    par : ParamModule
+        GFN2-xTB parametrization module.
+    dd : DD
+        Target device and floating-point dtype dictionary.
+
+    Returns
+    -------
+    Tensor
+        Shell-pair off-site scaling matrix of shape ``(nushell, nushell)``.
+    """
     del valence
     if par.is_none("hamiltonian"):
         raise RuntimeError("Parametrization does not specify Hamiltonian.")
+
     angular = ihelp.unique_angular
     angular_labels = [ANGULAR_LABELS.get(int(ang), PAD) for ang in angular]
     shell = par.get("hamiltonian.xtb.shell")
     wexp = par.get("hamiltonian.xtb.wexp").to(**dd)
 
+    # ----------------------
+    # Eq.37: Y(z^A_l, z^B_m)
+    # ----------------------
     zeta = par.get_elem_param(unique, "slater", pad_val=PAD).to(**dd)
     zi, zj = zeta.unsqueeze(-1), zeta.unsqueeze(-2)
     zmat = storch.safe_pow(
@@ -76,6 +128,14 @@ def gather_gfn2_hscale(
     for i, label_i in enumerate(angular_labels):
         for j, label_j in enumerate(angular_labels):
             key1, key2 = f"{label_i}{label_j}", f"{label_j}{label_i}"
+
+            # Since the parametrization only contains "sp" (not "ps"),
+            # we need to check both.
+            # For some reason, the parametrization does not contain "sp"
+            # or "ps", although the value is calculated from "ss" and "pp",
+            # and hence, always the same. The paper, however, specifically
+            # mentions this.
+            # tblite: xtb/gfn2.f90::new_gfn2_h0spec
             if key1 in shell:
                 value = shell[key1].param.view(-1)[0].to(**dd)
             elif key2 in shell:
@@ -84,14 +144,16 @@ def gather_gfn2_hscale(
                 key_ii, key_jj = f"{label_i}{label_i}", f"{label_j}{label_j}"
                 if key_ii not in shell or key_jj not in shell:
                     raise KeyError(
-                        f"GFN2 Core Hamiltonian: missing shell parameters '{key_ii}'/'{key_jj}'."
+                        "GFN2 Core Hamiltonian: missing shell parameters "
+                        f"'{key_ii}'/'{key_jj}'."
                     )
                 value = 0.5 * (
                     shell[key_ii].param.view(-1)[0].to(**dd)
                     + shell[key_jj].param.view(-1)[0].to(**dd)
                 )
             else:
-                value = torch.tensor(1.0, **dd)
+                value = torch.tensor(1.0, **dd)  # dummy for padding
+
             result[i, j] = value * zmat[i, j]
     return result
 
@@ -105,7 +167,29 @@ def setup_gfn2_h0(
     dtype: torch.dtype | None = None,
     cn: Any = _UNSET,
 ) -> H0Setup:
-    """Gather composition-dependent GFN2-xTB H0 data."""
+    """
+    Gather composition-dependent GFN2-xTB H0 data.
+
+    Parameters
+    ----------
+    numbers : Tensor
+        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+    par : ParamModule
+        GFN2-xTB parametrization module.
+    ihelp : IndexHelper
+        Helper class for indexing.
+    device : torch.device | None, optional
+        Target device. Defaults to ``numbers.device``.
+    dtype : torch.dtype | None, optional
+        Target floating-point dtype. Defaults to ``par.dtype``.
+    cn : CNModel | Callable | None, optional
+        Coordination-number model or callable. Defaults to GFN2 CN.
+
+    Returns
+    -------
+    H0Setup
+        Composition-dependent GFN2-xTB H0 container.
+    """
     _, dd = _resolve_h0_inputs(
         numbers,
         par,
@@ -114,12 +198,15 @@ def setup_gfn2_h0(
         dtype=dtype,
         expected_method="gfn2",
     )
+    # For GFN2-xTB all shells belong to the valence shell (no second H s-shell)
     common = _gather_common_h0(
         numbers, par, ihelp, dd=dd, element_pad=PAD, all_valence=True
     )
     hscale = gather_gfn2_hscale(
         common["unique"], ihelp, common["valence"], par, dd
     )
+
+    # coordination number function (GFN2 double-exponential counting function)
     cn_fn = cn_gfn2 if cn is _UNSET else cn
     if isinstance(cn_fn, CNModel):
         cn_fn = cn_fn.to(**dd)
@@ -139,7 +226,27 @@ def gfn2_components(
     exclude: Collection[str] = (),
     dd: DD,
 ) -> tuple[tuple[Classical, ...], tuple[Interaction, ...]]:
-    """Instantiate built-in classical and interaction components for GFN2-xTB."""
+    """
+    Instantiate built-in classical and interaction components for GFN2-xTB.
+
+    Parameters
+    ----------
+    numbers : Tensor
+        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+    par : ParamModule
+        GFN2-xTB parametrization module.
+    exclude : Collection[str], optional
+        Component names to omit (``"disp"``, ``"rep"``, ``"es2"``, ``"aes2"``,
+        ``"es3"``, ``"d4sc"``). Defaults to ``()``.
+    dd : DD
+        Target device and floating-point dtype dictionary.
+
+    Returns
+    -------
+    tuple[tuple[Classical, ...], tuple[Interaction, ...]]
+        Classical terms (D4 ATM, repulsion) and self-consistent interactions
+        (ES2, AES2, ES3, D4SC).
+    """
     exc = set(exclude)
     uniq = torch.unique(numbers)
     c0 = torch.tensor(defaults.CHRG, **dd)
@@ -177,7 +284,32 @@ def new_gfn2_model(
     device: torch.device | None = None,
     dtype: torch.dtype | None = None,
 ) -> Model:
-    """Create a GFN2-xTB :class:`~dxtb._src.calculators.model.Model`."""
+    """
+    Create a GFN2-xTB :class:`~dxtb._src.calculators.model.Model`.
+
+    Parameters
+    ----------
+    par : Param | ParamModule | None, optional
+        GFN2-xTB parametrization. Defaults to built-in :data:`dxtb.GFN2_XTB`.
+    config : Config | None, optional
+        Model configuration. Defaults to GFN2-xTB defaults.
+    classical : tuple[Classical, ...], optional
+        Additional classical components. Defaults to ``()``.
+    interaction : tuple[Interaction, ...], optional
+        Additional self-consistent interactions. Defaults to ``()``.
+    auto_int_level : bool, optional
+        Automatically promote integral level to satisfy components.
+        Defaults to ``True``.
+    device : torch.device | None, optional
+        Target device for parameter conversion. Defaults to ``None``.
+    dtype : torch.dtype | None, optional
+        Target dtype for parameter conversion. Defaults to ``None``.
+
+    Returns
+    -------
+    Model
+        Configured GFN2-xTB model.
+    """
     from dxtb import GFN2_XTB
     from dxtb._src.calculators.model import Model
 

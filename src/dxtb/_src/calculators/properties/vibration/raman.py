@@ -14,7 +14,13 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Raman activities, depolarization ratios, and result container."""
+"""
+Vibrational Analysis: Raman Spectra
+===================================
+
+Calculate Raman intensities and the depolarization ratio from the geometric
+polarizability derivative.
+"""
 
 from __future__ import annotations
 
@@ -31,7 +37,13 @@ __all__ = ["RamanResult", "raman_ints_depol"]
 
 
 class RamanResult(BaseResult):
-    """Vibrational frequencies, Raman activities, and depolarization ratios."""
+    """
+    Data from the calculation of a Raman spectrum.
+
+    - Vibrational frequencies
+    - Raman activities (intensities)
+    - Depolarization ratios
+    """
 
     converter_ints: dict[str, float] = {"a.u.": 1.0, "A^4/amu": AU2AA4AMU}
     __slots__ = ["_ints", "_ints_unit", "_depol", "_depol_unit"]
@@ -44,6 +56,24 @@ class RamanResult(BaseResult):
         device: torch.device | None = None,
         dtype: torch.dtype | None = None,
     ) -> None:
+        """
+        Initialize the Raman result.
+
+        Parameters
+        ----------
+        freqs : Tensor
+            Vibrational frequencies in atomic units.
+        ints : Tensor
+            Raman intensities (activities) in atomic units.
+        depol : Tensor
+            Depolarization ratio (unitless).
+        device : torch.device | None, optional
+            Device of the tensors. If ``None``, the device of ``freqs`` is used.
+            Defaults to ``None``.
+        dtype : torch.dtype | None, optional
+            Data type of the tensors. If ``None``, the data type of ``freqs`` is
+            used. Defaults to ``None``.
+        """
         super().__init__(
             freqs=freqs,
             device=freqs.device if device is None else device,
@@ -53,6 +83,8 @@ class RamanResult(BaseResult):
         self._ints_unit = "a.u."
         self._depol = depol
         self._depol_unit = None
+
+    # intensities
 
     @property
     def ints(self) -> Tensor:
@@ -72,6 +104,8 @@ class RamanResult(BaseResult):
             raise ValueError(f"Unsupported intensity unit: {value}")
         self._ints_unit = value
 
+    # depolarization ratio
+
     @property
     def depol(self) -> Tensor:
         return self._depol
@@ -88,10 +122,35 @@ class RamanResult(BaseResult):
     def depol_unit(self, *_: Any) -> NoReturn:
         raise RuntimeError("The depolarization ratios are unitless.")
 
+    # conversion
+
     def to_unit(
         self, value: Literal["freqs", "ints", "depol"], unit: str
     ) -> Tensor:
-        """Convert ``freqs`` or ``ints`` to ``unit``."""
+        """
+        Convert a value from one unit to another based on the converter
+        dictionary.
+
+        Parameters
+        ----------
+        value : Literal['freqs', 'ints', 'depol']
+            The value (stored property) to convert.
+        unit : str
+            The unit to convert to.
+
+        Returns
+        -------
+        Tensor
+            The converted value.
+
+        Raises
+        ------
+        NotImplementedError
+            If the value is ``"depol"``, because the depolarization ratio is
+            unitless.
+        ValueError
+            If the value (name of the stored property) does not exist.
+        """
         if value == "freqs":
             return self._convert(self.freqs, unit, self.converter_freqs)
         if value == "ints":
@@ -101,31 +160,83 @@ class RamanResult(BaseResult):
         raise ValueError(f"Unsupported value for conversion: {value}")
 
     def use_common_units(self) -> None:
-        """Set common units (``cm^-1`` and ``A^4/amu``)."""
+        """
+        Convert the frequencies and intensities to common units, that is,
+        ``cm^-1`` for frequencies and ``A^4/amu`` for intensities.
+        """
         self.freqs_unit = "cm^-1"
         self.ints_unit = "A^4/amu"
 
 
 def raman_ints_depol(da_dr: Tensor, modes: Tensor) -> tuple[Tensor, Tensor]:
-    """Compute static Raman activities and depolarization ratios."""
-    da_dq = da_dr.reshape(*modes.shape[:-2], 3, 3, -1) @ modes
+    r"""
+    Calculate static Raman activities (intensities) and the depolarization
+    ratios from the geometric polarizability derivative (Raman susceptibility
+    tensor :math:`\chi`).
+
+    Formula taken from `here <https://doi.org/10.1080/00268970701516412>`__:
+
+    .. math::
+
+        S_k &= 45 \, (\alpha'_k)^2 + 7 \, (\gamma'_k)^2
+            \quad\text{(Eq. 1)} \\
+        \alpha'_k &= \frac{1}{3}
+            \left(\chi_{xx,k} + \chi_{yy,k} + \chi_{zz,k}\right)
+            \quad\text{(Eq. 3)} \\
+        (\gamma'_k)^2 &= \frac{1}{2}\Big[
+            (\chi_{xx,k} - \chi_{yy,k})^2
+            + (\chi_{xx,k} - \chi_{zz,k})^2
+            + (\chi_{zz,k} - \chi_{yy,k})^2
+            + 6\left(\chi_{xy,k}^2 + \chi_{yz,k}^2 + \chi_{zx,k}^2\right)
+        \Big] \quad\text{(Eq. 4)} \\
+        \rho_k &= \frac{3 \, (\gamma'_k)^2}
+            {45 \, (\alpha'_k)^2 + 4 \, (\gamma'_k)^2}
+
+    Parameters
+    ----------
+    da_dr : Tensor
+        Geometric polarizability derivative tensor of shape
+        ``(..., 3, 3, nat, 3)``.
+    modes : Tensor
+        Normal modes of shape ``(..., nat*3, nmodes)``.
+
+    Returns
+    -------
+    tuple[Tensor, Tensor]
+        Static Raman activities (intensities) of shape ``(..., nfreqs)`` and
+        depolarization ratios of shape ``(..., nfreqs)``.
+    """
+    # reshape for matmul: (..., 3, 3, nat, 3) -> (..., 3, 3, nat*3)
+    da_dr = da_dr.reshape(*modes.shape[:-2], 3, 3, -1)
+
+    # convert cartesian to internal coordinate derivatives
+    # (..., 3, 3, nat*3) @ (..., nat*3, nmodes) = (..., 3, 3, nmodes)
+    da_dq = da_dr @ modes
+
+    # Eq.3 with alpha' = a (trace of the polarizability derivative)
     a = einsum("...iij->...j", da_dq)
     a2 = a * a
-    g = (
-        (da_dq[..., 0, 0, :] - da_dq[..., 1, 1, :]) ** 2
-        + (da_dq[..., 0, 0, :] - da_dq[..., 2, 2, :]) ** 2
-        + (da_dq[..., 2, 2, :] - da_dq[..., 1, 1, :]) ** 2
-        + 6.0
-        * (
-            da_dq[..., 0, 1, :] ** 2
-            + da_dq[..., 1, 2, :] ** 2
-            + da_dq[..., 2, 0, :] ** 2
-        )
+
+    # Eq.4 with (gamma')^2 = g = 0.5 * (g1 + g2 + g3 + 6.0*g4)
+    g1 = (da_dq[..., 0, 0, :] - da_dq[..., 1, 1, :]) ** 2
+    g2 = (da_dq[..., 0, 0, :] - da_dq[..., 2, 2, :]) ** 2
+    g3 = (da_dq[..., 2, 2, :] - da_dq[..., 1, 1, :]) ** 2
+    g4 = (
+        da_dq[..., 0, 1, :] ** 2
+        + da_dq[..., 1, 2, :] ** 2
+        + da_dq[..., 2, 0, :] ** 2
     )
+    g = g1 + g2 + g3 + 6.0 * g4
+
+    # Eq.1 (the 1/3 from Eq.3 is squared, yielding 45 * 1/9 = 5; the 7 is
+    # halfed by the 0.5 from Eq.4)
     ints = 5.0 * a2 + 3.5 * g
+
+    # original formula: 3 * gamma^2 / (45 * alpha^2 + 4 * gamma^2)
     depol = torch.where(
-        a2 > 1e-8,
+        a2 > 1e-8,  # avoid division by tiny values
         storch.safe_divide(1.5 * g, 5.0 * a2 + 2.0 * g),
         torch.tensor(0.0, device=a.device, dtype=a.dtype),
     )
+
     return ints, depol

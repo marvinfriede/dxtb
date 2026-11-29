@@ -14,7 +14,12 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Base result container for vibrational analysis."""
+"""
+Vibrational Analysis: Result Container
+======================================
+
+Base class for vibrational analysis results.
+"""
 
 from __future__ import annotations
 
@@ -28,7 +33,10 @@ __all__ = ["BaseResult"]
 
 
 class BaseResult(TensorLike):
-    """Base class for vibrational analysis results storing frequencies in a.u."""
+    """
+    Base class for vibrational analysis results.
+    Vibrational results always store the frequencies in atomic units (Hartree).
+    """
 
     converter_freqs: dict[str, float] = {"a.u.": 1.0, "cm^-1": AU2RCM}
     __slots__ = ["_freqs", "_freqs_unit"]
@@ -45,6 +53,8 @@ class BaseResult(TensorLike):
         )
         self._freqs = freqs
         self._freqs_unit = "a.u."
+
+    # frequencies
 
     @property
     def freqs(self) -> Tensor:
@@ -67,6 +77,28 @@ class BaseResult(TensorLike):
     def _convert(
         self, value: Tensor, unit: str, converter: dict[str, float]
     ) -> Tensor:
+        """
+        Convert a tensor from atomic units to ``unit`` using ``converter``.
+
+        Parameters
+        ----------
+        value : Tensor
+            The tensor to convert.
+        unit : str
+            The unit to convert to.
+        converter : dict[str, float]
+            Dictionary mapping unit names to multiplicative conversion factors.
+
+        Returns
+        -------
+        Tensor
+            The converted tensor.
+
+        Raises
+        ------
+        ValueError
+            If the unit is not supported.
+        """
         if unit not in converter:
             raise ValueError(f"Unsupported unit for conversion: {unit}")
         return value * converter[unit]
@@ -74,17 +106,34 @@ class BaseResult(TensorLike):
     def save_prop_to_pt(
         self, prop: str, filepath: PathLike | None = None
     ) -> None:
-        """Save property ``prop`` to a PyTorch ``.pt`` file."""
+        """
+        Save property ``prop`` to a PyTorch ``.pt`` file.
+
+        Parameters
+        ----------
+        prop : str
+            The property to save.
+        filepath : PathLike | None, optional
+            Path to save the tensor to. Defaults to ``None``.
+        """
         slots = get_all_slots(self)
         if prop not in slots and prop not in [s[1:] for s in slots]:
             raise ValueError(f"Invalid property: {prop}")
         if filepath is None:
             name = self.__class__.__name__.casefold().replace("result", "")
             filepath = f"{name}-{prop.replace('_', '')}.pt"
+        # use custom __getitem__ method to apply unit conversion when defined
         torch.save(self[prop].detach(), filepath)
 
     def save_all_to_pt(self, filepaths: list[PathLike] | None = None) -> None:
-        """Save all tensor properties to PyTorch ``.pt`` files."""
+        """
+        Save all tensor properties to PyTorch ``.pt`` files.
+
+        Parameters
+        ----------
+        filepaths : list[PathLike] | None, optional
+            Paths to save each property to. Defaults to ``None``.
+        """
         slots = get_all_slots(self)
         paths = [None] * len(slots) if filepaths is None else filepaths
         for prop, path in zip(slots, paths):
@@ -97,6 +146,7 @@ class BaseResult(TensorLike):
         )
 
     def __getitem__(self, key: str) -> Tensor:
+        # Check if key is a property first (properties won't be in __slots__)
         if isinstance(getattr(self.__class__, key, None), property):
             return getattr(self, key)
         slots = get_all_slots(self)

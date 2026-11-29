@@ -887,7 +887,16 @@ def _aufbau_free_energy_trace(inputs: SCFInputs, dtype: torch.dtype) -> Tensor:
 
 
 def _atomic_free_energy(step: SCFStep, inputs: SCFInputs) -> Tensor:
-    """Project scalar MO Fermi entropies onto atoms via Mulliken populations."""
+    r"""
+    Project scalar MO Fermi entropies onto atoms via Mulliken population
+    analysis using an "electronic entropy" density matrix:
+
+    .. math::
+
+        E_\kappa^{\mathrm{TS}} = (\mathbf{P}^{\mathrm{TS}} \mathbf{S})_{\kappa\kappa}
+        \qquad\text{with}\quad
+        \mathbf{P}^{\mathrm{TS}} = \mathbf{C} \cdot \mathrm{diag}(g) \cdot \mathbf{C}^T
+    """
     assert inputs.fermi_settings is not None
     cfg = inputs.fermi_settings
     coeffs, emo = _guard(step.coefficients), _guard(step.emo)
@@ -910,7 +919,18 @@ def _atomic_free_energy(step: SCFStep, inputs: SCFInputs) -> Tensor:
 
 
 def free_energy_from_spectral(step: SCFStep, inputs: SCFInputs) -> Tensor:
-    """Compute atom-resolved electronic free energy ``G = -TS`` from ``step``."""
+    r"""
+    Compute atom-resolved electronic free energy :math:`G = -TS` from ``step``.
+
+    .. math::
+
+        G = -TS = k_B T \sum_i \left[
+            f_i \ln(f_i) + (1 - f_i) \ln(1 - f_i)
+        \right]
+
+    Partitioned across real atoms either equally (``"equal"``, default) or via
+    Mulliken population analysis (``"atomic"``; see :func:`_atomic_free_energy`).
+    """
     if inputs.fermi_settings is None:
         return inputs.integrals.hcore.new_zeros(inputs.numbers.shape)
     cfg = inputs.fermi_settings

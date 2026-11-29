@@ -127,6 +127,7 @@ class BroydenConverger:
             state = _update_inverse(old, flat_x, res_f, self.settings)
 
         h0 = self.settings.initial_inverse_scale
+        # F(x) = x - G(x); a Broyden rootfinder applies -H F(x)
         delta = -_apply(
             state.c_history, state.d_history, state.valid_history, res_f, h0
         )
@@ -306,6 +307,8 @@ def _update_inverse(
             full, torch.zeros_like(state.history_count), state.history_count
         )
 
+    # For F(x) = x - G(x), the Sherman-Morrison inverse-Jacobian update is
+    # H_new = H + (s - H y) (H^T s)^T / (y^T H^T s) = H + c d^T.
     h0 = settings.initial_inverse_scale
     s, y = cur_x - state.previous_x, cur_f - state.previous_f
     hy = _apply(b_c, b_d, b_val, y, h0)

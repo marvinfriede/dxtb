@@ -8,7 +8,19 @@
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
-"""xTB core Hamiltonians and per-method component/model builders."""
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""
+xTB Hamiltonians
+================
+
+Core Hamiltonians (``H0``) and per-method component/model builders for
+GFN0-xTB, GFN1-xTB, and GFN2-xTB.
+"""
 
 from __future__ import annotations
 
@@ -96,11 +108,29 @@ def assemble_xtb_components(
     exclude: Collection[str] = (),
     dd: DD,
 ) -> tuple[tuple[Classical, ...], tuple[Interaction, ...]]:
-    """Build built-in classical and interaction components for ``par``.
+    """
+    Build built-in classical and interaction components for ``par``.
 
     Dispatches to the dedicated GFN0/GFN1/GFN2 component builders when ``par``
     has standard method blocks, and falls back to generic active-block assembly
     for custom or hybrid parametrizations.
+
+    Parameters
+    ----------
+    numbers : Tensor
+        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+    par : ParamModule
+        Differentiable xTB parametrization module.
+    exclude : Collection[str], optional
+        Component names to omit (e.g. ``"disp"``, ``"rep"``, ``"es2"``).
+        Defaults to ``()``.
+    dd : DD
+        Target device and floating-point dtype dictionary.
+
+    Returns
+    -------
+    tuple[tuple[Classical, ...], tuple[Interaction, ...]]
+        Instantiated classical and self-consistent interaction components.
     """
     mname = (
         par.meta.name.casefold().replace("-xtb", "")

@@ -14,7 +14,15 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Base calculator owning a fixed ``Model`` and precomputed ``BatchPlan``."""
+"""
+Calculators: Base Class
+=======================
+
+A base class for all calculators owning a fixed :class:`Model` and a
+precomputed :class:`BatchPlan`. All calculators inherit from this class and
+implement :meth:`calculate`, the corresponding property methods, and
+:attr:`implemented_properties`.
+"""
 
 from __future__ import annotations
 
@@ -90,11 +98,17 @@ def _normalize_components(
 
 
 class BaseCalculator(GetPropertiesMixin, TensorLike):
-    """Base calculator for extended tight-binding (xTB) models."""
+    """Base calculator for the extended tight-binding (xTB) models."""
 
     numbers: Tensor
+    """Atomic numbers of the atoms in the system or right-padded batch."""
+
     opts: Config
+    """Normalized calculator configuration."""
+
     model: Model
+    """Underlying stateless xTB :class:`Model` definition."""
+
     _plan: BatchPlan
     _canonical_plan: BatchPlan
     _plan_sig: tuple[Any, ...]
@@ -125,6 +139,43 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
         dtype: torch.dtype | None = None,
         **kwargs: Any,
     ) -> None:
+        """
+        Instantiate the Calculator object.
+
+        Parameters
+        ----------
+        numbers : Tensor
+            Atomic numbers for all atoms in the Structure (shape: ``(..., nat)``).
+        par : Param | ParamModule
+            Parametrization of an extended tight-binding (xTB) Method. Decides
+            the built-in classical and interaction components.
+        classical : Sequence[Classical] | Classical | None, optional
+            Additional classical contributions. Defaults to ``None``.
+        interaction : Sequence[Interaction] | Interaction | None, optional
+            Additional self-consistent contributions (interactions).
+            Defaults to ``None``.
+        extra : Sequence[Classical | Interaction] | Classical | Interaction | None, optional
+            Additional classical or self-consistent components automatically
+            dispatched by base class. Defaults to ``None``.
+        opts : dict[str, Any] | Config | None, optional
+            Calculator options. If ``None`` (default) is given, default options
+            are used automatically.
+        device : torch.device | None, optional
+            Device to store setup tensors on. If ``None`` (default), the device
+            of ``numbers`` is used.
+        dtype : torch.dtype | None, optional
+            Floating-point data type. If ``None`` (default), inferred from
+            ``par``.
+        **kwargs : Any
+            Additional keyword arguments:
+
+            - ``auto_int_level``: Automatically promote the integral level to
+              satisfy the parametrization and interactions. Defaults to ``True``.
+            - ``batch_mode``: Batching mode (``0`` for 1D, ``1`` for padded 2D,
+              ``2`` for conformers).
+            - ``timer``: Enable global timing instrumentation. Defaults to
+              ``False``.
+        """
         auto_int_level = kwargs.pop("auto_int_level", True)
         enable_timer = kwargs.pop("timer", False)
         batch_mode = kwargs.pop("batch_mode", None)
@@ -276,7 +327,25 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
         spin: Tensor | float | int | None = defaults.SPIN,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        """Calculate and return the requested properties."""
+        """
+        Calculate the requested properties and return them in a dictionary.
+
+        Parameters
+        ----------
+        properties : list[str]
+            List of property names to calculate.
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+
+        Returns
+        -------
+        dict[str, Any]
+            Values for the requested properties, returned explicitly.
+        """
 
     def get_property(
         self,
@@ -296,7 +365,32 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
         | RamanResult
         | None
     ):
-        """Evaluate and return the named property."""
+        """
+        Get the named property.
+
+        Parameters
+        ----------
+        name : str
+            Name of the property to get.
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        allow_calculation : bool, optional
+            If ``False``, return ``None`` without evaluating. Defaults to
+            ``True``.
+        return_clone : bool, optional
+            If ``True`` and the value is a tensor, return a fresh clone.
+            Defaults to ``False``.
+
+        Returns
+        -------
+        Tensor | ChargeResult | PotentialResult | VibResult | IRResult | RamanResult | None
+            The requested value from the calculation, or ``None`` if
+            ``allow_calculation`` is ``False``.
+        """
         if name not in self.implemented_properties:
             raise PropertyNotImplementedError(
                 f"Property '{name}' not implemented. Use one of: {self.implemented_properties}."

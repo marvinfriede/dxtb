@@ -14,7 +14,13 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Finite-difference reference calculator backed by ``BatchPlan``."""
+"""
+Calculators: Numerical
+======================
+
+Calculator for the extended tight-binding Method with central finite-difference
+differentiation.
+"""
 
 from __future__ import annotations
 
@@ -94,11 +100,17 @@ def _fd_field(
 
 
 class NumericalCalculator(EnergyCalculator):
-    """Calculator providing finite-difference molecular properties."""
+    """
+    Parametrized calculator defining the extended tight-binding Method.
+
+    This class provides molecular properties and vibrational spectra through
+    numerical central-difference differentiation.
+    """
 
     implemented_properties = (
         EnergyCalculator.implemented_properties + DERIVATIVE_PROPERTIES
     )
+    """Names of implemented methods of the Calculator."""
 
     def _f0(self, field: Tensor | None) -> Tensor:
         if field is None:
@@ -120,7 +132,35 @@ class NumericalCalculator(EnergyCalculator):
         field_grad: Tensor | None = None,
         **kwargs: Any,
     ) -> Tensor:
-        """Numerically calculate nuclear forces ``-dE/dR`` of shape ``(..., nat, 3)``."""
+        r"""
+        Numerically calculate the atomic forces :math:`f`.
+
+        .. math::
+
+            f = -\dfrac{\partial E}{\partial R}
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        step_size : int | float, optional
+            Step size for numerical differentiation.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None``.
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+
+        Returns
+        -------
+        Tensor
+            Atomic forces of shape ``(..., nat, 3)``.
+        """
         kwargs.pop("linebreak", None)
         check_singlepoint_options(kwargs, "forces_numerical")
         fn = partial(
@@ -131,6 +171,7 @@ class NumericalCalculator(EnergyCalculator):
             field_grad=field_grad,
             **kwargs,
         )
+        # (..., nat, 3)
         return -_fd_pos(
             positions, self._plan.max_nat, step_size, fn, (), self.dd
         )
@@ -146,7 +187,40 @@ class NumericalCalculator(EnergyCalculator):
         field: Tensor | None = None,
         field_grad: Tensor | None = None,
     ) -> Tensor:
-        """Numerically calculate Hessian ``d^2E/dR^2`` for 1D or 2D batches."""
+        r"""
+        Numerically calculate the nuclear Hessian :math:`H`.
+
+        .. math::
+
+            H = \dfrac{\partial^2 E}{\partial R^2}
+              = -\dfrac{\partial f}{\partial R}
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        step_size : int | float, optional
+            Step size for numerical differentiation.
+        matrix : bool, optional
+            Whether to reshape the Hessian to a 2D matrix of shape
+            ``(..., nat*3, nat*3)``. Defaults to ``False``.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None``.
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+
+        Returns
+        -------
+        Tensor
+            Hessian of shape ``(..., nat, 3, nat, 3)`` or
+            ``(..., nat*3, nat*3)``.
+        """
         nat = self._plan.max_nat
         forces_fn = getattr(self, "forces", None)
         if callable(forces_fn):
@@ -166,6 +240,7 @@ class NumericalCalculator(EnergyCalculator):
                 field=field,
                 field_grad=field_grad,
             )
+        # (..., nat, 3, nat, 3)
         h = -_fd_pos(positions, nat, step_size, fn, (nat, 3), self.dd)
         return (
             h.reshape(*positions.shape[:-2], 3 * nat, 3 * nat) if matrix else h
@@ -183,7 +258,39 @@ class NumericalCalculator(EnergyCalculator):
         field: Tensor | None = None,
         field_grad: Tensor | None = None,
     ) -> vib.VibResult:
-        """Perform vibrational analysis via numerical Hessian for 1D or 2D batches."""
+        """
+        Perform vibrational analysis via numerical Hessian. The mass-weighted
+        Hessian matrix is diagonalized to obtain the vibrational frequencies
+        and normal modes.
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        step_size : int | float, optional
+            Step size for numerical differentiation.
+        project_translational : bool, optional
+            Project out translational modes. Defaults to ``True``.
+        project_rotational : bool, optional
+            Project out rotational modes. Defaults to ``True``.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None``.
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+
+        Returns
+        -------
+        vib.VibResult
+            Result container with vibrational frequencies (shape:
+            ``(..., nfreqs)``) and normal modes (shape:
+            ``(..., nat*3, nfreqs)``).
+        """
         h = self.hessian_numerical(
             positions, chrg, spin, step_size, False, field, field_grad
         )
@@ -192,6 +299,8 @@ class NumericalCalculator(EnergyCalculator):
             "project_rotational": project_rotational,
         }
         return _fn.batch_vibration_from_hessian(self._plan, positions, h, **pkw)
+
+    # PROPERTIES (FIELD)
 
     @_numerical
     def dipole_numerical(
@@ -203,8 +312,37 @@ class NumericalCalculator(EnergyCalculator):
         field: Tensor | None = None,
         field_grad: Tensor | None = None,
     ) -> Tensor:
-        """Numerically calculate electric dipole moment ``-dE/dF`` of shape ``(..., 3)``."""
+        r"""
+        Numerically calculate the electric dipole moment :math:`\mu`.
+
+        .. math::
+
+            \mu = -\dfrac{\partial E}{\partial F}
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        step_size : int | float, optional
+            Step size for numerical differentiation.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None`` (zero field).
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+
+        Returns
+        -------
+        Tensor
+            Electric dipole moment of shape ``(..., 3)``.
+        """
         fn = partial(self.energy, positions, chrg, spin, field_grad=field_grad)
+        # (..., 3)
         return -_fd_field(
             self._f0(field), self.numbers.shape[:-1], step_size, fn, (), self.dd
         )
@@ -219,7 +357,39 @@ class NumericalCalculator(EnergyCalculator):
         field_grad: Tensor | None = None,
         field: Tensor | None = None,
     ) -> Tensor:
-        """Numerically calculate packed quadrupole ``-3 dE/dG`` of shape ``(..., 6)``."""
+        r"""
+        Numerically calculate the traceless electric quadrupole moment
+        :math:`\Theta`.
+
+        .. math::
+
+            \Theta_{ij} = -3 \, \dfrac{\partial E}{\partial G_{ij}}
+
+        See :meth:`dxtb.Calculator.quadrupole` for details.
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        step_size : int | float, optional
+            Step size for numerical differentiation.
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``
+            (required).
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None``.
+
+        Returns
+        -------
+        Tensor
+            Traceless quadrupole moment of shape ``(..., 6)``, packed as
+            ``xx, yx, yy, zx, zy, zz``.
+        """
         _require_field_grad(field_grad)
         assert field_grad is not None
         out = torch.zeros((*self.numbers.shape[:-1], 6), **self.dd)
@@ -235,6 +405,7 @@ class NumericalCalculator(EnergyCalculator):
                     positions, chrg, spin, field, field_grad - step_size * d
                 )
                 out[..., k] = 0.5 * (gr - gl) / step_size
+        # (..., 6)
         return -3.0 * out
 
     @_numerical
@@ -248,7 +419,36 @@ class NumericalCalculator(EnergyCalculator):
         field_grad: Tensor | None = None,
         **kwargs: Any,
     ) -> Tensor:
-        """Numerically calculate dipole derivative ``d(mu)/dR`` of shape ``(..., 3, nat, 3)``."""
+        r"""
+        Numerically calculate the Cartesian dipole derivative :math:`\mu'`.
+
+        .. math::
+
+            \mu' = \dfrac{\partial \mu}{\partial R}
+                 = -\dfrac{\partial^2 E}{\partial F \partial R}
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        step_size : int | float, optional
+            Step size for numerical differentiation.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None`` (zero field).
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+
+        Returns
+        -------
+        Tensor
+            Cartesian dipole derivative of shape ``(..., 3, nat, 3)``.
+        """
         check_singlepoint_options(kwargs, "dipole_deriv_numerical")
         fn = partial(
             self.dipole_numerical,
@@ -258,6 +458,7 @@ class NumericalCalculator(EnergyCalculator):
             field=self._f0(field),
             field_grad=field_grad,
         )
+        # (..., 3, nat, 3)
         return _fd_pos(
             positions, self._plan.max_nat, step_size, fn, (3,), self.dd
         )
@@ -274,7 +475,36 @@ class NumericalCalculator(EnergyCalculator):
         field: Tensor | None = None,
         field_grad: Tensor | None = None,
     ) -> Tensor:
-        """Numerically calculate static polarizability ``d(mu)/dF`` of shape ``(..., 3, 3)``."""
+        r"""
+        Numerically calculate the static polarizability tensor :math:`\alpha`.
+
+        .. math::
+
+            \alpha = \dfrac{\partial \mu}{\partial F}
+                   = -\dfrac{\partial^2 E}{\partial F^2}
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        step_size : float | int, optional
+            Step size for the numerical derivative.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None`` (zero field).
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+
+        Returns
+        -------
+        Tensor
+            Polarizability tensor of shape ``(..., 3, 3)``.
+        """
         fn = partial(
             self.dipole_numerical,
             positions,
@@ -283,6 +513,7 @@ class NumericalCalculator(EnergyCalculator):
             step_size=step_size,
             field_grad=field_grad,
         )
+        # (..., 3, 3)
         return _fd_field(
             self._f0(field),
             self.numbers.shape[:-1],
@@ -302,7 +533,39 @@ class NumericalCalculator(EnergyCalculator):
         field: Tensor | None = None,
         field_grad: Tensor | None = None,
     ) -> Tensor:
-        """Numerically calculate polarizability derivative ``d(alpha)/dR``."""
+        r"""
+        Numerically calculate the Cartesian polarizability derivative
+        :math:`\chi`.
+
+        .. math::
+
+            \chi = \alpha'
+                 = \dfrac{\partial \alpha}{\partial R}
+                 = \dfrac{\partial^2 \mu}{\partial F \partial R}
+                 = -\dfrac{\partial^3 E}{\partial F^2 \partial R}
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        step_size : float | int, optional
+            Step size for the numerical derivative.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None`` (zero field).
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+
+        Returns
+        -------
+        Tensor
+            Polarizability derivative of shape ``(..., 3, 3, nat, 3)``.
+        """
         fn = partial(
             self.polarizability_numerical,
             chrg=chrg,
@@ -311,6 +574,7 @@ class NumericalCalculator(EnergyCalculator):
             field=self._f0(field),
             field_grad=field_grad,
         )
+        # (..., 3, 3, nat, 3)
         return _fd_pos(
             positions, self._plan.max_nat, step_size, fn, (3, 3), self.dd
         )
@@ -327,7 +591,38 @@ class NumericalCalculator(EnergyCalculator):
         field: Tensor | None = None,
         field_grad: Tensor | None = None,
     ) -> Tensor:
-        """Numerically calculate hyperpolarizability ``d(alpha)/dF`` of shape ``(..., 3, 3, 3)``."""
+        r"""
+        Numerically calculate the static first hyperpolarizability tensor
+        :math:`\beta`.
+
+        .. math::
+
+            \beta = \dfrac{\partial \alpha}{\partial F}
+                  = \dfrac{\partial^2 \mu}{\partial F^2}
+                  = -\dfrac{\partial^3 E}{\partial F^3}
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        step_size : float | int, optional
+            Step size for the numerical derivative.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None`` (zero field).
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+
+        Returns
+        -------
+        Tensor
+            Hyperpolarizability tensor of shape ``(..., 3, 3, 3)``.
+        """
         fn = partial(
             self.polarizability_numerical,
             positions,
@@ -336,6 +631,7 @@ class NumericalCalculator(EnergyCalculator):
             step_size=step_size,
             field_grad=field_grad,
         )
+        # (..., 3, 3, 3)
         return _fd_field(
             self._f0(field),
             self.numbers.shape[:-1],
@@ -344,6 +640,8 @@ class NumericalCalculator(EnergyCalculator):
             (3, 3),
             self.dd,
         )
+
+    # SPECTRA
 
     @_numerical
     def ir_numerical(
@@ -355,10 +653,37 @@ class NumericalCalculator(EnergyCalculator):
         field: Tensor | None = None,
         field_grad: Tensor | None = None,
     ) -> vib.IRResult:
-        """Numerically calculate IR frequencies and intensities for 1D or 2D batches."""
+        """
+        Numerically calculate the frequencies and intensities of IR spectra.
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        step_size : float | int, optional
+            Step size for the numerical derivative.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None``.
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+
+        Returns
+        -------
+        vib.IRResult
+            Result container with frequencies (shape: ``(..., nfreqs)``) and
+            intensities (shape: ``(..., nfreqs)``) of IR spectra.
+        """
+        # run vibrational analysis first
         vr = self.vibration_numerical(
             positions, chrg, spin, step_size, field=field, field_grad=field_grad
         )
+        # calculate nuclear dipole derivative dmu/dR: (..., 3, nat, 3)
         dmu = self.dipole_deriv_numerical(
             positions, chrg, spin, step_size, self._f0(field), field_grad
         )
@@ -374,11 +699,42 @@ class NumericalCalculator(EnergyCalculator):
         field: Tensor | None = None,
         field_grad: Tensor | None = None,
     ) -> vib.RamanResult:
-        """Numerically calculate Raman frequencies, intensities, and depolarization ratios."""
+        """
+        Numerically calculate the frequencies, static intensities, and
+        depolarization ratio of Raman spectra.
+
+        Formula taken from `here <https://doi.org/10.1080/00268970701516412>`__.
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        step_size : float | int, optional
+            Step size for the numerical derivative.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None``.
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+
+        Returns
+        -------
+        vib.RamanResult
+            Result container with frequencies (shape: ``(..., nfreqs)``),
+            intensities (shape: ``(..., nfreqs)``), and depolarization ratios
+            (shape: ``(..., nfreqs)``) of Raman spectra.
+        """
+        # run vibrational analysis first
         vr = self.vibration_numerical(
             positions, chrg, spin, step_size, field=field, field_grad=field_grad
         )
         ps = 2e-4 if step_size == defaults.STEP_SIZE else step_size
+        # d(..., 3, 3) / d(..., nat, 3) -> (..., 3, 3, nat, 3)
         da = self.pol_deriv_numerical(
             positions, chrg, spin, ps, self._f0(field), field_grad
         )

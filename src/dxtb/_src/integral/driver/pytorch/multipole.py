@@ -235,6 +235,7 @@ def _shift_dipole_to_ket(
     Tensor
         Ket-centered dipole integral, shape ``(..., 3, nao, nao)``.
     """
+    # R_{a,j} S_ij for every axis a -> D_a = D^0_a - R_{a,j} S_ij
     shift = ket_positions.transpose(-1, -2).unsqueeze(-2) * overlap.unsqueeze(
         -3
     )
@@ -279,11 +280,13 @@ def _shift_quadrupole_to_ket(
     Tensor
         Ket-centered quadrupole integral, shape ``(..., 6, nao, nao)``.
     """
+    # Ket-atom coordinates R_{a,j} and R_{b,j} for each of the 6 components
     r_a = ket_positions[..., _AXIS_A].transpose(-1, -2).unsqueeze(-2)
     r_b = ket_positions[..., _AXIS_B].transpose(-1, -2).unsqueeze(-2)
-    rb_da = r_b * dipole[..., _AXIS_A, :, :]
-    ra_db = r_a * dipole[..., _AXIS_B, :, :]
-    ra_rb_s = (r_a * r_b) * overlap.unsqueeze(-3)
+    rb_da = r_b * dipole[..., _AXIS_A, :, :]  # R_{b,j} D^0_{a,ij}
+    ra_db = r_a * dipole[..., _AXIS_B, :, :]  # R_{a,j} D^0_{b,ij}
+    ra_rb_s = (r_a * r_b) * overlap.unsqueeze(-3)  # R_{a,j} R_{b,j} S_ij
+    # Q_ab = Q^0_ab - R_b D^0_a - R_a D^0_b + R_a R_b S
     return quadrupole - rb_da - ra_db + ra_rb_s
 
 
@@ -297,6 +300,12 @@ def evaluate_moments(
     quadrupole (not yet traceless, see
     :func:`~dxtb._src.integral.evaluation.evaluate_integrals`).
     """
+    # The overlap and the ket-centered moments do not depend on where the
+    # molecule sits. The raw moments about the common origin, however, grow
+    # with the distance to that origin, and the shift to the ket atom then
+    # subtracts large, nearly equal terms (in single precision, the
+    # quadrupole loses about 1e-2 for a molecule 100 Bohr from the origin).
+    # Using the centroid as the common origin keeps these terms small.
     positions = positions - positions.mean(dim=-2, keepdim=True)
     if intlevel >= labels.INTLEVEL_QUADRUPOLE:
         comps = _ALL_10_COMPONENTS

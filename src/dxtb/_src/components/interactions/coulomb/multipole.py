@@ -102,6 +102,7 @@ def build_aes2_cache(setup: AES2Setup, positions: Tensor) -> AES2Cache:
             positions=positions,
         )
     )
+    # tblite: coulomb/multipole.f90::get_mrad (Eq.29: CN-damped multipole radii)
     t1 = torch.exp(-setup.kexp * (cn - setup.vcn - setup.shift))
     t2 = (setup.rmax - setup.rad) / (1.0 + t1)
     mrad = setup.rad + t2

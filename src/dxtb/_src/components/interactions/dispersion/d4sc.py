@@ -206,6 +206,9 @@ def build_d4sc_cache(
     model = setup.model
     ref_tabs = _d4sc_reference_tables(numbers, model, setup.rcov.dtype)
     cn, gwk = _d4sc_cn_and_gwk(setup, positions, ref_tabs)
+    # tblite: disp/d4.f90::get_dispersion_matrix
+    # Multiply two-body damping with un-weighted reference C6 coefficients so
+    # charge-dependent zeta weights can be updated self-consistently in SCF.
     dispmat = d4sc_dispersion_matrix(
         numbers,
         positions,

@@ -14,7 +14,13 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Singlepoint, energy, Wiberg bond orders, and ``calculate`` dispatcher."""
+"""
+Calculators: Energy
+===================
+
+Base calculator for single-point energy, SCF wavefunction/charge outputs, and
+Wiberg bond orders of an extended tight-binding Method.
+"""
 
 from __future__ import annotations
 
@@ -129,7 +135,12 @@ def kwargs_for(method: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
 
 
 class EnergyCalculator(BaseCalculator):
-    """Calculator providing singlepoint, energy, and SCF orbital/charge outputs."""
+    """
+    Parametrized calculator defining the extended tight-binding Method.
+
+    This class provides single-point calculations, total energies, SCF
+    orbital/charge quantities, and Wiberg bond orders.
+    """
 
     implemented_properties: list[str] = [
         "bond_orders",
@@ -152,7 +163,36 @@ class EnergyCalculator(BaseCalculator):
         field_grad: Tensor | None = None,
         **kwargs: Any,
     ) -> Result:
-        """Perform a single-point calculation for 1D or right-padded 2D structures."""
+        """
+        Entry point for performing single-point calculations.
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0 (also for batched calculations). May
+            be fractional. At finite electronic temperature, the energy is
+            differentiable with respect to it.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None``.
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+        **kwargs : Any
+            ``write_overlap``, ``write_dipole``, ``write_quadrupole``, and
+            ``write_hcore`` write the matrix to the given path;
+            ``cuda_sync_in_scf`` synchronizes CUDA in the SCF timer. Any other
+            keyword argument raises a ``TypeError``.
+
+        Returns
+        -------
+        Result
+            Single-point result container.
+        """
         check_singlepoint_options(kwargs, "singlepoint")
         OutputHandler.write_stdout("Singlepoint ", v=3)
         plan = self._active_plan()
@@ -175,7 +215,33 @@ class EnergyCalculator(BaseCalculator):
         keepdim: bool = False,
         **kwargs: Any,
     ) -> Tensor:
-        """Calculate the total energy ``E`` of shape ``()`` or ``(B,)``."""
+        """
+        Calculate the total energy :math:`E` of the Structure.
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None``.
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+        keepdim : bool, optional
+            Keep the summed atom dimension. Defaults to ``False``.
+        **kwargs : Any
+            Single-point options (see :meth:`singlepoint`).
+
+        Returns
+        -------
+        Tensor
+            Total energy of shape ``()`` (or ``(B,)`` when batched).
+        """
         res = self.singlepoint(
             positions, chrg, spin, field, field_grad, **kwargs
         )
@@ -215,7 +281,31 @@ class EnergyCalculator(BaseCalculator):
         field_grad: Tensor | None = None,
         **kwargs: Any,
     ) -> Tensor:
-        """Calculate Wiberg bond orders of shape ``(nat, nat)`` or ``(B, nat, nat)``."""
+        """
+        Calculate the (Wiberg) bond order matrix.
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None``.
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+        **kwargs : Any
+            Single-point options (see :meth:`singlepoint`).
+
+        Returns
+        -------
+        Tensor
+            Bond order matrix of shape ``(..., nat, nat)``.
+        """
         res = self.singlepoint(
             positions, chrg, spin, field, field_grad, **kwargs
         )
@@ -296,7 +386,36 @@ class EnergyCalculator(BaseCalculator):
         spin: Tensor | float | int | None = defaults.SPIN,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        """Dispatch and return requested properties in a dictionary."""
+        """
+        Calculate the requested properties. This is a dispatcher method that
+        calls the appropriate methods of the Calculator.
+
+        Parameters
+        ----------
+        properties : list[str]
+            List of properties to calculate.
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        **kwargs : Any
+            Keyword arguments of the property methods. Each method (and the
+            single point for the energy and the Result fields) receives the
+            ones it takes; every keyword argument must be taken by at least
+            one requested property.
+
+        Returns
+        -------
+        dict[str, Any]
+            Values for the requested properties, returned explicitly.
+
+        Raises
+        ------
+        TypeError
+            A keyword argument is taken by none of the requested properties.
+        """
         values: dict[str, Any] = {}
         rfields = {
             "charges": "charges",

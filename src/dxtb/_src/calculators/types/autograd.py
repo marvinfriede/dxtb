@@ -14,7 +14,13 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Canonical ``torch.func`` property calculator backed by ``BatchPlan``."""
+"""
+Calculators: Autograd
+=====================
+
+Calculator for the extended tight-binding Method evaluating analytical and
+response properties via :mod:`torch.func` and variational response.
+"""
 
 from __future__ import annotations
 
@@ -58,8 +64,14 @@ def _require_field_grad(field_grad: Any) -> None:
 
 
 class AutogradCalculator(EnergyCalculator):
-    """Calculator evaluating analytical and response properties via ``torch.func``."""
+    """
+    Parametrized calculator defining the extended tight-binding Method.
 
+    This class provides molecular properties and vibrational spectra via
+    automatic differentiation and variational SCF response.
+    """
+
+    # Names of implemented methods of the Calculator.
     implemented_properties = (
         EnergyCalculator.implemented_properties + DERIVATIVE_PROPERTIES
     )
@@ -109,7 +121,39 @@ class AutogradCalculator(EnergyCalculator):
         retain_graph: bool | None = None,
         **kwargs: Any,
     ) -> Tensor:
-        """Calculate nuclear forces ``-dE/dR`` of shape ``(..., nat, 3)``."""
+        r"""
+        Calculate the nuclear forces :math:`f` via AD.
+
+        .. math::
+
+            f = -\dfrac{\partial E}{\partial R}
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None``.
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+        create_graph : bool, optional
+            If ``True``, graph of the derivative will be constructed, allowing
+            to compute higher-order derivative products. Defaults to ``False``.
+        retain_graph : bool | None, optional
+            Whether to retain the computation graph (ignored by functional
+            ``torch.func`` evaluation). Defaults to ``None``.
+
+        Returns
+        -------
+        Tensor
+            Atomic forces of shape ``(..., nat, 3)``.
+        """
         del retain_graph
         check_singlepoint_options(kwargs, "forces")
         OutputHandler.write_stdout("\nForces\n------\n", v=5)
@@ -141,7 +185,41 @@ class AutogradCalculator(EnergyCalculator):
         create_graph: bool = False,
         **kwargs: Any,
     ) -> Tensor:
-        """Calculate nuclear Hessian ``d^2E/dR^2`` of shape ``(..., nat, 3, nat, 3)``."""
+        r"""
+        Calculate the nuclear Hessian :math:`H` via AD.
+
+        .. math::
+
+            H = \dfrac{\partial^2 E}{\partial R^2}
+              = -\dfrac{\partial f}{\partial R}
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        matrix : bool, optional
+            Whether to reshape the Hessian to a 2D matrix of shape
+            ``(..., nat*3, nat*3)``. Defaults to ``False``.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None``.
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+        create_graph : bool, optional
+            If ``True``, retain higher-order derivative graph. Defaults to
+            ``False``.
+
+        Returns
+        -------
+        Tensor
+            Hessian of shape ``(..., nat, 3, nat, 3)`` or
+            ``(..., nat*3, nat*3)``.
+        """
         check_singlepoint_options(kwargs, "hessian")
         h = self._eval(
             _fn.system_hessian,
@@ -154,6 +232,7 @@ class AutogradCalculator(EnergyCalculator):
             graph=bool(create_graph),
             kw=kwargs,
         )
+        # reshape (..., nat, 3, nat, 3) to (..., nat*3, nat*3) when requested
         dof = 3 * self._plan.max_nat
         return h.reshape(*h.shape[:-4], dof, dof) if matrix else h
 
@@ -169,7 +248,37 @@ class AutogradCalculator(EnergyCalculator):
         field_grad: Tensor | None = None,
         **kwargs: Any,
     ) -> VibResult:
-        """Perform vibrational analysis for 1D or right-padded 2D structures."""
+        """
+        Perform vibrational analysis. This calculates the Hessian matrix and
+        diagonalizes the mass-weighted Hessian to obtain the vibrational
+        frequencies and normal modes.
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        project_translational : bool, optional
+            Project out translational modes. Defaults to ``True``.
+        project_rotational : bool, optional
+            Project out rotational modes. Defaults to ``True``.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None``.
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+
+        Returns
+        -------
+        VibResult
+            Result container with vibrational frequencies (shape:
+            ``(..., nfreqs)``) and normal modes (shape:
+            ``(..., nat*3, nfreqs)``).
+        """
         check_singlepoint_options(kwargs, "vibration")
         h = self.hessian(
             positions,
@@ -194,7 +303,33 @@ class AutogradCalculator(EnergyCalculator):
         field: Tensor | None = None,
         field_grad: Tensor | None = None,
     ) -> Tensor:
-        """Calculate electric dipole moment ``-dE/dF`` of shape ``(..., 3)``."""
+        r"""
+        Calculate the electric dipole moment :math:`\mu` via AD.
+
+        .. math::
+
+            \mu = -\dfrac{\partial E}{\partial F}
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None`` (zero field).
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+
+        Returns
+        -------
+        Tensor
+            Electric dipole moment of shape ``(..., 3)``.
+        """
         return self._eval(
             _fn.system_dipole,
             positions,
@@ -212,7 +347,46 @@ class AutogradCalculator(EnergyCalculator):
         field_grad: Tensor | None = None,
         field: Tensor | None = None,
     ) -> Tensor:
-        """Calculate packed quadrupole moment ``-3 dE/dG`` of shape ``(..., 6)``."""
+        r"""
+        Calculate the traceless electric quadrupole moment :math:`\Theta` via
+        AD.
+
+        .. math::
+
+            \Theta_{ij} = -3 \, \dfrac{\partial E}{\partial G_{ij}}
+
+        where :math:`G` is the electric field gradient passed via
+        ``field_grad=``. The result is packed in lower-triangular order
+        ``xx, yx, yy, zx, zy, zz``.
+
+        .. note::
+
+            This is the derivative of a rotation-covariant energy. It agrees
+            with the analytical quadrupole moment for the diagonal elements,
+            whereas the off-diagonal elements of the analytical result double
+            the contribution of the point charges and dipoles (following
+            ``tblite``).
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``
+            (required).
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None``.
+
+        Returns
+        -------
+        Tensor
+            Traceless quadrupole moment of shape ``(..., 6)``.
+        """
         _require_field_grad(field_grad)
         return self._eval(
             _fn.system_quadrupole, positions, chrg, spin, field, field_grad
@@ -229,7 +403,37 @@ class AutogradCalculator(EnergyCalculator):
         create_graph: bool = True,
         **kwargs: Any,
     ) -> Tensor:
-        """Calculate Cartesian dipole derivative ``d(mu)/dR`` of shape ``(..., 3, nat, 3)``."""
+        r"""
+        Calculate the Cartesian dipole derivative :math:`\mu'`.
+
+        .. math::
+
+            \mu' = \dfrac{\partial \mu}{\partial R}
+                 = -\dfrac{\partial^2 E}{\partial F \partial R}
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None`` (zero field).
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+        create_graph : bool, optional
+            If ``True`` (default), retain higher-order derivative graph when
+            outer gradients are enabled.
+
+        Returns
+        -------
+        Tensor
+            Cartesian dipole derivative of shape ``(..., 3, nat, 3)``.
+        """
         check_singlepoint_options(kwargs, "dipole_deriv")
         return self._eval(
             _fn.system_dipole_deriv,
@@ -253,7 +457,34 @@ class AutogradCalculator(EnergyCalculator):
         field: Tensor | None = None,
         field_grad: Tensor | None = None,
     ) -> Tensor:
-        """Calculate static polarizability ``-d^2E/dF^2`` of shape ``(..., 3, 3)``."""
+        r"""
+        Calculate the static polarizability tensor :math:`\alpha`.
+
+        .. math::
+
+            \alpha = \dfrac{\partial \mu}{\partial F}
+                   = -\dfrac{\partial^2 E}{\partial F^2}
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None`` (zero field).
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+
+        Returns
+        -------
+        Tensor
+            Polarizability tensor of shape ``(..., 3, 3)``.
+        """
         return self._eval(
             _fn.system_polarizability,
             positions,
@@ -274,7 +505,40 @@ class AutogradCalculator(EnergyCalculator):
         create_graph: bool = True,
         **kwargs: Any,
     ) -> Tensor:
-        """Calculate polarizability derivative ``d(alpha)/dR`` of shape ``(..., 3, 3, nat, 3)``."""
+        r"""
+        Calculate the Cartesian polarizability derivative (Raman susceptibility)
+        :math:`\chi`.
+
+        .. math::
+
+            \chi = \alpha'
+                 = \dfrac{\partial \alpha}{\partial R}
+                 = -\dfrac{\partial^3 E}{\partial F^2 \partial R}
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None`` (zero field).
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+        create_graph : bool, optional
+            If ``True`` (default), constructs and retains the higher-order
+            derivative graph when outer gradients are enabled; if ``False``,
+            returns a terminal third-order tensor.
+
+        Returns
+        -------
+        Tensor
+            Polarizability derivative of shape ``(..., 3, 3, nat, 3)``.
+        """
         check_singlepoint_options(kwargs, "pol_deriv")
         f = self._f0(field)
         return self._eval(
@@ -301,7 +565,39 @@ class AutogradCalculator(EnergyCalculator):
         *,
         create_graph: bool = True,
     ) -> Tensor:
-        """Calculate static hyperpolarizability ``-d^3E/dF^3`` of shape ``(..., 3, 3, 3)``."""
+        r"""
+        Calculate the static first hyperpolarizability tensor :math:`\beta`.
+
+        .. math::
+
+            \beta = \dfrac{\partial \alpha}{\partial F}
+                  = \dfrac{\partial^2 \mu}{\partial F^2}
+                  = -\dfrac{\partial^3 E}{\partial F^3}
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None`` (zero field).
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+        create_graph : bool, optional
+            If ``True`` (default), constructs and retains the higher-order
+            derivative graph when outer gradients are enabled; if ``False``,
+            returns a terminal third-order tensor.
+
+        Returns
+        -------
+        Tensor
+            Hyperpolarizability tensor of shape ``(..., 3, 3, 3)``.
+        """
         f = self._f0(field)
         return self._eval(
             _fn.system_hyperpolarizability,
@@ -312,6 +608,8 @@ class AutogradCalculator(EnergyCalculator):
             field_grad,
             graph=bool(create_graph),
         )
+
+    # SPECTRA
 
     def ir(
         self,
@@ -325,13 +623,41 @@ class AutogradCalculator(EnergyCalculator):
         field_grad: Tensor | None = None,
         **kwargs: Any,
     ) -> IRResult:
-        """Calculate IR frequencies and intensities for 1D or 2D batches."""
+        """
+        Calculate the frequencies and intensities of IR spectra.
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        project_translational : bool, optional
+            Project out translational modes. Defaults to ``True``.
+        project_rotational : bool, optional
+            Project out rotational modes. Defaults to ``True``.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None``.
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+
+        Returns
+        -------
+        IRResult
+            Result container with frequencies (shape: ``(..., nfreqs)``) and
+            intensities (shape: ``(..., nfreqs)``) of IR spectra.
+        """
         check_singlepoint_options(kwargs, "ir")
         OutputHandler.write_stdout("\nIR Spectrum\n-----------", v=4)
         pkw = {
             "project_translational": project_translational,
             "project_rotational": project_rotational,
         }
+        # run vibrational analysis first
         vr = self.vibration(
             positions,
             chrg,
@@ -341,6 +667,7 @@ class AutogradCalculator(EnergyCalculator):
             **pkw,
             **kwargs,
         )
+        # calculate nuclear dipole derivative dmu/dR: (..., 3, nat, 3)
         dmu = self.dipole_deriv(
             positions,
             chrg,
@@ -364,13 +691,45 @@ class AutogradCalculator(EnergyCalculator):
         field_grad: Tensor | None = None,
         **kwargs: Any,
     ) -> RamanResult:
-        """Calculate Raman frequencies, intensities, and depolarization ratios."""
+        """
+        Calculate the frequencies, static intensities, and depolarization ratio
+        of Raman spectra.
+
+        Formula taken from `here <https://doi.org/10.1080/00268970701516412>`__.
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        chrg : Tensor | float | int, optional
+            Total charge. Defaults to 0.
+        spin : Tensor | float | int | None, optional
+            Number of unpaired electrons. Defaults to ``None``.
+        project_translational : bool, optional
+            Project out translational modes. Defaults to ``True``.
+        project_rotational : bool, optional
+            Project out rotational modes. Defaults to ``True``.
+        field : Tensor | None, optional
+            External homogeneous electric field of shape ``(..., 3)``.
+            Defaults to ``None``.
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``.
+            Defaults to ``None``.
+
+        Returns
+        -------
+        RamanResult
+            Result container with frequencies (shape: ``(..., nfreqs)``),
+            intensities (shape: ``(..., nfreqs)``), and depolarization ratios
+            (shape: ``(..., nfreqs)``) of Raman spectra.
+        """
         check_singlepoint_options(kwargs, "raman")
         OutputHandler.write_stdout("\nRaman Spectrum\n--------------", v=4)
         pkw = {
             "project_translational": project_translational,
             "project_rotational": project_rotational,
         }
+        # run vibrational analysis first
         vr = self.vibration(
             positions,
             chrg,
@@ -380,6 +739,7 @@ class AutogradCalculator(EnergyCalculator):
             **pkw,
             **kwargs,
         )
+        # d(..., 3, 3) / d(..., nat, 3) -> (..., 3, 3, nat, 3)
         da = self.pol_deriv(
             positions,
             chrg,

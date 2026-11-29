@@ -602,8 +602,24 @@ def build_es2_cache(setup: ES2Setup, positions: Tensor) -> ES2Cache:
 
 
 def build_es2_coulomb(setup: ES2Setup, positions: Tensor) -> Tensor:
-    """Build the atom- or shell-resolved ES2 matrix for current positions."""
+    r"""
+    Build the atom- or shell-resolved isotropic ES2 Coulomb matrix for current
+    positions.
+
+    Implements the generalized Klopman-Ohno-type damped Coulomb interaction
+    (Eqs. 26 and 30 of the xTB review / GFN1-xTB & GFN2-xTB papers):
+
+    .. math::
+
+        \gamma_{AB, ll'} =
+            \left(R_{AB}^{g_{\mathrm{exp}}}
+            + \eta_{AB, ll'}^{-g_{\mathrm{exp}}}\right)^{-1 / g_{\mathrm{exp}}}
+
+    where :math:`\eta_{AB, ll'}` is the averaged chemical hardness (Hubbard
+    parameter) of shells :math:`A_l` and :math:`B_{l'}`.
+    """
     dd: DD = {"device": positions.device, "dtype": positions.dtype}
+    # eps to avoid NaN in double backward at zero off-diagonal distance
     eps = torch.tensor(torch.finfo(positions.dtype).eps, **dd)
     zero = torch.tensor(0.0, **dd)
     distances = storch.cdist(positions, positions, p=2)
@@ -617,16 +633,22 @@ def build_es2_coulomb(setup: ES2Setup, positions: Tensor) -> Tensor:
         ):
             raise RuntimeError("Shell-resolved ES2 setup is incomplete.")
         shell_distances = wrap_gather(distances, (-2, -1), setup.shells_to_atom)
+
+        # all distances to the power of "gexp" (R^gexp_AB from Eq.26)
         dist_gexp = torch.where(
             setup.shell_pair_mask,
             torch.pow(shell_distances + eps, setup.gexp),
             eps,
         )
+
+        # Eq.30: averaging function for hardnesses (Hubbard parameter)
         avg = torch.where(
             setup.shell_mask,
             setup.average(setup.shell_hubbard + eps),
             eps,
         )
+
+        # Eq.26: Coulomb matrix
         tmp = dist_gexp + torch.where(
             setup.shell_mask, torch.pow(avg, -setup.gexp), eps
         )
@@ -639,16 +661,21 @@ def build_es2_coulomb(setup: ES2Setup, positions: Tensor) -> Tensor:
     if setup.atom_hubbard is None:
         raise RuntimeError("Atom-resolved ES2 setup has no Hubbard values.")
 
+    # all distances to the power of "gexp" (R^gexp_AB from Eq.26)
     dist_gexp = torch.where(
         setup.atom_pair_mask,
         torch.pow(distances + eps, setup.gexp),
         eps,
     )
+
+    # Eq.30: averaging function for hardnesses (Hubbard parameter)
     avg = torch.where(
         setup.atom_mask,
         setup.average(setup.atom_hubbard + eps),
         eps,
     )
+
+    # Eq.26: Coulomb matrix
     tmp = dist_gexp + torch.where(
         setup.atom_mask, torch.pow(avg, -setup.gexp), eps
     )

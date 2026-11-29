@@ -8,7 +8,27 @@
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
-"""GFN0-xTB H0 specification, core Hamiltonian, and model builders."""
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""
+xTB Hamiltonians: GFN0-xTB
+==========================
+
+Charge- and EEQ-dependent GFN0-xTB core Hamiltonian, H0 setup, and model
+builders.
+
+References
+----------
+- P. Pracht, E. Caldeweyher, S. Ehlert, S. Grimme, *ChemRxiv*, **2019**.
+  DOI: `10.26434/chemrxiv.8326202.v1
+  <https://doi.org/10.26434/chemrxiv.8326202.v1>`__
+- Standalone reference implementation: `pprcht/gfn0
+  <https://github.com/pprcht/gfn0>`__
+"""
 
 from __future__ import annotations
 
@@ -69,15 +89,50 @@ def gather_gfn0_hscale(
     par: ParamModule,
     dd: DD,
 ) -> Tensor:
-    """Build GFN0 shell-pair off-site scaling weighted by Slater exponents."""
+    r"""
+    Build GFN0 shell-pair off-site scaling weighted by Slater exponents.
+
+    Implements the Slater-exponent weighting factor :math:`Y(\zeta_l^A, \zeta_m^B)`
+    from Eq. 10 of Pracht et al., *ChemRxiv* (2019) (analogous to Eq. 37 of
+    GFN2-xTB):
+
+    .. math::
+
+        Y(\zeta_l^A, \zeta_m^B) =
+            \left(\frac{2\sqrt{\zeta_l^A \zeta_m^B}}
+            {\zeta_l^A + \zeta_m^B}\right)^{w_{\mathrm{exp}}}
+
+    Parameters
+    ----------
+    unique : Tensor
+        Unique atomic numbers in the system.
+    ihelp : IndexHelper
+        Index mapping for the basis set.
+    valence : Tensor
+        Unused valence-shell mask (kept for uniform ``gather_hscale`` signature;
+        GFN0 applies non-valence ``kdiff`` scaling in :func:`build_gfn0_hcore`).
+    par : ParamModule
+        GFN0-xTB parametrization module.
+    dd : DD
+        Target device and floating-point dtype dictionary.
+
+    Returns
+    -------
+    Tensor
+        Shell-pair off-site scaling matrix of shape ``(nushell, nushell)``.
+    """
     del valence
     if par.is_none("hamiltonian"):
         raise RuntimeError("Parametrization does not specify Hamiltonian.")
+
     angular = ihelp.unique_angular
     angular_labels = [ANGULAR_LABELS.get(int(ang), PAD) for ang in angular]
     shell = par.get("hamiltonian.xtb.shell")
     wexp = par.get("hamiltonian.xtb.wexp").to(**dd)
 
+    # --------------------------------------------
+    # Eq.10 (GFN0) / Eq.37 (GFN2): Y(z^A_l, z^B_m)
+    # --------------------------------------------
     zeta = par.get_elem_param(unique, "slater", pad_val=1).to(**dd)
     zi, zj = zeta.unsqueeze(-1), zeta.unsqueeze(-2)
     zweight = storch.safe_pow(
@@ -87,13 +142,14 @@ def gather_gfn0_hscale(
     result = torch.ones((len(angular), len(angular)), **dd)
     for i, label_i in enumerate(angular_labels):
         for j, label_j in enumerate(angular_labels):
+            # Check both shell-pair orderings (e.g. "sp" and "ps")
             key1, key2 = f"{label_i}{label_j}", f"{label_j}{label_i}"
             if key1 in shell:
                 value = par.get(f"hamiltonian.xtb.shell.{key1}").to(**dd)
             elif key2 in shell:
                 value = par.get(f"hamiltonian.xtb.shell.{key2}").to(**dd)
             elif PAD in (label_i, label_j):
-                value = torch.tensor(1.0, **dd)
+                value = torch.tensor(1.0, **dd)  # dummy for padding
             else:
                 raise KeyError(
                     f"GFN0 Hamiltonian: missing shell pair '{key1}'."
@@ -111,7 +167,30 @@ def setup_gfn0_h0(
     dtype: torch.dtype | None = None,
     cn: Any = _UNSET,
 ) -> H0Setup:
-    """Gather composition-dependent GFN0-xTB H0 data and main EEQ model."""
+    """
+    Gather composition-dependent GFN0-xTB H0 data and main EEQ model.
+
+    Parameters
+    ----------
+    numbers : Tensor
+        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+    par : ParamModule
+        GFN0-xTB parametrization module.
+    ihelp : IndexHelper
+        Helper class for indexing.
+    device : torch.device | None, optional
+        Target device. Defaults to ``numbers.device``.
+    dtype : torch.dtype | None, optional
+        Target floating-point dtype. Defaults to ``par.dtype``.
+    cn : Any, optional
+        Unused coordination-number argument (GFN0 uses its built-in capped
+        ``erf`` CN).
+
+    Returns
+    -------
+    H0Setup
+        Composition-dependent GFN0-xTB H0 container.
+    """
     del cn
     _, dd = _resolve_h0_inputs(
         numbers,
@@ -131,6 +210,7 @@ def setup_gfn0_h0(
     valence = common["valence"]
     hscale = gather_gfn0_hscale(unique, ihelp, valence, par, dd)
 
+    # EEQModel indexes parameters directly by atomic number 0..Z_max
     elements = (
         torch.arange(
             int(numbers.max().item()) + 1,
@@ -147,6 +227,9 @@ def setup_gfn0_h0(
         rad=par.get_elem_param(elements, "eeq_rad", pad_val=0).to(**dd),
     )
 
+    # The standalone reference keeps H0 in eV and converts its electronic
+    # energy afterwards. dxtb keeps H0 in Hartree, so convert every
+    # energy-like H0 table with tad-mctc's canonical conversion here.
     return H0Setup(
         method="gfn0",
         ihelp=ihelp,
@@ -168,7 +251,19 @@ def setup_gfn0_h0(
 
 
 def get_gfn0_cn_model(setup: H0Setup) -> CNModel:
-    """Construct the capped erf coordination-number model from ``setup``."""
+    """
+    Construct the capped ``erf`` coordination-number model from ``setup``.
+
+    Parameters
+    ----------
+    setup : H0Setup
+        GFN0-xTB H0 setup data.
+
+    Returns
+    -------
+    CNModel
+        Configured capped ``erf`` coordination-number model.
+    """
     assert setup.cn_radii is not None and setup.cn_cutoff is not None
     assert setup.cn_max is not None and setup.cn_kcn is not None
     cutoff = (
@@ -186,7 +281,21 @@ def get_gfn0_cn_model(setup: H0Setup) -> CNModel:
 
 
 def get_gfn0_coordination_number(setup: H0Setup, positions: Tensor) -> Tensor:
-    """Evaluate capped GFN0 coordination numbers at ``positions``."""
+    """
+    Evaluate capped GFN0 coordination numbers at ``positions``.
+
+    Parameters
+    ----------
+    setup : H0Setup
+        GFN0-xTB H0 setup data.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+
+    Returns
+    -------
+    Tensor
+        Capped coordination numbers of shape ``(..., nat)``.
+    """
     cn_model = get_gfn0_cn_model(setup)
     numbers = setup.numbers.expand(positions.shape[:-1])
     return cn_model(Structure(numbers=numbers, positions=positions))
@@ -200,7 +309,28 @@ def get_gfn0_eeq_charges(
     *,
     solve_mode: SolveMode = "schur",
 ) -> Tensor:
-    """Solve the coordinate-local main GFN0 EEQ model."""
+    """
+    Solve the coordinate-local main GFN0 EEQ model.
+
+    Parameters
+    ----------
+    setup : H0Setup
+        GFN0-xTB H0 setup data containing ``eeq_model``.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+    charge : Tensor | float | int
+        Total molecular charge.
+    cn : Tensor
+        Capped coordination numbers of shape ``(..., nat)``.
+    solve_mode : SolveMode, optional
+        Linear-solver mode forwarded to :meth:`EEQModel.solve`. Defaults to
+        ``"schur"``.
+
+    Returns
+    -------
+    Tensor
+        Classical EEQ atomic partial charges of shape ``(..., nat)``.
+    """
     assert setup.eeq_model is not None
     total_charge = any_to_tensor(
         charge, device=positions.device, dtype=positions.dtype
@@ -223,15 +353,49 @@ def get_gfn0_selfenergy(
     *,
     ihelp: IndexHelper | None = None,
 ) -> Tensor:
-    """Return environment-shifted GFN0 self-energies for every atom shell."""
-    ih = setup.ihelp if ihelp is None else ihelp
-    eps0 = ih.spread_ushell_to_shell(setup.selfenergy)
-    kcn = ih.spread_ushell_to_shell(setup.kcn)
-    kq = ih.spread_ushell_to_shell(setup.kq)
-    shell_cn = ih.spread_atom_to_shell(cn)
-    shell_q = ih.spread_atom_to_shell(charges)
-    kqat = ih.spread_uspecies_to_atom(setup.kqat)
-    shell_q2 = ih.spread_atom_to_shell(kqat * charges**2)
+    r"""
+    Return environment-shifted GFN0 self-energies for every atom shell.
+
+    In GFN0-xTB (Pracht et al., *ChemRxiv* 2019), shell levels depend on both
+    the capped ``erf`` coordination number :math:`\mathrm{CN}_A` and the
+    classical EEQ atomic partial charges :math:`q_A^{\mathrm{EEQ}}`:
+
+    .. math::
+
+        H_{A,l} = h_{A,l}^0 - k_{\mathrm{CN}, l} \, \mathrm{CN}_A
+                  - k_{q, l} \, q_A^{\mathrm{EEQ}}
+                  - k_{q, A}^{(2)} \, (q_A^{\mathrm{EEQ}})^2
+
+    where ``selfenergy``, ``kcn``, ``kq``, and ``kqat`` are stored in Hartree
+    with the ``dxtb``/``pprcht/gfn0`` sign convention.
+
+    Parameters
+    ----------
+    setup : H0Setup
+        GFN0-xTB H0 setup data.
+    cn : Tensor
+        Atom-resolved coordination numbers of shape ``(..., nat)``.
+    charges : Tensor
+        Atom-resolved EEQ partial charges of shape ``(..., nat)``.
+    ihelp : IndexHelper | None, optional
+        Optional explicit index helper overriding ``setup.ihelp``.
+
+    Returns
+    -------
+    Tensor
+        Shell-resolved self-energies in Hartree of shape ``(..., nshell)``.
+    """
+    ihelp = setup.ihelp if ihelp is None else ihelp
+
+    # Environment-shifted self-energies (CN + linear/quadratic EEQ charge)
+    eps0 = ihelp.spread_ushell_to_shell(setup.selfenergy)
+    kcn = ihelp.spread_ushell_to_shell(setup.kcn)
+    kq = ihelp.spread_ushell_to_shell(setup.kq)
+    shell_cn = ihelp.spread_atom_to_shell(cn)
+    shell_q = ihelp.spread_atom_to_shell(charges)
+
+    kqat = ihelp.spread_uspecies_to_atom(setup.kqat)
+    shell_q2 = ihelp.spread_atom_to_shell(kqat * charges**2)
     return eps0 - kcn * shell_cn - kq * shell_q - shell_q2
 
 
@@ -243,48 +407,109 @@ def build_gfn0_hcore(
     *,
     ihelp: IndexHelper | None = None,
 ) -> tuple[Tensor, Tensor]:
-    """Build the charge- and EEQ-dependent GFN0-xTB core Hamiltonian."""
+    r"""
+    Build the charge- and EEQ-dependent GFN0-xTB core Hamiltonian :math:`H^0`
+    and return ``(h0, refocc)``.
+
+    Implements the non-self-consistent GFN0-xTB Hamiltonian of Pracht et al.,
+    *ChemRxiv* (2019), DOI: `10.26434/chemrxiv.8326202.v1
+    <https://doi.org/10.26434/chemrxiv.8326202.v1>`__:
+
+    .. math::
+
+        H_{\mu\nu}^0 = \frac{1}{2} K_{AB}^{ll'} S_{\mu\nu}
+            \left(H_{A,l} + H_{B,l'}\right)
+            \Pi(R_{AB}, l, l') \, X(\mathrm{EN}_A, \mathrm{EN}_B, l, l')
+            \quad (A \neq B), \qquad
+        H_{\mu\mu}^0 = H_{A,l}
+
+    with environment-shifted levels :math:`H_{A,l}(\mathrm{CN}_A, q_A^{\mathrm{EEQ}})`
+    from :func:`get_gfn0_selfenergy`, Slater-exponent-weighted :math:`K_{AB}^{ll'}`
+    (Eq. 10), shell-dependent quadratic/quartic electronegativity polynomial
+    :math:`X = 1 + c_{ll'} \Delta\mathrm{EN}_{AB}^2 + k_{\mathrm{EN}}^{(4)} c_{ll'} \Delta\mathrm{EN}_{AB}^4`,
+    and ``kdiff`` scaling for valence/non-valence pairs (hydrogen's second
+    :math:`s`-shell).
+
+    Parameters
+    ----------
+    setup : H0Setup
+        Composition-dependent GFN0 H0 setup data.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+    overlap : Tensor | None, optional
+        AO overlap matrix of shape ``(..., nao, nao)``. If ``None``, off-site
+        blocks are returned in pre-overlap form. Defaults to ``None``.
+    charge : Tensor | float | int | None, optional
+        Total molecular charge (required by GFN0's EEQ model).
+    ihelp : IndexHelper | None, optional
+        Optional explicit index helper overriding ``setup.ihelp``.
+
+    Returns
+    -------
+    tuple[Tensor, Tensor]
+        Symmetric GFN0 core Hamiltonian of shape ``(..., nao, nao)`` (in
+        Hartree) and unique-shell reference occupations ``setup.refocc``.
+    """
     if charge is None:
         raise ValueError("Total molecular charge is required for GFN0 H0.")
     assert setup.enshell is not None and setup.enscale4 is not None
     assert setup.h0rad is not None and setup.kdiff is not None
-    ih = setup.ihelp if ihelp is None else ihelp
+    ihelp = setup.ihelp if ihelp is None else ihelp
 
+    # ------------------------------------------------------------
+    # H_(mu,mu): Environment-shifted self-energies (CN + EEQ q/q^2)
+    # ------------------------------------------------------------
     cn = get_gfn0_coordination_number(setup, positions)
     charges = get_gfn0_eeq_charges(setup, positions, charge, cn)
-    selfenergy = get_gfn0_selfenergy(setup, cn, charges, ihelp=ih)
+    selfenergy = get_gfn0_selfenergy(setup, cn, charges, ihelp=ihelp)
 
+    # masks
     atom_pairs = real_pairs(setup.numbers, mask_diagonal=True)
-    shell_pairs = ih.spread_atom_to_shell(atom_pairs, dim=(-2, -1))
+    shell_pairs = ihelp.spread_atom_to_shell(atom_pairs, dim=(-2, -1))
     zero = torch.tensor(0.0, device=positions.device, dtype=positions.dtype)
 
+    # -----------------------------------------------------
+    # PI(R_AB, l, l'): Distance-dependent shell polynomial
+    # -----------------------------------------------------
+    # Exact GFN0 distance-dependent shell polynomial. The stored shpoly
+    # values already contain the reference function's factor of 0.01.
     distances = storch.cdist(positions, positions, p=2)
-    h0rad = ih.spread_uspecies_to_atom(setup.h0rad)
+    h0rad = ihelp.spread_uspecies_to_atom(setup.h0rad)
     reduced = storch.safe_divide(
         distances, h0rad.unsqueeze(-1) + h0rad.unsqueeze(-2)
     )
-    root_reduced = ih.spread_atom_to_shell(
+    root_reduced = ihelp.spread_atom_to_shell(
         torch.where(atom_pairs, storch.safe_sqrt(reduced), zero),
         dim=(-2, -1),
     )
-    shpoly = ih.spread_ushell_to_shell(setup.shpoly)
+    shpoly = ihelp.spread_ushell_to_shell(setup.shpoly)
     distance_scale = (1.0 + shpoly.unsqueeze(-1) * root_reduced) * (
         1.0 + shpoly.unsqueeze(-2) * root_reduced
     )
 
-    angular = ih.unique_angular.clamp(min=0)
+    # ------------------------------------------------------
+    # X(EN_A, EN_B, l, l'): Quartic EN polynomial (enscale4)
+    # ------------------------------------------------------
+    # Shell-dependent quadratic and quartic electronegativity polynomial.
+    # 0.005 = 0.5 * 0.01 averages the percent-scaled shell EN factors.
+    angular = ihelp.unique_angular.clamp(min=0)
     shell_en = setup.enshell[angular]
     enscale = 0.005 * (shell_en.unsqueeze(-1) + shell_en.unsqueeze(-2))
-    enscale = ih.spread_ushell_to_shell(enscale, dim=(-2, -1))
-    en = ih.spread_uspecies_to_shell(setup.en)
+    enscale = ihelp.spread_ushell_to_shell(enscale, dim=(-2, -1))
+    en = ihelp.spread_uspecies_to_shell(setup.en)
     den2 = (en.unsqueeze(-1) - en.unsqueeze(-2)) ** 2
     enpoly = 1.0 + enscale * den2 + setup.enscale4 * enscale * den2**2
 
-    kpair = ih.spread_uspecies_to_shell(setup.kpair, dim=(-2, -1))
-    hscale = ih.spread_ushell_to_shell(setup.hscale, dim=(-2, -1))
+    # ------------------------------------------------------
+    # K_{AB}^{l,l'}: Off-site shell-pair and valence scaling
+    # ------------------------------------------------------
+    kpair = ihelp.spread_uspecies_to_shell(setup.kpair, dim=(-2, -1))
+    hscale = ihelp.spread_ushell_to_shell(setup.hscale, dim=(-2, -1))
     scale = hscale * kpair * enpoly
 
-    valence = ih.spread_ushell_to_shell(setup.valence)
+    # Scale mixed valence/non-valence shell pairs (duplicate H 2s shell) by
+    # kdiff; non-valence/non-valence off-site blocks vanish.
+    valence = ihelp.spread_ushell_to_shell(setup.valence)
     both_valence = valence.unsqueeze(-1) & valence.unsqueeze(-2)
     one_nonvalence = valence.unsqueeze(-1) ^ valence.unsqueeze(-2)
     scale = torch.where(
@@ -293,13 +518,18 @@ def build_gfn0_hcore(
         torch.where(one_nonvalence, scale * setup.kdiff, zero),
     )
 
+    # --------------------------------------------------
+    # H_EHT: Off-diagonal overlap-scaled & on-site H_0
+    # --------------------------------------------------
     average = 0.5 * (selfenergy.unsqueeze(-1) + selfenergy.unsqueeze(-2))
     shell_h0 = torch.where(shell_pairs, distance_scale * scale * average, zero)
-    h0 = ih.spread_shell_to_orbital(shell_h0, dim=(-2, -1))
+    h0 = ihelp.spread_shell_to_orbital(shell_h0, dim=(-2, -1))
     if overlap is not None:
         h0 = h0 * overlap
 
-    diagonal = ih.spread_shell_to_orbital(selfenergy)
+    # The reference sets only true orbital diagonals on-site. In
+    # particular, the duplicate hydrogen s shells have no on-site block.
+    diagonal = ihelp.spread_shell_to_orbital(selfenergy)
     h0 = symmetrize(h0, force=True) + torch.diag_embed(diagonal)
     return h0, setup.refocc
 
@@ -311,7 +541,26 @@ def gfn0_components(
     exclude: Collection[str] = (),
     dd: DD,
 ) -> tuple[tuple[Classical, ...], tuple[Interaction, ...]]:
-    """Instantiate built-in classical and interaction components for GFN0-xTB."""
+    """
+    Instantiate built-in classical and interaction components for GFN0-xTB.
+
+    Parameters
+    ----------
+    numbers : Tensor
+        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+    par : ParamModule
+        GFN0-xTB parametrization module.
+    exclude : Collection[str], optional
+        Component names to omit (``"ies"``, ``"disp"``, ``"rep"``, ``"srb"``).
+        Defaults to ``()``.
+    dd : DD
+        Target device and floating-point dtype dictionary.
+
+    Returns
+    -------
+    tuple[tuple[Classical, ...], tuple[Interaction, ...]]
+        Classical terms (IES, D4, repulsion, SRB) and empty interaction tuple.
+    """
     exc = set(exclude)
     uniq = torch.unique(numbers)
     c0 = torch.tensor(defaults.CHRG, **dd)
@@ -338,7 +587,32 @@ def new_gfn0_model(
     device: torch.device | None = None,
     dtype: torch.dtype | None = None,
 ) -> Model:
-    """Create a GFN0-xTB :class:`~dxtb._src.calculators.model.Model`."""
+    """
+    Create a GFN0-xTB :class:`~dxtb._src.calculators.model.Model`.
+
+    Parameters
+    ----------
+    par : Param | ParamModule | None, optional
+        GFN0-xTB parametrization. Defaults to built-in :data:`dxtb.GFN0_XTB`.
+    config : Config | None, optional
+        Model configuration. Defaults to GFN0-xTB defaults.
+    classical : tuple[Classical, ...], optional
+        Additional classical components. Defaults to ``()``.
+    interaction : tuple[Interaction, ...], optional
+        Additional self-consistent interactions. Defaults to ``()``.
+    auto_int_level : bool, optional
+        Automatically promote integral level to satisfy components.
+        Defaults to ``True``.
+    device : torch.device | None, optional
+        Target device for parameter conversion. Defaults to ``None``.
+    dtype : torch.dtype | None, optional
+        Target dtype for parameter conversion. Defaults to ``None``.
+
+    Returns
+    -------
+    Model
+        Configured GFN0-xTB model.
+    """
     from dxtb import GFN0_XTB
     from dxtb._src.calculators.model import Model
 
