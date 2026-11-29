@@ -32,7 +32,7 @@ from dxtb._src.exlibs.available import has_libcint
 from dxtb._src.typing import DD, Callable, Tensor
 
 from ..conftest import DEVICE
-from ..utils import scf_strategy
+from ..utils import scf_options
 from .samples import samples
 
 opts = {
@@ -41,7 +41,7 @@ opts = {
     "maxiter": 100,
     "damp": 0.3,
     "damp_dynamic": False,
-    "strategy": scf_strategy("anderson", "potential", damp_init=0.01),
+    **scf_options("anderson", "potential", damp_init=0.01),
     "differentiation": "unrolled",
     "verbosity": 0,
 }

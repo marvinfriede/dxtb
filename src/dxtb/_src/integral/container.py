@@ -18,28 +18,24 @@
 Integral container
 ==================
 
-Immutable container for the integral matrices of one evaluation.
+Immutable Node container for the integral matrices of one evaluation.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from tad_mctc.exceptions import DeviceError, DtypeError
+from tad_mctc.tree import Node, child
 
-from dxtb._src.typing import Tensor
+from dxtb._src.typing import Any, Tensor
 
 __all__ = ["IntegralMatrices"]
 
 
-@dataclass(frozen=True, eq=False)
-class IntegralMatrices:
+class IntegralMatrices(Node):
     """Matrices produced by one electronic integral evaluation.
 
     Notes
     -----
-    ``frozen=True`` prevents reassigning dataclass attributes on an instance;
-    it does not prevent in-place mutation of the underlying ``torch.Tensor``
-    storage.
-
     In the internal evaluation pipeline (``build_integral_matrices`` and
     ``Result.integrals``), ``quadrupole`` holds the 6 ket-centered, traceless
     lower-triangular components with shape ``(..., 6, nao, nao)``. By contrast,
@@ -59,7 +55,29 @@ class IntegralMatrices:
         ``(..., 6, nao, nao)``.
     """
 
-    hcore: Tensor
-    overlap: Tensor
-    dipole: Tensor | None = None
-    quadrupole: Tensor | None = None
+    hcore: Tensor = child()
+    overlap: Tensor = child()
+    dipole: Tensor | None = child(default=None)
+    quadrupole: Tensor | None = child(default=None)
+
+    def _normalize(self) -> dict[str, Any]:
+        if isinstance(self.hcore, Tensor):
+            dev = self.hcore.device
+            dtype = self.hcore.dtype
+            for name, t in (
+                ("overlap", self.overlap),
+                ("dipole", self.dipole),
+                ("quadrupole", self.quadrupole),
+            ):
+                if isinstance(t, Tensor):
+                    if t.device != dev:
+                        raise DeviceError(
+                            f"Device mismatch: hcore is on '{dev}', "
+                            f"but '{name}' is on '{t.device}'."
+                        )
+                    if t.is_floating_point() and t.dtype != dtype:
+                        raise DtypeError(
+                            f"Dtype mismatch: expected '{dtype}', "
+                            f"but '{name}' has dtype '{t.dtype}'."
+                        )
+        return {}

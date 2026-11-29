@@ -26,7 +26,7 @@ from dxtb import GFN1_XTB, GFN2_XTB, ParamModule, labels
 from dxtb._src.calculators.model import Model
 from dxtb.config import Config
 
-from ..utils import scf_strategy
+from ..utils import scf_options
 
 
 def _system(
@@ -44,7 +44,7 @@ def _system(
         method=labels.GFN2_XTB if is_gfn2 else labels.GFN1_XTB,
         int_driver=labels.INTDRIVER_PYTORCH,
         int_level=labels.INTLEVEL_HCORE,
-        strategy=scf_strategy(
+        **scf_options(
             (
                 converger
                 if converger is not None

@@ -39,7 +39,6 @@ from dxtb._src.scf.problem import (
     SCFProblem,
     SCFVariable,
 )
-from dxtb._src.scf.spectral import eager_primal_fermi_scope
 from dxtb._src.typing import Tensor
 
 __all__ = [
@@ -133,8 +132,7 @@ def fixed_point_jvp(
     def mapped_value(value: Tensor) -> Tensor:
         return problem.map(value).mapped_x
 
-    with eager_primal_fermi_scope(False):
-        _, mapped_tangent = jvp(mapped_value, (x,), (tangent,))
+    _, mapped_tangent = jvp(mapped_value, (x,), (tangent,))
     result = tangent - _project_direction(problem, mapped_tangent)
     return _project_direction(problem, result)
 

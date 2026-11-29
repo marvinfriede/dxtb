@@ -27,7 +27,7 @@ from dxtb import GFN1_XTB, Calculator
 from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
-from ..utils import scf_strategy
+from ..utils import scf_options
 from .element_sets import REPRESENTATIVE_ELEMENTS, reps_both_dtypes
 from .uhf_table import uhf_anion, uhf_cation
 
@@ -36,7 +36,7 @@ opts = {
     "fermi_maxiter": 500,
     "differentiation": "implicit",
     # potential variable: important for atoms (better convergence)
-    "strategy": scf_strategy("anderson", "potential"),
+    **scf_options("anderson", "potential"),
     "verbosity": 0,
 }
 

@@ -89,7 +89,7 @@ def test_grad_fail() -> None:
     assert es is not None
 
     cache = es.get_cache(numbers=numbers, positions=positions, ihelp=ihelp)
-    energy = es.get_energy(cache, Charges(charges), ihelp)
+    energy = es.get_energy(cache, Charges(mono=charges), ihelp)
 
     # zeroenergy
     grad = es._gradient(torch.zeros_like(energy), positions)

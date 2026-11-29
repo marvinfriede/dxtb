@@ -29,7 +29,7 @@ from dxtb._src.exlibs.available import has_libcint
 from dxtb._src.typing import get_default_dtype
 from dxtb.config import Config as Cfg
 from dxtb.scf import (
-    AndersonConverger,
+    BroydenConverger,
     SCFConvergenceProfile,
     SCFDifferentiation,
     SCFVariable,
@@ -51,12 +51,12 @@ def test_default() -> None:
     assert cfg.anomaly == False
 
     assert cfg.scf.maxiter == defaults.MAXITER
-    stage = cfg.scf.strategy.stages[0]
-    assert isinstance(stage.converger, AndersonConverger)
-    assert stage.variable is SCFVariable.POTENTIAL
+    assert cfg.scf.mixer == "broyden"
+    assert isinstance(cfg.scf.converger, BroydenConverger)
+    assert cfg.scf.variable is SCFVariable.POTENTIAL
     assert cfg.scf.damp == defaults.DAMP
     assert cfg.scf.guess == defaults.GUESS
-    assert cfg.scf.differentiation is SCFDifferentiation.UNROLLED
+    assert cfg.scf.differentiation is SCFDifferentiation.IMPLICIT
     assert cfg.scf.convergence is SCFConvergenceProfile.STANDARD
     assert cfg.scf.x_atol == defaults.X_ATOL
     assert cfg.scf.force_convergence == False
@@ -64,6 +64,7 @@ def test_default() -> None:
     assert cfg.scf.fermi.etemp == defaults.FERMI_ETEMP
     assert cfg.scf.fermi.maxiter == defaults.FERMI_MAXITER
     assert cfg.scf.fermi.thresh == defaults.FERMI_THRESH
+    assert cfg.scf.fermi.diff_order == 4
     assert cfg.scf.fermi.diff_order == defaults.FERMI_DIFF_ORDER
     assert cfg.scf.fermi.partition == defaults.FERMI_PARTITION
 
@@ -86,7 +87,8 @@ def test_result_cache_configuration_is_removed() -> None:
 @pytest.mark.parametrize(
     "name",
     [
-        "mixer",
+        "strategy",
+        "cpscf",
         "scp_mode",
         "scf_mode",
         "damp_init",

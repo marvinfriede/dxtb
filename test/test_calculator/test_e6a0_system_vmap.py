@@ -26,7 +26,7 @@ from dxtb import GFN1_XTB, Calculator, ParamModule, labels
 from dxtb._src.calculators.model import Model
 from dxtb.config import Config
 
-from ..utils import scf_strategy
+from ..utils import scf_options
 
 
 def _system(
@@ -46,7 +46,7 @@ def _system(
         method=labels.GFN1_XTB,
         int_driver=labels.INTDRIVER_PYTORCH,
         int_level=(labels.INTLEVEL_HCORE if intlevel is None else intlevel),
-        strategy=scf_strategy(converger),
+        **scf_options(converger),
         differentiation="unrolled",
         maxiter=maxiter,
         force_convergence=force_convergence,
@@ -104,9 +104,6 @@ def test_public_system_singlepoint_vmap_matches_serial_results(
 
     assert mapped.iterations.shape == (2,)
     assert mapped.converged is not None and mapped.converged.shape == (2,)
-    assert mapped.status is not None
-    assert mapped.status.trajectory_failure.shape == (2,)
-    assert mapped.status.final_failure.shape == (2,)
     assert tuple(label for label, _ in mapped.classical) == tuple(
         label for label, _ in serial[0].classical
     )
@@ -185,7 +182,6 @@ def test_system_fixed_trip_and_calculator_eager_force_policy() -> None:
     result = one_shot.singlepoint(positions)
     assert result.converged is not None
     assert not bool(result.converged)
-    assert result.status is not None
 
     numbers = torch.tensor([8, 1, 1])
     positions = torch.tensor(
@@ -196,7 +192,8 @@ def test_system_fixed_trip_and_calculator_eager_force_policy() -> None:
         method=labels.GFN1_XTB,
         int_driver=labels.INTDRIVER_PYTORCH,
         int_level=labels.INTLEVEL_HCORE,
-        strategy=scf_strategy("linear"),
+        differentiation="unrolled",
+        **scf_options("linear"),
         maxiter=1,
         force_convergence=True,
         fermi_etemp=0.0,
@@ -217,7 +214,8 @@ def test_system_fixed_trip_and_calculator_eager_force_policy() -> None:
             "verbosity": 0,
             "int_driver": labels.INTDRIVER_PYTORCH,
             "int_level": labels.INTLEVEL_HCORE,
-            "strategy": scf_strategy("linear"),
+            "differentiation": "unrolled",
+            **scf_options("linear"),
             "maxiter": 1,
             "force_convergence": True,
             "x_atol": 0.0,
@@ -236,7 +234,7 @@ def test_system_negative_temperature_fails_before_transform_guess(
     monkeypatch,
 ) -> None:
     """An invalid electronic temperature fails before SCF preparation."""
-    import dxtb._src.scf.eager as eager
+    import dxtb._src.scf.iterator as scf_iter
 
     system = _system(maxiter=1, temperature=-1.0)
     positions = _positions()[0]
@@ -253,8 +251,8 @@ def test_system_negative_temperature_fails_before_transform_guess(
         solve_calls += 1
         pytest.fail("invalid temperature must fail before SCF solving")
 
-    monkeypatch.setattr(eager, "get_guess", unexpected_guess)
-    monkeypatch.setattr(eager, "run_prepared_scf", unexpected_solve)
+    monkeypatch.setattr(scf_iter, "get_guess", unexpected_guess)
+    monkeypatch.setattr(scf_iter, "_solve_implicit", unexpected_solve)
 
     with pytest.raises(
         ValueError, match="Electronic Temperature must be non-negative"
@@ -269,28 +267,28 @@ def test_system_functional_fixed_trip_constructs_one_transform_guess(
     monkeypatch,
 ) -> None:
     """Eligible System execution builds exactly one non-eagerly-validated guess."""
-    import dxtb._src.scf.eager as eager
+    import dxtb._src.scf.iterator as scf_iter
 
     system = _system(maxiter=1)
-    original_get_guess = eager.get_guess
+    original_get_guess = scf_iter.get_guess
     guess_validation: list[bool] = []
 
     def tracked_get_guess(*args, validate: bool = True, **kwargs):
         guess_validation.append(validate)
         return original_get_guess(*args, validate=validate, **kwargs)
 
-    monkeypatch.setattr(eager, "get_guess", tracked_get_guess)
+    monkeypatch.setattr(scf_iter, "get_guess", tracked_get_guess)
     result = system.singlepoint(_positions()[0])
 
     assert guess_validation == [False]
-    assert result.status is not None
+    assert result.converged is not None
 
 
 def test_system_negative_fermi_maxiter_fails_before_transform_guess(
     monkeypatch,
 ) -> None:
     """An invalid Fermi iteration limit fails before SCF preparation."""
-    import dxtb._src.scf.eager as eager
+    import dxtb._src.scf.iterator as scf_iter
 
     system = _system(maxiter=1, fermi_maxiter=-1)
     guess_calls = 0
@@ -306,8 +304,8 @@ def test_system_negative_fermi_maxiter_fails_before_transform_guess(
         solve_calls += 1
         pytest.fail("invalid Fermi settings must fail before SCF solving")
 
-    monkeypatch.setattr(eager, "get_guess", unexpected_guess)
-    monkeypatch.setattr(eager, "run_prepared_scf", unexpected_solve)
+    monkeypatch.setattr(scf_iter, "get_guess", unexpected_guess)
+    monkeypatch.setattr(scf_iter, "_solve_implicit", unexpected_solve)
 
     with pytest.raises(ValueError, match="Fermi maxiter must be non-negative"):
         system.singlepoint(_positions()[0])
@@ -335,7 +333,7 @@ def test_system_broyden_uses_native_functional_route(
     result = system.singlepoint(_positions()[0])
 
     assert propose_calls > 0
-    assert result.status is not None
+    assert result.converged is not None
     assert isinstance(result.iterations, torch.Tensor)
 
 
@@ -363,7 +361,8 @@ def test_calculator_retains_eager_single_system_adapter() -> None:
             "verbosity": 0,
             "int_driver": labels.INTDRIVER_PYTORCH,
             "int_level": labels.INTLEVEL_HCORE,
-            "strategy": scf_strategy("linear"),
+            "differentiation": "unrolled",
+            **scf_options("linear"),
             "maxiter": 2,
             "x_atol": 0.0,
             "x_atol_max": 0.0,
@@ -378,15 +377,9 @@ def test_calculator_retains_eager_single_system_adapter() -> None:
     reference = _singlepoint_eager(calculator.system, positions)
     torch.testing.assert_close(eager.energy, reference.energy)
     assert torch.equal(eager.iterations, reference.iterations)
-    assert eager.status is not None and reference.status is not None
-    assert torch.equal(
-        eager.status.trajectory_failure,
-        reference.status.trajectory_failure,
-    )
-    assert torch.equal(
-        eager.status.final_failure, reference.status.final_failure
-    )
+    assert eager.converged is not None and reference.converged is not None
+    assert torch.equal(eager.converged, reference.converged)
 
     fixed = calculator.system.singlepoint(positions)
-    assert fixed.status is not None
+    assert fixed.converged is not None
     assert fixed.iterations.dtype == torch.int64

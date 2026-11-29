@@ -271,7 +271,7 @@ class InteractionList(ComponentList[Interaction]):
 
         # create empty potential
         pot = Potential(
-            torch.zeros_like(charges.mono),
+            mono=torch.zeros_like(charges.mono),
             dipole=None,
             quad=None,
             batch_mode=ihelp.batch_mode,
@@ -281,12 +281,12 @@ class InteractionList(ComponentList[Interaction]):
         if len(self.components) <= 0:
             return pot
 
-        # add up potentials from all interactions
+        # add up potentials from all interactions out of place
         for interaction in self.components:
             p = interaction.get_potential(
                 cache[interaction.label], charges, ihelp
             )
-            pot += p
+            pot = pot + p
 
         return pot
 

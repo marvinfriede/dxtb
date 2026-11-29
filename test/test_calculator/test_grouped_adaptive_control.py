@@ -39,7 +39,7 @@ from test.test_calculator.test_grouped_vmap_batching import (
     _model,
     _setup,
 )
-from test.utils import scf_strategy
+from test.utils import scf_options
 from typing import Any
 
 import pytest
@@ -49,9 +49,7 @@ from torch.utils._pytree import keystr, tree_leaves_with_path
 from dxtb import GFN1_XTB, GFN2_XTB, OutputHandler, ParamModule, labels
 from dxtb._src.calculators.packed_result import evaluate_packed_systems
 from dxtb._src.scf import solver as solver_mod
-from dxtb._src.scf.core import tensor_leaves
 from dxtb._src.scf.problem import SCFProblem
-from dxtb._src.scf.solver import FixedTripControl
 from dxtb._src.utils import tensors as tensors_mod
 from dxtb._src.utils.tensors import disable_functorch, unwrap_functorch_tensor
 
@@ -92,25 +90,16 @@ def _assert_same_leaves(left: object, right: object) -> None:
 
 
 def _spy_advance_trips(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """Record ``out_state.executed_trips`` on each ``FixedTripControl.advance`` call."""
+    """Record ``outcome.executed_trips`` on each ``_solve_map`` call."""
     recorded: list[int] = []
-    original = FixedTripControl.advance
+    original = solver_mod._solve_map
 
-    def counting(
-        self: FixedTripControl,
-        state: Any,
-        start: int,
-        stop: int,
-        observations: Any = None,
-    ) -> Any:
-        """Forward ``FixedTripControl.advance`` and record ``executed_trips``."""
-        out_state, out_obs = original(
-            self, state, start, stop, observations=observations
-        )
-        recorded.append(int(out_state.executed_trips))
-        return out_state, out_obs
+    def counting(*args: Any, **kwargs: Any) -> Any:
+        out = original(*args, **kwargs)
+        recorded.append(int(out.executed_trips or 0))
+        return out
 
-    monkeypatch.setattr(FixedTripControl, "advance", counting)
+    monkeypatch.setattr(solver_mod, "_solve_map", counting)
     return recorded
 
 
@@ -134,11 +123,11 @@ _CONFIGS: dict[str, tuple[int, dict[str, Any]]] = {
     "gfn1-potential": (labels.GFN1_XTB, {}),
     "gfn1-charge-anderson": (
         labels.GFN1_XTB,
-        {"strategy": scf_strategy("anderson", "charge")},
+        {**scf_options("anderson", "charge")},
     ),
     "gfn1-0K": (labels.GFN1_XTB, {"fermi_etemp": 0.0}),
     "gfn2-potential": (labels.GFN2_XTB, {}),
-    "gfn2-fock-cdiis": (labels.GFN2_XTB, {"strategy": "cdiis"}),
+    "gfn2-fock-cdiis": (labels.GFN2_XTB, {"mixer": "cdiis"}),
 }
 
 
@@ -352,7 +341,13 @@ _FAILURES: dict[str, tuple[tuple[int, ...], dict[str, Any], Any, Any, bool]] = {
     "fermi-failure-status": (H2, {}, (0.0, -6.5, 0.0), None, False),
     "invalid-spin": (H2O, {}, None, (0.0, 1.0, 0.0), True),
     "too-many-electrons-spin": (H2O, {}, None, (0.0, 10.0, 0.0), False),
-    "mixed-exhaustion": (H2O, {"maxiter": 8}, None, None, True),
+    "mixed-exhaustion": (
+        H2O,
+        {"mixer": "anderson", "maxiter": 8},
+        None,
+        None,
+        True,
+    ),
 }
 
 
@@ -393,7 +388,7 @@ def test_mixed_exhaustion_fixture_has_converged_and_unconverged_lanes(
 ) -> None:
     """The ``mixed-exhaustion`` fixture spans both certified and unconverged lanes."""
     _route(monkeypatch, False)
-    system = _setup(_model(maxiter=8), H2O)
+    system = _setup(_model(mixer="anderson", maxiter=8), H2O)
     positions = tuple(_geometry(H2O, seed) for seed in range(3))
     OutputHandler.clear_warnings()
     result = evaluate_packed_systems((system,) * 3, positions)
@@ -586,22 +581,22 @@ def _snapshot_batched_state(state: object) -> dict[str, torch.Tensor]:
     """Unwrap and clone lane-batched tensor leaves of ``_SolverControlState``."""
     ft = torch._C._functorch
     captured: dict[str, torch.Tensor] = {}
-    for path, leaf in tensor_leaves(state):
-        if not ft.is_batchedtensor(leaf):
+    for path, leaf in tree_leaves_with_path(state):
+        if not isinstance(leaf, torch.Tensor) or not ft.is_batchedtensor(leaf):
             continue
         raw = unwrap_functorch_tensor(leaf, allow_vmap=True)
         assert raw is not None
         with disable_functorch():
-            captured[path] = raw.detach().clone()
+            captured[keystr(path)] = raw.detach().clone()
     return captured
 
 
 def test_unequal_lane_iterations_match_and_freeze(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Earlier-certified lanes stay frozen while remaining lanes continue."""
+    """Earlier-converged lanes stay frozen while remaining lanes continue."""
     system = _setup(_model(maxiter=40), H2O)
-    charges = (0.0, 0.4, -0.3)
+    charges = (0.0, 1.2, -1.2)
 
     def call() -> tuple[Any, tuple[torch.Tensor, ...]]:
         """Evaluate energies and position gradients across heterogeneous lanes."""
@@ -617,23 +612,14 @@ def test_unequal_lane_iterations_match_and_freeze(
 
     _route(monkeypatch, False)
     snapshots: list[dict[str, torch.Tensor]] = []
-    original_start = FixedTripControl.start
-    original_step = solver_mod._solver_control_step
+    original_cls = solver_mod._SolverControlState
 
-    def recording_start(self: FixedTripControl, guess: torch.Tensor) -> Any:
-        """Record initial post-``start`` lane state (0 executed trips)."""
-        state = original_start(self, guess)
+    def recording_state(**kwargs: Any) -> Any:
+        state = original_cls(**kwargs)
         snapshots.append(_snapshot_batched_state(state))
         return state
 
-    def recording_step(*args: Any, **kwargs: Any) -> Any:
-        """Record lane state after each executed fixed-trip pass."""
-        state = original_step(*args, **kwargs)
-        snapshots.append(_snapshot_batched_state(state))
-        return state
-
-    monkeypatch.setattr(FixedTripControl, "start", recording_start)
-    monkeypatch.setattr(solver_mod, "_solver_control_step", recording_step)
+    monkeypatch.setattr(solver_mod, "_SolverControlState", recording_state)
     adaptive, adaptive_gradient = call()
 
     iterations = adaptive.iterations.tolist()

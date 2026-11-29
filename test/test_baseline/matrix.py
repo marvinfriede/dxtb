@@ -267,7 +267,7 @@ def calculator(
     opts = dict(
         SCF_OPTIONS,
         differentiation="unrolled" if scf == "full" else "implicit",
-        strategy="anderson" if scf == "full" else "broyden",
+        mixer="anderson" if scf == "full" else "broyden",
         int_driver=driver,
         batch_mode=batch_mode,
     )

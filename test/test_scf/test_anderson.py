@@ -28,10 +28,9 @@ from torch.func import jacfwd, jvp, vmap
 from dxtb import GFN1_XTB, GFN2_XTB, OutputHandler
 from dxtb._src.scf import (
     AndersonState,
-    SCFCharges,
-    SCFMapResult,
-    SCFPotential,
-    SCFSpectralResult,
+    Charges,
+    Potential,
+    SCFStep,
 )
 from dxtb._src.scf import anderson as anderson_module
 from dxtb._src.scf import anderson_mix
@@ -39,7 +38,7 @@ from dxtb._src.scf import solver as solver_module
 from dxtb._src.scf.anderson import AndersonConvergerSettings
 from dxtb._src.scf.problem import SCFProblem, SCFVariable
 
-from ..utils import scf_strategy
+from ..utils import scf_options
 from ._anderson_helpers import (
     AndersonTestSettings,
 )
@@ -54,19 +53,17 @@ from .test_map import (
 )
 
 
-def _map_result(mapped: torch.Tensor) -> SCFMapResult:
-    return SCFMapResult(
+def _map_result(mapped: torch.Tensor) -> SCFStep:
+    return SCFStep(
         mapped_x=mapped,
-        driving_potential=SCFPotential(mono=mapped),
-        spectral=SCFSpectralResult(
-            charges=SCFCharges(mono=mapped),
-            hamiltonian=mapped,
-            density=mapped,
-            emo=mapped,
-            coefficients=mapped,
-            occupation=mapped,
-            orbital_energy=mapped,
-        ),
+        driving_potential=Potential(mono=mapped),
+        charges=Charges(mono=mapped),
+        hamiltonian=mapped,
+        density=mapped,
+        emo=mapped,
+        coefficients=mapped,
+        occupation=mapped,
+        orbital_energy=mapped,
     )
 
 
@@ -104,7 +101,7 @@ def _run_anderson(
     extra_options: dict[str, object] | None = None,
 ) -> SimpleNamespace:
     options: dict[str, object] = {
-        "strategy": scf_strategy(
+        **scf_options(
             "anderson",
             "charge",
             generations=generations,
@@ -216,7 +213,7 @@ def test_anderson_initial_map_history_semantics(
     monkeypatch.setattr(anderson_module, "anderson_mix", record)
     guess = torch.tensor([0.1, -0.2], dtype=torch.float64)
 
-    def affine(x: torch.Tensor) -> SCFMapResult:
+    def affine(x: torch.Tensor) -> SCFStep:
         return _map_result(0.3 * x + 0.4)
 
     solve_common(guess, settings, affine)
@@ -288,7 +285,7 @@ def test_anderson_converged_accelerated_step_does_not_advance_history(
 
     monkeypatch.setattr(anderson_module, "anderson_mix", record)
 
-    def constant_residual(x: torch.Tensor) -> SCFMapResult:
+    def constant_residual(x: torch.Tensor) -> SCFStep:
         return _map_result(x + increment)
 
     outcome = solve_common(guess, settings, constant_residual)
@@ -296,7 +293,7 @@ def test_anderson_converged_accelerated_step_does_not_advance_history(
     assert int(outcome.iterations) == 2
     assert outcome.executed_trips == 1
     torch.testing.assert_close(
-        outcome.map_result.mapped_x,
+        outcome.step.mapped_x,
         constant_residual(guess + increment * settings.damp_init).mapped_x,
     )
     torch.testing.assert_close(
@@ -322,8 +319,8 @@ def test_anderson_converged_accelerated_step_does_not_advance_history(
     assert static_outcome.executed_trips == 3
     assert [step for step, _, _ in calls] == [1, 2, 3, 4]
     torch.testing.assert_close(
-        outcome.map_result.mapped_x,
-        static_outcome.map_result.mapped_x,
+        outcome.step.mapped_x,
+        static_outcome.step.mapped_x,
         rtol=0.0,
         atol=0.0,
     )
@@ -376,14 +373,14 @@ def test_anderson_inactive_initial_transition_keeps_initialized_state(
 
     monkeypatch.setattr(anderson_module, "anderson_mix", record)
 
-    def constant_residual(x: torch.Tensor) -> SCFMapResult:
+    def constant_residual(x: torch.Tensor) -> SCFStep:
         return _map_result(x + 0.2)
 
     outcome = solve_common(guess, settings, constant_residual)
     assert outcome.converged.item() is True
     assert int(outcome.iterations) == 2
     torch.testing.assert_close(
-        outcome.map_result.mapped_x,
+        outcome.step.mapped_x,
         constant_residual(constant_residual(guess).mapped_x).mapped_x,
     )
     assert len(calls) == 1
@@ -440,7 +437,7 @@ def test_anderson_history_freezes_after_two_active_transitions(
 
     monkeypatch.setattr(anderson_module, "anderson_mix", record)
 
-    def affine(x: torch.Tensor) -> SCFMapResult:
+    def affine(x: torch.Tensor) -> SCFStep:
         return _map_result(matrix @ x + bias)
 
     outcome = solve_common(guess, settings, affine)
@@ -490,7 +487,7 @@ def test_anderson_constant_residual_converges_without_next_transition() -> None:
     guess = torch.tensor([0.1, -0.2], dtype=torch.float64)
     increment = torch.tensor([0.5, 0.25], dtype=torch.float64)
 
-    def constant_residual(x: torch.Tensor) -> SCFMapResult:
+    def constant_residual(x: torch.Tensor) -> SCFStep:
         return _map_result(x + increment)
 
     outcome = solve_common(guess, settings, constant_residual)
@@ -503,16 +500,14 @@ def test_anderson_constant_residual_converges_without_next_transition() -> None:
         damp=settings.damp,
     )
     legacy_candidate = constant_residual(legacy_first_mixed)
-    torch.testing.assert_close(
-        outcome.map_result.mapped_x, legacy_candidate.mapped_x
-    )
+    torch.testing.assert_close(outcome.step.mapped_x, legacy_candidate.mapped_x)
     assert outcome.converged.item() is True
     assert int(outcome.iterations) == 2
 
     def solve(value: torch.Tensor) -> torch.Tensor:
         return solve_common(
             value, settings, constant_residual
-        ).map_result.mapped_x.sum()
+        ).step.mapped_x.sum()
 
     direction = torch.tensor([-0.3, 0.7], dtype=torch.float64)
     _, tangent = jvp(solve, (guess,), (direction,))
@@ -554,7 +549,7 @@ def test_anderson_soft_start_false() -> None:
 def _solve_loose_anderson_with_certification(maxiter: int):
     """Large raw tolerances still require a valid selected physical root."""
     options = {
-        "strategy": scf_strategy("anderson", "charge"),
+        **scf_options("anderson", "charge"),
         "maxiter": maxiter,
         "mix_guess": True,
         "x_atol": 1.0e6,
@@ -564,32 +559,23 @@ def _solve_loose_anderson_with_certification(maxiter: int):
     settings = setup_anderson_solver_settings(
         case.system.config.scf, case.positions.dtype
     )
+    problem = SCFProblem(case.inputs, SCFVariable.CHARGE)
+    outcome = solve_common(case.x, settings, problem.map, problem=problem)
     result = solve_scf_anderson(case.x, case.inputs, settings)
-    expected = SCFProblem(case.inputs, SCFVariable.CHARGE).evaluate(
-        result.root_x
-    )
-    _assert_tensor_equal(
-        result.map_result.mapped_x, expected.map_result.mapped_x
-    )
-    _assert_tensor_equal(
-        result.map_result.spectral.density,
-        expected.map_result.spectral.density,
-    )
-    return result
+    expected = problem.map(outcome.root_x)
+    _assert_tensor_equal(outcome.step.mapped_x, expected.mapped_x)
+    _assert_tensor_equal(result.density, expected.density)
+    return outcome, result
 
 
 def test_anderson_loose_convergence_keeps_first_result_safely() -> None:
-    """Inactive fixed trips preserve the first physically certified result."""
-    result = _solve_loose_anderson_with_certification(maxiter=14)
-    assert result.converged.item() is True
-    assert int(result.iterations) > 2
-
-
-def test_anderson_loose_tolerance_matches_first_converged_map() -> None:
-    """Raw-map candidacy waits for fresh-Fock physical certification."""
-    result = _solve_loose_anderson_with_certification(maxiter=20)
-    assert result.converged.item() is True
-    assert int(result.iterations) > 2
+    """Inactive fixed trips preserve the first residual-converged result."""
+    first_out, first = _solve_loose_anderson_with_certification(maxiter=2)
+    later_out, later = _solve_loose_anderson_with_certification(maxiter=14)
+    assert first.converged.item() is True
+    assert later.converged.item() is True
+    assert int(first.iterations) == int(later.iterations) == 2
+    _assert_tensor_equal(later_out.root_x, first_out.root_x)
 
 
 def test_anderson_normal_convergence() -> None:
@@ -612,49 +598,29 @@ def test_anderson_gfn2_multipole_solver() -> None:
         x_atol=1.0e-30,
         x_atol_max=1.0e-30,
     )
-    assert result.actual.final_charges.dipole is not None
-    assert result.actual.final_charges.quad is not None
+    assert result.actual.charges.dipole is not None
+    assert result.actual.charges.quad is not None
 
 
 def test_anderson_settings_rejects_broyden_and_resolves_damping() -> None:
     """Anderson setup rejects Broyden and freezes dynamic settings."""
-    from dxtb.scf import AndersonConverger, SCFStrategy, strategy_preset
+    from dxtb._src.calculators.config.scf import ConfigSCF
 
     case = _prepare_case(
         GFN1_XTB,
-        scf_options={"strategy": scf_strategy("anderson", "charge")},
+        scf_options={**scf_options("anderson", "charge")},
     )
     config = case.system.config.scf
     with pytest.raises(NotImplementedError, match="require an Anderson"):
         setup_anderson_solver_settings(
-            replace(config, strategy=strategy_preset("broyden")), torch.float64
+            replace(config, mixer="broyden"), torch.float64
         )
     dynamic = setup_anderson_solver_settings(
         replace(config, damp_dynamic=True), torch.float64
     )
     assert dynamic.dynamic_damping.enabled
     with pytest.raises(ValueError, match="generations"):
-        setup_anderson_solver_settings(
-            replace(
-                config,
-                strategy=SCFStrategy(
-                    (
-                        replace(
-                            config.strategy.stages[0],
-                            converger=AndersonConverger(
-                                replace(
-                                    config.strategy.stages[
-                                        0
-                                    ].converger.settings,
-                                    generations=0,
-                                )
-                            ),
-                        ),
-                    )
-                ),
-            ),
-            torch.float64,
-        )
+        AndersonConvergerSettings(generations=0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
@@ -664,7 +630,7 @@ def test_anderson_tolerance_resolution(
     """Anderson setup resolves thresholds using dtype epsilon floor."""
     case = _prepare_case(
         GFN1_XTB,
-        scf_options={"strategy": scf_strategy("anderson", "charge")},
+        scf_options={**scf_options("anderson", "charge")},
     )
     config = replace(
         case.system.config.scf,
@@ -695,10 +661,10 @@ def test_anderson_solver_affine_transform_ladder() -> None:
     offset = torch.tensor([0.5, -0.2], dtype=torch.float64)
 
     def solve(x: torch.Tensor) -> torch.Tensor:
-        def affine(value: torch.Tensor) -> SCFMapResult:
+        def affine(value: torch.Tensor) -> SCFStep:
             return _map_result(matrix @ value + offset)
 
-        return solve_common(x, settings, affine).map_result.mapped_x.sum()
+        return solve_common(x, settings, affine).step.mapped_x.sum()
 
     point = torch.tensor([0.1, -0.3], dtype=torch.float64)
     direction = torch.tensor([0.6, -0.8], dtype=torch.float64)
@@ -731,12 +697,12 @@ def test_anderson_solver_mixed_convergence_vmap() -> None:
     bias = torch.tensor([0.1, -0.08], dtype=torch.float64)
 
     def solve(initial: torch.Tensor) -> tuple[torch.Tensor, ...]:
-        def affine(x: torch.Tensor) -> SCFMapResult:
+        def affine(x: torch.Tensor) -> SCFStep:
             return _map_result(matrix @ x + bias)
 
         outcome = solve_common(initial, settings, affine)
         return (
-            outcome.map_result.mapped_x,
+            outcome.step.mapped_x,
             outcome.iterations,
             outcome.converged,
             outcome.residual,
@@ -771,9 +737,7 @@ def test_anderson_solver_real_position_parameter_and_field_gradients() -> None:
         .requires_grad_(True)
     )
     options = {
-        "strategy": scf_strategy(
-            "anderson", "charge", soft_start=False, generations=2
-        ),
+        **scf_options("anderson", "charge", soft_start=False, generations=2),
         "maxiter": 2,
         "mix_guess": True,
         "x_atol": 0.0,
@@ -850,7 +814,7 @@ def test_anderson_real_xTB_jvp_jacfwd_characterization() -> None:
     case = _prepare_case(
         GFN1_XTB,
         scf_options={
-            "strategy": scf_strategy(
+            **scf_options(
                 "anderson", "charge", generations=2, soft_start=False
             ),
             "maxiter": 2,
@@ -889,7 +853,7 @@ def test_finite_temperature_anderson_and_free_energy() -> None:
         extra_options={"fermi_etemp": 300.0},
     )
     assert int(comparison.actual.iterations) == 8
-    assert comparison.actual.map_result.fermi_status is not None
+    assert torch.isfinite(comparison.actual.fenergy).all()
 
 
 def test_finite_temperature_anderson_converged() -> None:

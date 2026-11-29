@@ -29,17 +29,12 @@ from dxtb._src.calculators.singlepoint import (
     _interaction_data,
     build_integral_matrices,
 )
-from dxtb._src.scf.eager import run_prepared_implicit_scf
-from dxtb._src.scf.guess import get_guess
 from dxtb._src.scf.implicit import implicit_root
-from dxtb._src.scf.iterator import get_refocc
+from dxtb._src.scf.iterator import solve
 from dxtb.config import Config
 from dxtb.scf import (
     SCFDifferentiation,
-    SCFStage,
-    SCFStrategy,
     SCFVariable,
-    strategy_preset,
 )
 
 _DD = {"device": torch.device("cpu"), "dtype": torch.float64}
@@ -49,7 +44,7 @@ def _build_system(
     method: object,
     numbers: tuple[int, ...],
     *,
-    strategy: str | None = None,
+    mixer: str | None = None,
     variable: SCFVariable | None = None,
     maxiter: int = 3,
     temperature: float = 0.0,
@@ -58,25 +53,16 @@ def _build_system(
 ):
     """Build a pure functional Model and System for transform testing."""
     is_gfn2 = method is GFN2_XTB
-    selected_strategy = strategy_preset(
-        strategy or ("anderson" if is_gfn2 else "linear")
-    )
+    selected_mixer = mixer or ("anderson" if is_gfn2 else "linear")
     selected_variable = variable or (
         SCFVariable.FOCK if is_gfn2 else SCFVariable.CHARGE
-    )
-    selected_strategy = SCFStrategy(
-        (
-            SCFStage(
-                selected_strategy.stages[0].converger,
-                variable=selected_variable,
-            ),
-        )
     )
     config = Config.create(
         method=labels.GFN2_XTB if is_gfn2 else labels.GFN1_XTB,
         int_driver=labels.INTDRIVER_PYTORCH,
         int_level=int_level,
-        strategy=selected_strategy,
+        mixer=selected_mixer,
+        variable=selected_variable,
         differentiation="unrolled",
         maxiter=maxiter,
         fermi_etemp=temperature,
@@ -607,7 +593,7 @@ def test_unrolled_trajectory_vs_converged_implicit_root_derivatives() -> None:
     _, numbers, sys_low = _build_system(
         GFN1_XTB,
         (8, 1, 1),
-        strategy="linear",
+        mixer="linear",
         variable=SCFVariable.CHARGE,
         maxiter=1,
         tolerance=0.0,
@@ -615,7 +601,7 @@ def test_unrolled_trajectory_vs_converged_implicit_root_derivatives() -> None:
     _, _, sys_conv = _build_system(
         GFN1_XTB,
         (8, 1, 1),
-        strategy="anderson",
+        mixer="anderson",
         variable=SCFVariable.CHARGE,
         maxiter=16,
         tolerance=1.0e-12,
@@ -642,11 +628,7 @@ def test_unrolled_trajectory_vs_converged_implicit_root_derivatives() -> None:
         integrals, refocc = build_integral_matrices(
             sys_conv.integral_setup, sys_conv.h0_setup, sys_conv.ihelp, p, chrg
         )
-        n0, occupation, nel = get_refocc(refocc, chrg, spin, sys_conv.ihelp)
         interaction_data = _interaction_data(sys_conv, p, sys_conv.interactions)
-        initial_charges = get_guess(
-            numbers, p, chrg, sys_conv.ihelp, sys_conv.config.scf.guess
-        )
         implicit_cfg = replace(
             sys_conv.config.scf,
             differentiation=SCFDifferentiation.IMPLICIT,
@@ -654,17 +636,17 @@ def test_unrolled_trajectory_vs_converged_implicit_root_derivatives() -> None:
             x_atol=1.0e-12,
             x_atol_max=1.0e-12,
         )
-        solved = run_prepared_implicit_scf(
+        solved = solve(
             numbers,
-            initial_charges,
-            n0,
-            occupation,
-            nel,
+            p,
+            chrg,
+            spin,
             sys_conv.interactions,
             interaction_data,
             sys_conv.ihelp,
             implicit_cfg,
             integrals,
+            refocc,
         )
         assert bool(solved.converged)
         return solved.energy.sum()

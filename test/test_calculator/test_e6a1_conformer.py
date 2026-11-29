@@ -27,7 +27,7 @@ from dxtb._src.calculators.model import Model
 from dxtb._src.wavefunction.filling import get_alpha_beta_occupation
 from dxtb.config import Config
 
-from ..utils import scf_strategy
+from ..utils import scf_options
 
 
 def _system(
@@ -47,7 +47,7 @@ def _system(
         method=(labels.GFN1_XTB if method is GFN1_XTB else labels.GFN2_XTB),
         int_driver=labels.INTDRIVER_PYTORCH,
         int_level=intlevel,
-        strategy=scf_strategy(converger, variable),
+        **scf_options(converger, variable),
         differentiation="unrolled",
         maxiter=maxiter,
         force_convergence=False,
@@ -131,9 +131,7 @@ def test_public_system_conformer_vmap_result_matches_serial(
     batch_size: int,
 ) -> None:
     """GFN1/GFN2 public calls map complete Result trees over conformers."""
-    system = _system(
-        method, numbers, converger=converger, variable=variable
-    )
+    system = _system(method, numbers, converger=converger, variable=variable)
     positions = _geometries(numbers, count=batch_size)
     mapped = torch.func.vmap(system.singlepoint, in_dims=(0,))(positions)
     serial = [system.singlepoint(position) for position in positions]
@@ -141,9 +139,6 @@ def test_public_system_conformer_vmap_result_matches_serial(
     _assert_result_batch_matches_serial(mapped, serial, len(positions))
     assert mapped.iterations.shape == (len(positions),)
     assert mapped.converged is not None
-    assert mapped.status is not None
-    assert mapped.status.trajectory_failure.shape == (len(positions),)
-    assert mapped.status.final_failure.shape == (len(positions),)
     assert mapped.overlap is not None
     assert mapped.hcore is not None
 
@@ -251,9 +246,6 @@ def test_public_system_vmap_reports_outer_nonconvergence_as_status() -> None:
     assert not mapped.converged.any()
     assert mapped.iterations.shape == (2,)
     assert mapped.residual is not None and mapped.residual.shape[0] == 2
-    assert mapped.status is not None
-    assert mapped.status.trajectory_failure.shape == (2,)
-    assert mapped.status.final_failure.shape == (2,)
 
 
 def test_gfn2_anderson_public_vmap_position_gradients_match_serial() -> None:

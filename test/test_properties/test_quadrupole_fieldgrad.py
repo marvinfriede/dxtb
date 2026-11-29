@@ -36,12 +36,12 @@ from dxtb._src.typing import DD, Tensor
 from dxtb.labels import INTLEVEL_QUADRUPOLE
 
 from ..conftest import DEVICE
-from ..utils import scf_strategy
+from ..utils import scf_options
 from .samples import samples
 
 opts = {
     "maxiter": 100,
-    "strategy": scf_strategy("anderson"),
+    **scf_options("anderson"),
     "differentiation": "unrolled",
     "verbosity": 0,
     "x_atol": 1.0e-10,

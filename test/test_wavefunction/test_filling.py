@@ -34,9 +34,6 @@ from tad_mctc.units import KELVIN2AU
 from torch.func import jacrev
 
 from dxtb import GFN1_XTB, IndexHelper
-from dxtb._src.integral.container import IntegralMatrices
-from dxtb._src.scf.nonscf_data import _Data
-from dxtb._src.scf.nonscf_energies import get_electronic_free_energy
 from dxtb._src.typing import DD
 from dxtb._src.wavefunction import filling
 from dxtb.config import ConfigSCF
@@ -257,30 +254,9 @@ def test_kt(dtype: torch.dtype, kt: float):
     assert pytest.approx(focc.sum(-2).cpu(), abs=tol) == ref_focc[kt].cpu()
 
     # electronic free energy
-    d = torch.zeros_like(focc)  # dummy
-    dmat = torch.zeros(
-        (emo.shape[-1], emo.shape[-1]), device=emo.device, dtype=emo.dtype
-    )
-
-    class _IndexHelper:
-        """Every orbital exists (the entropy only reads the mask)."""
-
-        orbitals_per_shell = torch.ones(emo.shape[-1], device=DEVICE)
-
-        def spread_shell_to_orbital(self, x: torch.Tensor) -> torch.Tensor:
-            return x
-
-    data = _Data(
-        occupation=focc,
-        n0=d,
-        numbers=numbers,
-        ihelp=_IndexHelper(),  # type: ignore
-        cache=d,
-        integrals=IntegralMatrices(hcore=dmat, overlap=dmat),
-    )
-    data.evals = emo[..., 0, :]  # the entropy reads the orbital energies
-    fenergy = get_electronic_free_energy(
-        data, ConfigSCF.create(fermi_etemp=kt)
+    mask = torch.ones(emo.shape[-1], device=DEVICE)
+    fenergy = filling.get_fermi_entropy(
+        focc, emo[..., 0, :], emo.new_tensor(kt * KELVIN2AU), mask
     ).sum(-1)
     ref = ref_fenergy[kt]
     assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == fenergy.cpu()

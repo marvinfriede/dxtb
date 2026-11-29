@@ -31,13 +31,13 @@ from dxtb._src.typing.exceptions import (
 )
 
 from ..conftest import DEVICE
-from ..utils import coordfile_lih, scf_strategy
+from ..utils import coordfile_lih, scf_options
 
 opts = {
     "verbosity": 0,
     "maxiter": 50,
     "differentiation": "implicit",
-    "strategy": scf_strategy("anderson", "potential"),
+    **scf_options("anderson", "potential"),
 }
 
 
@@ -51,7 +51,7 @@ def test_scf_full_unconverged_warning(dtype: torch.dtype) -> None:
     maxiter = 3
     opts = {
         "damp": 0.3,
-        "strategy": scf_strategy("anderson", damp_init=0.01, soft_start=True),
+        **scf_options("anderson", damp_init=0.01, soft_start=True),
         "mix_guess": False,
         "differentiation": "unrolled",
         "maxiter": maxiter,

@@ -24,8 +24,9 @@ from typing import Callable
 
 import pytest
 import torch
-from tad_mctc.tree import context
 from tad_mctc import storch
+from tad_mctc.math import einsum
+from tad_mctc.tree import context
 from torch.func import jacfwd, jacrev, jvp, vmap
 
 import dxtb._src.scf.map as functional_map
@@ -53,11 +54,12 @@ from dxtb._src.constants import defaults
 from dxtb._src.param import ParamModule
 from dxtb._src.scf import (
     ChargeLayout,
+    Charges,
+    Potential,
     PotentialLayout,
-    SCFCharges,
-    SCFPotential,
     fock_initial_guess,
     fock_map,
+    free_energy_from_spectral,
     interaction_energy_from_charges,
     pack_charges,
     pack_potential,
@@ -72,26 +74,24 @@ from dxtb._src.scf import (
     unpack_potential,
     validate_scf_interactions,
 )
-from dxtb._src.scf.core import (
-    SCFInteractionSet,
-)
+from dxtb._src.scf.converger import LinearConverger
 from dxtb._src.scf.guess import get_guess
 from dxtb._src.scf.iterator import get_refocc
 from dxtb._src.scf.map import (
     _transitional_diagonalize,
     evaluate_hamiltonian,
 )
-from dxtb._src.scf.problem import SCFVariable
+from dxtb._src.scf.problem import SCFProblem, SCFVariable
 from dxtb._src.scf.solver import (
     SCFSolverSettings,
-    free_energy_from_spectral,
-    solve_scf_simple,
+    _solve_map,
+    solve_scf_problem,
 )
-from dxtb._src.scf.utils import get_density
 from dxtb._src.wavefunction import filling
 
 from ..molecules import mols
-from ..utils import get_param_module, scf_strategy
+from ..utils import get_param_module
+from ..utils import scf_options as _scf_options
 from .samples import samples
 
 
@@ -136,7 +136,7 @@ def _prepare_case(
     opts: dict[str, object] = {
         "verbosity": 0,
         "differentiation": "unrolled",
-        "strategy": scf_strategy("anderson", "charge"),
+        **_scf_options("anderson", "charge"),
         "int_driver": labels.INTDRIVER_PYTORCH,
         "int_level": int_level,
         "fermi_etemp": 0.0,
@@ -196,7 +196,7 @@ def _prepare_case(
             system.config.scf,
         )
     if inputs is not None:
-        initial_charges = SCFCharges(
+        initial_charges = Charges(
             mono=guess,
             dipole=(
                 None
@@ -209,7 +209,7 @@ def _prepare_case(
                 else guess.new_zeros(inputs.charge_layout.quadrupole_shape)
             ),
         )
-        rep = system.config.scf.initial_variable
+        rep = system.config.scf.variable
         if rep == SCFVariable.CHARGE:
             x = pack_charges(initial_charges, inputs.charge_layout)
         elif rep == SCFVariable.POTENTIAL:
@@ -410,30 +410,30 @@ def _tensor_leaves(
     [
         pytest.param(
             ChargeLayout((5,)),
-            SCFCharges(torch.arange(5, dtype=torch.double)),
+            Charges(mono=torch.arange(5, dtype=torch.double)),
             id="monopole",
         ),
         pytest.param(
             ChargeLayout((5,), (2, 3)),
-            SCFCharges(
-                torch.arange(5, dtype=torch.double),
-                torch.arange(6, dtype=torch.double).reshape(2, 3),
+            Charges(
+                mono=torch.arange(5, dtype=torch.double),
+                dipole=torch.arange(6, dtype=torch.double).reshape(2, 3),
             ),
             id="dipole",
         ),
         pytest.param(
             ChargeLayout((5,), (2, 3), (2, 6)),
-            SCFCharges(
-                torch.arange(5, dtype=torch.double),
-                torch.arange(6, dtype=torch.double).reshape(2, 3),
-                torch.arange(12, dtype=torch.double).reshape(2, 6),
+            Charges(
+                mono=torch.arange(5, dtype=torch.double),
+                dipole=torch.arange(6, dtype=torch.double).reshape(2, 3),
+                quad=torch.arange(12, dtype=torch.double).reshape(2, 6),
             ),
             id="quadrupole",
         ),
     ],
 )
 def test_charge_layout_round_trip(
-    layout: ChargeLayout, charges: SCFCharges
+    layout: ChargeLayout, charges: Charges
 ) -> None:
     packed = pack_charges(charges, layout)
     unpacked = unpack_charges(packed, layout)
@@ -732,7 +732,12 @@ def test_integrated_fractional_aufbau_response_matches_legacy_density() -> None:
         return evaluate_hamiltonian(h0 + value * direction, inputs).density
 
     spectral = evaluate_hamiltonian(h0, inputs)
-    legacy = get_density(spectral.coefficients, inputs.occupation.sum(-2))
+    legacy = einsum(
+        "...ik,...k,...jk->...ij",
+        spectral.coefficients,
+        inputs.occupation.sum(-2),
+        spectral.coefficients,
+    )
     torch.testing.assert_close(
         spectral.density, legacy, atol=2.0e-10, rtol=2.0e-10
     )
@@ -785,12 +790,11 @@ def test_physical_scf_outputs_do_not_depend_on_reporting_coefficients(
         )
         inputs = replace(case.inputs, integrals=integrals)
         result = scf_map(case.x, inputs)
-        spectral = result.spectral
         value = (
-            torch.sum(spectral.density**2)
-            + torch.sum(spectral.charges.mono**2)
+            torch.sum(result.density**2)
+            + torch.sum(result.charges.mono**2)
             + torch.sum(result.mapped_x**2)
-            + spectral.orbital_energy.sum()
+            + result.orbital_energy.sum()
         )
         derivative = torch.autograd.grad(value, parameter)[0]
         return value.detach(), derivative.detach()
@@ -839,22 +843,32 @@ def test_free_energy_does_not_depend_on_reporting_coefficients(
         spectral = evaluate_hamiltonian(integral.hcore, inputs)
         return free_energy_from_spectral(spectral, inputs).sum()
 
+    def eval_detached(p: torch.Tensor) -> torch.Tensor:
+        return evaluate(p, True)
+
     parameter = torch.zeros((), dtype=h0.dtype, requires_grad=True)
     value = evaluate(parameter, False)
     first = torch.autograd.grad(value, parameter, create_graph=True)[0]
-    second = torch.autograd.grad(first, parameter, create_graph=True)[0]
-    third = torch.autograd.grad(second, parameter)[0]
+    if partition == labels.FERMI_PARTITION_EQUAL:
+        second = torch.autograd.grad(first, parameter, create_graph=True)[0]
+        third = torch.autograd.grad(second, parameter)[0]
+        assert torch.isfinite(torch.stack([first, second, third])).all()
+    else:
+        assert torch.isfinite(first).all()
+        with pytest.raises(
+            NotImplementedError, match="fermi_partition='atomic'"
+        ):
+            torch.autograd.grad(first, parameter)
     reverse = torch.autograd.grad(evaluate(parameter, False), parameter)[0]
     detached_parameter = parameter.detach().requires_grad_()
     detached_value = evaluate(detached_parameter, True)
     detached_first = torch.autograd.grad(detached_value, detached_parameter)[0]
     _, tangent = jvp(
-        lambda p: evaluate(p, True),
+        eval_detached,
         (parameter.detach(),),
         (torch.ones_like(parameter),),
     )
-    forward = jacfwd(lambda p: evaluate(p, True))(parameter.detach())
-    assert torch.isfinite(torch.stack([first, second, third])).all()
+    forward = jacfwd(eval_detached)(parameter.detach())
     torch.testing.assert_close(value.detach(), detached_value.detach())
     torch.testing.assert_close(
         first.detach(), detached_first, atol=2e-8, rtol=2e-8
@@ -899,17 +913,18 @@ def test_full_finalization_recomputes_potential_from_returned_charges() -> None:
         x_atol=1.0e5,
         x_atol_max=1.0e5,
     )
-    result = solve_scf_simple(guess, case.inputs, settings)
-    expected_potential = potential_from_charges(
-        result.final_charges, case.inputs
+    problem = SCFProblem(case.inputs, SCFVariable.CHARGE)
+    outcome = _solve_map(
+        guess, settings, problem.map, problem=problem, method=LinearConverger()
     )
-    _assert_tensor_equal(result.final_potential.mono, expected_potential.mono)
-    assert result.map_result.driving_potential is not None
+    result = solve_scf_problem(guess, problem, settings, LinearConverger())
+    expected_potential = potential_from_charges(result.charges, case.inputs)
+    _assert_tensor_equal(result.potential.mono, expected_potential.mono)
+    assert outcome.step.driving_potential is not None
     assert (
         torch.max(
             torch.abs(
-                result.final_potential.mono
-                - result.map_result.driving_potential.mono
+                result.potential.mono - outcome.step.driving_potential.mono
             )
         )
         > 1.0e-5
@@ -998,7 +1013,7 @@ def _initial_potential_guess(
     case: SimpleNamespace,
 ) -> tuple[torch.Tensor, PotentialLayout]:
     layout = case.inputs.charge_layout
-    charges = SCFCharges(
+    charges = Charges(
         mono=case.initial_charges,
         dipole=(
             None
@@ -1019,18 +1034,18 @@ def _initial_potential_guess(
     [
         (
             PotentialLayout((5,)),
-            SCFPotential(mono=torch.arange(5, dtype=torch.double)),
+            Potential(mono=torch.arange(5, dtype=torch.double)),
         ),
         (
             PotentialLayout((5,), (2, 3)),
-            SCFPotential(
+            Potential(
                 mono=torch.arange(5, dtype=torch.double),
                 dipole=torch.arange(6, dtype=torch.double).reshape(2, 3),
             ),
         ),
         (
             PotentialLayout((5,), (2, 3), (2, 6)),
-            SCFPotential(
+            Potential(
                 mono=torch.arange(5, dtype=torch.double),
                 dipole=torch.arange(6, dtype=torch.double).reshape(2, 3),
                 quad=torch.arange(12, dtype=torch.double).reshape(2, 6),
@@ -1039,7 +1054,7 @@ def _initial_potential_guess(
     ],
 )
 def test_potential_layout_round_trip_and_transforms(
-    layout: PotentialLayout, potential: SCFPotential
+    layout: PotentialLayout, potential: Potential
 ) -> None:
     """Potential packing is fixed-shape and composes with AD transforms."""
     packed = pack_potential(potential, layout)
@@ -1084,12 +1099,14 @@ def test_potential_layout_rejects_incompatible_components() -> None:
     mono = torch.zeros(5, dtype=torch.double)
     dipole = torch.zeros((2, 3), dtype=torch.double)
     with pytest.raises(ValueError, match="Unexpected dipole"):
-        pack_potential(SCFPotential(mono=mono, dipole=dipole), mono_layout)
+        pack_potential(Potential(mono=mono, dipole=dipole), mono_layout)
     with pytest.raises(ValueError, match="Dipole potential is required"):
-        pack_potential(SCFPotential(mono=mono), PotentialLayout((5,), (2, 3)))
+        pack_potential(Potential(mono=mono), PotentialLayout((5,), (2, 3)))
     with pytest.raises(ValueError, match="shape"):
         pack_potential(
-            SCFPotential(mono=mono, dipole=torch.zeros((3, 2))),
+            Potential(
+                mono=mono, dipole=torch.zeros((3, 2), dtype=torch.double)
+            ),
             PotentialLayout((5,), (2, 3)),
         )
     with pytest.raises(ValueError, match="Quadrupole potential requires"):
@@ -1104,7 +1121,7 @@ def test_potential_layout_rejects_incompatible_components() -> None:
 def test_gfn2_potential_map_uses_each_packed_row(row: int) -> None:
     """Each GFN2 potential row affects the next physical map."""
     options = {
-        "strategy": scf_strategy("linear", "potential"),
+        **_scf_options("linear", "potential"),
         "maxiter": 0,
         "fermi_etemp": 0.0,
     }
@@ -1321,23 +1338,23 @@ def test_core_has_no_legacy_mutation_owners(
         field=torch.tensor([0.001, -0.0005, 0.00025], dtype=torch.float64),
         scf_options={"fermi_etemp": 300.0},
     )
+    from tad_mctc.tree import Node
+
     inputs = case.inputs
+    assert isinstance(inputs, Node)
     assert isinstance(inputs.index, IndexHelper)
-    assert isinstance(inputs.interactions, SCFInteractionSet)
+    assert isinstance(inputs.interactions, tuple)
     assert {field.name for field in fields(type(inputs))}.isdisjoint(
         {"ihelp", "interaction_data"}
     )
-    assert all(
-        type(value).__name__ not in {"InteractionList", "InteractionListCache"}
-        for value in (inputs.index, inputs.interactions)
-    )
+    for entry in inputs.interactions:
+        assert isinstance(entry, Node)
+        assert isinstance(entry.component, Node)
 
     def reject_legacy_owner(value: object) -> None:
         if isinstance(
             value,
             (
-                Component,
-                Interaction,
                 InteractionList,
                 InteractionListCache,
             ),
@@ -1372,9 +1389,9 @@ def test_core_has_no_legacy_mutation_owners(
     assert charge_first.fermi_status is not None
     assert potential_first.fermi_status is not None
     assert fock_first.fermi_status is not None
-    solved = solve_scf_simple(
+    solved = solve_scf_problem(
         case.x,
-        inputs,
+        SCFProblem(inputs, SCFVariable.CHARGE),
         SCFSolverSettings(
             maxiter=1,
             mix_guess=True,
@@ -1382,6 +1399,7 @@ def test_core_has_no_legacy_mutation_owners(
             x_atol=1.0e-8,
             x_atol_max=1.0e-8,
         ),
+        LinearConverger(),
     )
     assert torch.isfinite(solved.energy).all()
 
@@ -1494,15 +1512,9 @@ def test_b6a_functional_interaction_boundary_is_history_independent() -> None:
             current_system.ihelp,
             current_system.config.scf,
         )
-        assert {item.kind for item in inputs.interactions.entries} == {
-            "es2",
-            "es3",
-            "aes2",
-            "d4sc",
-            "generalized_born",
-            "electric_field",
-            "electric_field_grad",
-        }
+        assert {
+            type(item.component) for item in inputs.interactions
+        } == expected_types
         assert not hasattr(inputs, "classicals")
         mapped = scf_map(case.x, inputs)
         value = (
@@ -1603,7 +1615,7 @@ def test_interaction_aggregates_match_legacy() -> None:
     )
     nat = numbers.numel()
     nmo = case.n0.numel()
-    core_charges = SCFCharges(
+    core_charges = Charges(
         mono=torch.linspace(-0.17, 0.23, nmo, dtype=torch.float64),
         dipole=torch.linspace(
             -0.08, 0.11, nat * 3, dtype=torch.float64
@@ -1673,7 +1685,7 @@ def test_map_inputs_are_not_mutated_and_values_are_frozen() -> None:
         _snapshot_tree(case.interaction_data), interaction_data_before
     )
     _assert_snapshot_equal(_snapshot_tree(case.integrals), integrals_before)
-    with pytest.raises(FrozenInstanceError):
+    with pytest.raises((FrozenInstanceError, AttributeError)):
         case.inputs.n0 = case.inputs.n0  # type: ignore[misc]
     with pytest.raises(FrozenInstanceError):
         out.mapped_x = out.mapped_x  # type: ignore[misc]

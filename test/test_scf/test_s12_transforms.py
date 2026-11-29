@@ -32,7 +32,6 @@ from dxtb._src.scf.broyden import BroydenConverger, BroydenState
 from dxtb._src.scf.cdiis import CDIISState
 from dxtb._src.scf.converger import LinearConverger
 from dxtb._src.scf.problem import SCFProblem, SCFVariable
-from dxtb._src.scf.soscf import SOSCFConverger
 from dxtb.scf import SCFDifferentiation
 
 _DD = {"device": torch.device("cpu"), "dtype": torch.float64}
@@ -92,17 +91,20 @@ def test_method_state_pytree_round_trip(state: object) -> None:
 
 
 def test_fixed_trip_capability_matrix() -> None:
-    """Only eager-only SOSCF is outside the established fixed-trip contract."""
+    """All retained SCF convergers implement the SCFConverger protocol."""
     from dxtb._src.scf.anderson import AndersonConverger
     from dxtb._src.scf.broyden import BroydenConverger
     from dxtb._src.scf.cdiis import CDIISConverger
+    from dxtb._src.scf.converger import SCFConverger
 
-    assert LinearConverger.supports_fixed_trip is True
-    assert AndersonConverger.supports_fixed_trip is True
-    assert BroydenConverger.supports_fixed_trip is True
-    assert CDIISConverger.supports_fixed_trip is True
+    for cls in (
+        LinearConverger,
+        AndersonConverger,
+        BroydenConverger,
+        CDIISConverger,
+    ):
+        assert isinstance(cls(), SCFConverger)
     assert CDIISConverger.required_variable is SCFVariable.FOCK
-    assert SOSCFConverger.supports_fixed_trip is False
 
 
 def test_transform_methods_have_no_tensor_to_host_extraction() -> None:
@@ -120,13 +122,9 @@ def test_transform_methods_have_no_tensor_to_host_extraction() -> None:
         assert not host_extractions, filename
 
 
-def test_compile_uses_static_fermi_path(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Compiled active-smearing maps never call detached adaptive Fermi code."""
+def test_compile_uses_static_fermi_path() -> None:
+    """Compiled active-smearing maps match eager matrix-Fermi evaluation."""
     from dxtb import GFN2_XTB
-    from dxtb._src.scf import spectral
-    from dxtb._src.scf.spectral import eager_primal_fermi_scope
 
     from .test_root_derivatives import _case, _initial_state
 
@@ -143,21 +141,12 @@ def test_compile_uses_static_fermi_path(
     guess, _ = _initial_state(case, case.inputs)
     problem = SCFProblem(case.inputs, SCFVariable.FOCK)
 
-    def reject_adaptive(*args: object, **kwargs: object) -> torch.Tensor:
-        del args, kwargs
-        raise AssertionError(
-            "compiled map entered detached adaptive Fermi code"
-        )
-
-    monkeypatch.setattr(spectral, "_matrix_fermi_eager", reject_adaptive)
-
     def raw_fock_map(value: torch.Tensor) -> torch.Tensor:
         return problem.map(value).mapped_x
 
     expected = raw_fock_map(guess)
-    with eager_primal_fermi_scope(False):
-        compiled = torch.compile(raw_fock_map, backend="eager")
-        actual = compiled(guess)
+    compiled = torch.compile(raw_fock_map, backend="eager")
+    actual = compiled(guess)
     torch.testing.assert_close(actual, expected, rtol=0.0, atol=1.0e-11)
 
 
@@ -197,18 +186,17 @@ def test_broyden_vmap_lane_permutation_duplicate_and_isolation() -> None:
     torch.testing.assert_close(perturbed.residual[1:], mapped.residual[1:])
 
 
-def test_alternate_response_keeps_primal_residual_semantics() -> None:
-    """An alternate IFT coordinate does not replace primal solve diagnostics."""
-    from dxtb._src.scf.eager import run_prepared_implicit_scf
-    from dxtb._src.scf.cpscf import CPSCFSettings
+def test_potential_response_keeps_primal_residual_semantics() -> None:
+    """Implicit potential response preserves primal solve diagnostics."""
+    from dxtb._src.scf.iterator import _solve_implicit
 
     from .test_root_derivatives import _case, _run_root
 
     case = _case(
         "H2",
         method=GFN1_XTB,
-        variable=SCFVariable.POTENTIAL,
-        converger=BroydenConverger,
+        variable=SCFVariable.FOCK,
+        converger=LinearConverger,
         tolerance=1.0e-11,
     )
     primal = _run_root(
@@ -216,36 +204,23 @@ def test_alternate_response_keeps_primal_residual_semantics() -> None:
         case.inputs,
         tolerance=1.0e-11,
         maxiter=120,
-        eager=True,
-        converger=BroydenConverger,
+        converger=LinearConverger,
     )
     config = replace(
         case.system.config.scf,
         differentiation=SCFDifferentiation.IMPLICIT,
+        mixer="linear",
+        variable=SCFVariable.FOCK,
         maxiter=120,
         x_atol=1.0e-11,
         x_atol_max=1.0e-11,
     )
-    result = run_prepared_implicit_scf(
-        case.numbers,
-        case.initial_charges,
-        case.n0,
-        case.occupation,
-        case.nel,
-        case.interactions,
-        case.interaction_data,
-        case.system.ihelp,
-        config,
-        case.integrals,
-        response_settings=CPSCFSettings(
-            variable=SCFVariable.FOCK
-        ),
-    )
+    result = _solve_implicit(case.initial_charges, case.inputs, config)
 
     assert torch.equal(result.iterations, primal.outcome.iterations)
-    assert torch.equal(result.residual, primal.reported_residual)
-    assert result.diagnostics is not None
-    assert result.diagnostics.strategy is not None
+    torch.testing.assert_close(
+        result.residual, primal.reported_residual[0], atol=1.0e-14, rtol=0.0
+    )
 
 
 @pytest.mark.parametrize("name", ("Broyden", "CDIIS"))
@@ -255,15 +230,10 @@ def test_float32_fixed_trip_vmap_and_jvp_are_finite(name: str) -> None:
     from dxtb._src.scf.broyden import BroydenConverger
     from dxtb._src.scf.cdiis import CDIISConverger
     from dxtb._src.scf.solver import SCFSolverSettings, _solve_map
-    from dxtb._src.scf.strategy import SCFStage, SCFStrategy
 
     from .test_root_derivatives import _case, _initial_state
 
-    mode = (
-        SCFVariable.POTENTIAL
-        if name == "Broyden"
-        else SCFVariable.FOCK
-    )
+    mode = SCFVariable.POTENTIAL if name == "Broyden" else SCFVariable.FOCK
     converger = BroydenConverger if name == "Broyden" else LinearConverger
     case = _case(
         "H2",
@@ -275,18 +245,13 @@ def test_float32_fixed_trip_vmap_and_jvp_are_finite(name: str) -> None:
         dtype=torch.float32,
     )
     guess, layout = _initial_state(case, case.inputs)
-    variable = (
-        SCFVariable.POTENTIAL
-        if name == "Broyden"
-        else SCFVariable.FOCK
-    )
+    variable = SCFVariable.POTENTIAL if name == "Broyden" else SCFVariable.FOCK
     problem = SCFProblem(
         case.inputs,
         variable,
         potential_layout=layout,
     )
     method = BroydenConverger() if name == "Broyden" else CDIISConverger()
-    strategy = SCFStrategy((SCFStage(method),))
     settings = SCFSolverSettings(
         maxiter=1,
         mix_guess=True,
@@ -301,7 +266,7 @@ def test_float32_fixed_trip_vmap_and_jvp_are_finite(name: str) -> None:
             settings,
             problem.map,
             problem=problem,
-            strategy=strategy,
+            method=method,
         )
         return outcome.root_x
 

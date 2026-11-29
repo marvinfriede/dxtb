@@ -133,13 +133,13 @@ def _is_torch_vmap_limitation(exc: BaseException) -> bool:
 
 
 def can_vmap_system(system: System) -> bool:
-    """Return whether ``system`` may run in a Mapped evaluation.
+    """Return whether ``system`` may run in a mapped ``vmap`` evaluation.
 
-    A Mapped evaluation maps the Fixed-trip controller single-System
-    kernel. Systems that are valid but need the eager controller (libcint,
-    implicit differentiation, multi-stage or eager-only SCF strategies,
-    classical extensions without exact setup, SCF-free calculations) return
-    ``False`` and are evaluated independently.
+    Mapped evaluation runs ``vmap`` over the single-System SCF kernel for both
+    ``differentiation="implicit"`` (with ``maxiter > 0``) and
+    ``differentiation="unrolled"``. Systems requiring independent evaluation
+    (libcint integrals, non-``vmap``-compatible extensions, ``maxiter == 0``
+    implicit SCF, or SCF-free / non-iterative calculations) return ``False``.
 
     Raises
     ------
@@ -194,28 +194,6 @@ def can_vmap_system(system: System) -> bool:
     if scf_config.maxiter < 0:
         raise ValueError("The SCF solver requires maxiter >= 0.")
 
-    if any(
-        type(stage.converger).__name__ == "SOSCFConverger"
-        for stage in scf_config.strategy.stages
-    ):
-        kt = float(scf_config.fermi.etemp) * 3.166811563e-6
-        if kt >= 3.0e-7:
-            raise ValueError(
-                "SOSCF cannot be used with Fermi smearing at nonzero electronic temperature. Use "
-                "Anderson, Broyden, or CDIIS, or disable smearing explicitly."
-            )
-
-    eager_only = len(scf_config.strategy.stages) != 1 or any(
-        not getattr(stage.converger, "supports_fixed_trip", True)
-        for stage in scf_config.strategy.stages
-    )
-    if scf_config.differentiation.value == "unrolled" and eager_only:
-        raise ValueError(
-            "This SCF strategy requires eager/implicit execution; "
-            "unrolled fixed-trip execution does not support its "
-            "dynamic or eager-only method stages."
-        )
-
     if core.integral.driver_type == labels.INTDRIVER_LIBCINT:
         return False
     if core.integral.driver_type != labels.INTDRIVER_PYTORCH:
@@ -227,8 +205,10 @@ def can_vmap_system(system: System) -> bool:
     if (
         len(core.classical_terms) != len(system.classicals.components)
         or system._active_exact_core() is None
-        or scf_config.differentiation.value == "implicit"
-        or eager_only
+        or (
+            scf_config.differentiation.value == "implicit"
+            and scf_config.maxiter == 0
+        )
     ):
         return False
 
@@ -484,7 +464,8 @@ def evaluate_lane_group(
                 ids,
             )
         if getattr(exc, "source_id", None) is None:
-            _attach_source_id(exc, ids[0])
+            lane_idx = int(getattr(exc, "_vmap_lane", 0))
+            _attach_source_id(exc, ids[min(max(lane_idx, 0), len(ids) - 1)])
         raise
     if _ran_mapped is not None:
         _ran_mapped.append(True)
@@ -576,9 +557,13 @@ def _stack_optional(values: Sequence[Tensor | None]) -> Tensor | None:
     return torch.stack(values)  # type: ignore[arg-type]
 
 
+def _select_dim0(lane: int, leaf: Tensor) -> Tensor:
+    return leaf.select(0, lane)
+
+
 def _select_lane(mapped: Result, lane: int) -> Result:
     """Index every tensor leaf of a mapped Result at one lane."""
-    return tree_map(lambda leaf: leaf.select(0, lane), mapped)
+    return tree_map(partial(_select_dim0, lane), mapped)
 
 
 def _attach_source_id(error: Exception, source_id: int) -> None:

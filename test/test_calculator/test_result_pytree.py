@@ -23,6 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from tad_mctc.tree import combine, leaf_paths, partition, stack
 from torch.func import vmap
 from torch.utils import _pytree as pytree
 
@@ -32,8 +33,6 @@ from dxtb._src.calculators.result import (
     PotentialResult,
     Result,
 )
-from dxtb._src.scf.status import SCFStatus
-from tad_mctc.tree import combine, leaf_paths, partition, stack
 
 
 def _tensor(index: int, *, requires_grad: bool = False) -> torch.Tensor:
@@ -74,10 +73,6 @@ def _full_result(*, offset: torch.Tensor | None = None) -> Result:
         quadrupole_integrals=_matrix(20, leading=6),
         converged=torch.tensor(True),
         residual=x + 21,
-        status=SCFStatus(
-            torch.tensor(0, dtype=torch.int64),
-            torch.tensor(3, dtype=torch.int64),
-        ),
     )
 
 
@@ -101,7 +96,6 @@ def _assert_same_tensor_fields(left: object, right: object) -> None:
             ChargeResult,
             PotentialResult,
             Multipoles,
-            SCFStatus,
         ):
             assert type(right_value) is type(left_value)
             _assert_same_tensor_fields(left_value, right_value)
@@ -130,7 +124,6 @@ def test_result_and_nested_values_round_trip() -> None:
         "quadrupole_integrals",
         "converged",
         "residual",
-        "status",
     )
     result = _full_result()
     values = (
@@ -138,7 +131,6 @@ def test_result_and_nested_values_round_trip() -> None:
         result.charges,
         result.potential,
         result.multipoles,
-        result.status,
         ChargeResult(_tensor(1), None, None),
         ChargeResult(_tensor(1), _tensor(2), _tensor(3)),
         PotentialResult(_tensor(1), None, None),
@@ -171,10 +163,7 @@ def test_result_and_nested_values_round_trip() -> None:
             classical=(),
             fenergy=None,
             iterations=torch.ones((), dtype=torch.int64),
-            status=SCFStatus(
-                torch.tensor(0, dtype=torch.int64),
-                torch.tensor(0, dtype=torch.int64),
-            ),
+            converged=torch.tensor(True),
         ),
         Result(
             energy=_tensor(1),
@@ -207,7 +196,7 @@ def test_result_optional_layouts_round_trip(result: Result) -> None:
             assert all(a is b for (_, a), (_, b) in zip(left, right))
         elif isinstance(left, torch.Tensor):
             assert right is left
-        elif isinstance(left, (ChargeResult, PotentialResult, SCFStatus)):
+        elif isinstance(left, (ChargeResult, PotentialResult)):
             assert type(right) is type(left)
         else:
             assert right == left
@@ -284,8 +273,6 @@ def test_result_paths_identify_nested_dynamic_values() -> None:
     assert any("energy" in path for path in rendered)
     assert any("charges" in path and "mono" in path for path in rendered)
     assert any("potential" in path and "mono" in path for path in rendered)
-    assert any("trajectory_failure" in path for path in rendered)
-    assert any("final_failure" in path for path in rendered)
     assert sum("classical" in path for path in rendered) == 2
     assert all(isinstance(value, torch.Tensor) for value in leaves)
 
@@ -295,7 +282,6 @@ def test_result_paths_identify_nested_dynamic_values() -> None:
 
 def _probe(x: torch.Tensor) -> Result:
     """Build a complete transform-safe Result from one mapped tensor."""
-    failure = x.to(torch.int64)
     return Result.snapshot(
         energy=x.square(),
         scf=x + 1,
@@ -315,7 +301,6 @@ def _probe(x: torch.Tensor) -> Result:
         quadrupole_integrals=x + 17,
         converged=torch.tensor(True),
         residual=x + 18,
-        status=SCFStatus(failure, failure + 1),
     )
 
 
@@ -325,22 +310,11 @@ def test_default_vmap_returns_complete_result_and_maps_every_leaf() -> None:
     mapped = vmap(_probe)(xs)
     assert type(mapped) is Result
     assert mapped.charges is not None and mapped.potential is not None
-    assert mapped.status is not None
     assert mapped.classical[0][0] == "term_a"
     assert mapped.classical[1][0] == "term_b"
-    assert mapped.status.trajectory_failure.dtype == torch.int64
-    assert mapped.status.final_failure.dtype == torch.int64
-    assert mapped.status.trajectory_failure.device == xs.device
-    assert mapped.status.final_failure.device == xs.device
     torch.testing.assert_close(mapped.energy, xs.square())
     torch.testing.assert_close(mapped.classical[0][1], xs * 2)
     torch.testing.assert_close(mapped.classical[1][1], xs * 3)
-    torch.testing.assert_close(
-        mapped.status.trajectory_failure, xs.to(torch.int64)
-    )
-    torch.testing.assert_close(
-        mapped.status.final_failure, xs.to(torch.int64) + 1
-    )
 
     single = _probe(xs[0])
     single_leaves = pytree.tree_leaves(single)
@@ -402,7 +376,6 @@ def test_default_vmap_preserves_empty_and_optional_nested_layouts() -> None:
     no_optional = vmap(absent)(xs)
     assert no_optional.charges is None
     assert no_optional.potential is None
-    assert no_optional.status is None
 
 
 def test_result_and_classical_gradients_survive_vmap() -> None:
@@ -444,8 +417,6 @@ def test_nested_result_collections_and_tad_tree_utilities() -> None:
     stacked = stack((first, second))
     assert type(stacked) is Result
     assert stacked.energy.shape == (2,)
-    assert stacked.status is not None
-    assert stacked.status.final_failure.shape == (2,)
     assert stacked.classical[0][0] == "my custom term"
     assert stacked.classical[0][1].shape == (2,)
 
@@ -460,21 +431,15 @@ def test_nested_result_collections_and_tad_tree_utilities() -> None:
 
 def test_direct_constructors_and_frozen_values_remain_compatible() -> None:
     """Keep positional constructors and frozen dataclass fields unchanged."""
-    trajectory = torch.tensor(1, dtype=torch.int64)
-    final = torch.tensor(2, dtype=torch.int64)
-    status = SCFStatus(trajectory, final)
-    assert status.trajectory_failure is trajectory
     charge = ChargeResult(_tensor(1), None, None)
     potential = PotentialResult(_tensor(2), None, None)
     multipoles = Multipoles(None, None)
     result = Result(
         _tensor(0), None, (), None, torch.ones((), dtype=torch.int64)
     )
-    assert result.charges is None and result.status is None
+    assert result.charges is None
     with pytest.raises(FrozenInstanceError):
         result.energy = _tensor(9)  # type: ignore[misc]
-    with pytest.raises(FrozenInstanceError):
-        status.final_failure = trajectory  # type: ignore[misc]
     with pytest.raises(FrozenInstanceError):
         charge.mono = _tensor(3)  # type: ignore[misc]
     with pytest.raises(FrozenInstanceError):

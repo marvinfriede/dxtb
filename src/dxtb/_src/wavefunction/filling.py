@@ -45,7 +45,7 @@ from numbers import Integral
 
 import torch
 from tad_mctc.convert import any_to_tensor
-from torch.utils import _pytree
+from tad_mctc.tree import Node, child
 from torch.utils._python_dispatch import _get_current_dispatch_mode
 
 from dxtb._src.constants import defaults
@@ -66,81 +66,37 @@ __all__ = [
 ]
 
 
-@dataclass(frozen=True, eq=False)
-class FermiStatus:
+class FermiStatus(Node):
     """Tensor-valued validity and convergence information for Fermi filling."""
 
-    converged: Tensor
-    residual: Tensor
-    invalid_temperature: Tensor
-    too_many_electrons: Tensor
-    electron_count_ok: Tensor
+    converged: Tensor = child(keep_dtype=True)
+    residual: Tensor = child(keep_dtype=True)
+    invalid_temperature: Tensor = child(keep_dtype=True)
+    too_many_electrons: Tensor = child(keep_dtype=True)
+    electron_count_ok: Tensor = child(keep_dtype=True)
 
 
-@dataclass(frozen=True, eq=False)
-class FermiOccupationResult:
+class FermiOccupationResult(Node):
     """Finite-temperature occupations and tensor-valued search status."""
 
-    occupation: Tensor
-    status: FermiStatus
+    occupation: Tensor = child()
+    status: FermiStatus = child(keep_dtype=True)
 
 
-@dataclass(frozen=True, eq=False)
-class _FermiCoreState:
+class _FermiCoreState(Node):
     """Private shared primal state for functional Fermi consumers."""
 
-    result: FermiOccupationResult
-    chemical_potential_ref: Tensor
-    chemical_potential_offset: Tensor
-    gap: Tensor
-    below: Tensor
-    active: Tensor
-    full: Tensor
-    empty: Tensor
-    too_many: Tensor
-    kt_positive: Tensor
-    orbital_mask: Tensor | None
-
-
-_pytree.register_pytree_node(
-    FermiStatus,
-    lambda status: (
-        [
-            status.converged,
-            status.residual,
-            status.invalid_temperature,
-            status.too_many_electrons,
-            status.electron_count_ok,
-        ],
-        None,
-    ),
-    lambda values, _: FermiStatus(*values),
-)
-_pytree.register_pytree_node(
-    FermiOccupationResult,
-    lambda result: ([result.occupation, result.status], None),
-    lambda values, _: FermiOccupationResult(*values),
-)
-_pytree.register_pytree_node(
-    _FermiCoreState,
-    lambda state: (
-        [
-            state.result,
-            state.chemical_potential_ref,
-            state.chemical_potential_offset,
-            state.gap,
-            state.below,
-            state.active,
-            state.full,
-            state.empty,
-            state.too_many,
-            state.kt_positive,
-            state.orbital_mask,
-        ],
-        None,
-    ),
-    lambda values, _: _FermiCoreState(*values),
-)
+    result: FermiOccupationResult = child()
+    chemical_potential_ref: Tensor = child(keep_dtype=True)
+    chemical_potential_offset: Tensor = child(keep_dtype=True)
+    gap: Tensor = child()
+    below: Tensor = child(keep_dtype=True)
+    active: Tensor = child(keep_dtype=True)
+    full: Tensor = child(keep_dtype=True)
+    empty: Tensor = child(keep_dtype=True)
+    too_many: Tensor = child(keep_dtype=True)
+    kt_positive: Tensor = child(keep_dtype=True)
+    orbital_mask: Tensor | None = child(default=None, keep_dtype=True)
 
 
 # Number of iterations of the Fermi energy search between host

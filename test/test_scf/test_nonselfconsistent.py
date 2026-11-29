@@ -15,7 +15,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """
-Test fone-shot electronic solver.
+Test one-shot electronic solver (GFN0-xTB).
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from unittest.mock import patch
 
 import pytest
 import torch
-from tad_mctc import Structure
+from tad_mctc import Structure, storch
 from tad_mctc.batch import pack
 
 from dxtb import IndexHelper, labels
@@ -32,16 +32,13 @@ from dxtb._src.components.interactions import Interaction, InteractionList
 from dxtb._src.integral.container import IntegralMatrices
 from dxtb._src.integral.wrappers import overlap
 from dxtb._src.param import GFN0_XTB
+from dxtb._src.scf.data import SCFResult
 from dxtb._src.scf.iterator import solve
-from dxtb._src.scf.nonscf_conversions import diagonalize
-from dxtb._src.scf.result import SCFResult
 from dxtb._src.typing import Tensor
 from dxtb._src.xtb.h0 import H0Setup, build_hcore, setup_h0
 from dxtb.config import ConfigSCF
 
-from ..utils import scf_strategy
-
-from ..utils import get_param_module
+from ..utils import get_param_module, scf_options
 from .samples import Record, samples
 
 
@@ -125,26 +122,13 @@ def test_complete_result_and_reference_energy(name: str) -> None:
     """Populate the full result and reproduce the shared GFN0 H0 energy."""
     sample, result = run_problem(name)
 
-    assert set(result) == {
-        "charges",
-        "coefficients",
-        "density",
-        "emo",
-        "energy",
-        "fenergy",
-        "hamiltonian",
-        "occupation",
-        "potential",
-        "iterations",
-    }
-    assert result["iterations"] == 0
-    assert result["energy"].sum().item() == pytest.approx(
+    assert int(result.iterations) == 0
+    assert bool(result.converged)
+    assert result.energy.sum().item() == pytest.approx(
         sample["egfn0"].item(), abs=5.0e-7
     )
-    assert result["charges"].mono.sum().item() == pytest.approx(
-        0.0, abs=1.0e-10
-    )
-    potential = result["potential"].mono
+    assert result.charges.mono.sum().item() == pytest.approx(0.0, abs=1.0e-10)
+    potential = result.potential.mono
     assert potential is not None
     assert torch.count_nonzero(potential).item() == 0
 
@@ -157,7 +141,7 @@ def test_complete_result_and_reference_energy(name: str) -> None:
         "hamiltonian",
         "occupation",
     ):
-        assert torch.isfinite(result[key]).all()
+        assert torch.isfinite(getattr(result, key)).all()
 
 
 def test_exactly_one_diagonalization_and_no_initial_guess() -> None:
@@ -165,20 +149,18 @@ def test_exactly_one_diagonalization_and_no_initial_guess() -> None:
     config = ConfigSCF.create(
         method=labels.GFN0_XTB,
         maxiter=999,
-        strategy=scf_strategy("broyden"),
+        **scf_options("broyden"),
     )
 
-    with patch(
-        "dxtb._src.scf.nonscf_conversions.diagonalize", wraps=diagonalize
-    ) as diagonalize_mock:
+    with patch("tad_mctc.storch.eighb", wraps=storch.eighb) as eighb_mock:
         with patch(
             "dxtb._src.scf.iterator.get_guess",
             side_effect=AssertionError("SCF guess must not be called"),
         ):
             _, result = run_problem("H2O", config=config)
 
-    assert result["iterations"] == 0
-    assert diagonalize_mock.call_count == 1
+    assert int(result.iterations) == 0
+    assert eighb_mock.call_count == 0
 
 
 @pytest.mark.parametrize(
@@ -197,11 +179,11 @@ def test_converger_and_maxiter_are_inert(maxiter: int, converger: str) -> None:
         config=ConfigSCF.create(
             method=labels.GFN0_XTB,
             maxiter=maxiter,
-            strategy=scf_strategy(converger),
+            **scf_options(converger),
         ),
     )
 
-    assert result["iterations"] == 0
+    assert int(result.iterations) == 0
     for key in (
         "density",
         "emo",
@@ -211,11 +193,11 @@ def test_converger_and_maxiter_are_inert(maxiter: int, converger: str) -> None:
         "occupation",
     ):
         torch.testing.assert_close(
-            result[key], reference[key], rtol=0.0, atol=0.0
+            getattr(result, key), getattr(reference, key), rtol=0.0, atol=0.0
         )
     torch.testing.assert_close(
-        result["charges"].mono,
-        reference["charges"].mono,
+        result.charges.mono,
+        reference.charges.mono,
         rtol=0.0,
         atol=0.0,
     )
@@ -253,7 +235,7 @@ def test_gfn0_generalized_eigensolve_has_position_gradient() -> None:
         integrals,
         h0_setup.refocc,
     )
-    gradient = torch.autograd.grad(result["energy"].sum(), positions)[0]
+    gradient = torch.autograd.grad(result.energy.sum(), positions)[0]
     assert torch.isfinite(gradient).all()
     assert torch.count_nonzero(gradient) > 0
 
@@ -306,30 +288,26 @@ def test_heterogeneous_batch_matches_separate_solves() -> None:
         interactions,
         interactions.get_cache(numbers, positions, ihelp),
         ihelp,
-        ConfigSCF(
-            method=labels.GFN0_XTB,
-        ),
+        ConfigSCF(method=labels.GFN0_XTB),
         integrals,
         h0_setup.refocc,
     )
 
     separate = [run_problem(name)[1] for name in names]
-    assert result["iterations"] == 0
+    assert torch.equal(result.iterations, torch.zeros((2,), dtype=torch.int64))
     torch.testing.assert_close(
-        result["energy"].sum(-1),
-        torch.stack([item["energy"].sum() for item in separate]),
+        result.energy.sum(-1),
+        torch.stack([item.energy.sum() for item in separate]),
         rtol=0.0,
         atol=1.0e-10,
     )
-    potential = result["potential"].mono
+    potential = result.potential.mono
     assert potential is not None
     assert torch.count_nonzero(potential).item() == 0
 
 
 def test_gfn0_low_level_engine_overrides_are_rejected() -> None:
-    """Verify GFN0 rejects low-level positional and keyword overrides."""
-    from dxtb._src.scf.nonselfconsistent import solve_nonselfconsistent
-
+    """Verify GFN0 rejects low-level keyword overrides."""
     _, numbers, positions, ihelp, h0_setup, integrals = build_problem("H2")
     interactions = InteractionList()
     cache = interactions.get_cache(numbers, positions, ihelp)
@@ -355,28 +333,3 @@ def test_gfn0_low_level_engine_overrides_are_rejected() -> None:
                 h0_setup.refocc,
                 **kwargs,
             )
-        with pytest.raises(TypeError):
-            solve_nonselfconsistent(
-                numbers,
-                interactions,
-                cache,
-                ihelp,
-                config,
-                integrals,
-                h0_setup.refocc,
-                h0_setup.refocc,
-                **kwargs,
-            )
-
-    with pytest.raises(TypeError):
-        solve_nonselfconsistent(
-            numbers,
-            interactions,
-            cache,
-            ihelp,
-            config,
-            integrals,
-            h0_setup.refocc,
-            h0_setup.refocc,
-            "extra_positional",
-        )

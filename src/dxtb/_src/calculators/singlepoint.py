@@ -98,7 +98,6 @@ from dxtb._src.components.interactions.solvation.alpb import (
 from dxtb._src.constants import defaults
 from dxtb._src.integral.container import IntegralMatrices
 from dxtb._src.integral.evaluation import IntegralSetup, evaluate_integrals
-from dxtb._src.scf.status import SCFStatus
 from dxtb._src.timing import timer
 from dxtb._src.typing import Any, Tensor
 from dxtb._src.xtb.h0 import H0Setup, H0SetupNode, build_hcore
@@ -129,51 +128,23 @@ class _SCFOutput:
     iterations: Tensor
     converged: Tensor | None
     residual: Tensor | None
-    status: SCFStatus | None
 
 
 def _normalize_scf_output(result: Any, like: Tensor) -> _SCFOutput:
     """Read SCF outputs once without copying tensors."""
-    from dxtb._src.scf.eager import (
-        SCFCoreResult,
-        public_scf_status,
-    )
-
-    if isinstance(result, SCFCoreResult):
-        return _SCFOutput(
-            energy=result.energy,
-            fenergy=result.fenergy,
-            charges=result.charges,
-            density=result.density,
-            coefficients=result.coefficients,
-            emo=result.emo,
-            occupation=result.occupation,
-            potential=result.potential,
-            hamiltonian=result.hamiltonian,
-            iterations=_iteration_tensor(result.iterations, like),
-            converged=result.converged,
-            residual=result.residual,
-            status=public_scf_status(
-                result.solve_result.trajectory_status,
-                result.solve_result.final_evaluation.fermi_status,
-                like=result.converged,
-            ),
-        )
-
     return _SCFOutput(
-        energy=result["energy"],
-        fenergy=result["fenergy"],
-        charges=result["charges"],
-        density=result["density"],
-        coefficients=result["coefficients"],
-        emo=result["emo"],
-        occupation=result["occupation"],
-        potential=result["potential"],
-        hamiltonian=result["hamiltonian"],
-        iterations=_iteration_tensor(result["iterations"], like),
-        converged=None,
-        residual=None,
-        status=None,
+        energy=result.energy,
+        fenergy=result.fenergy,
+        charges=result.charges,
+        density=result.density,
+        coefficients=result.coefficients,
+        emo=result.emo,
+        occupation=result.occupation,
+        potential=result.potential,
+        hamiltonian=result.hamiltonian,
+        iterations=_iteration_tensor(result.iterations, like),
+        converged=result.converged,
+        residual=result.residual,
     )
 
 
@@ -577,10 +548,8 @@ def _singlepoint_impl(
     if isinstance(prepared, Result):
         return prepared
 
-    if fixed_trip and prepared.config.scf.differentiation.value != "implicit":
-        from dxtb._src.scf.eager import run_system_fixed_trip
-
-        scf_results = run_system_fixed_trip(*prepared.scf_arguments())
+    if fixed_trip:
+        scf_results = scf.run_system_fixed_trip(*prepared.scf_arguments())
     else:
         scf_results = scf.solve(*prepared.scf_arguments())
     return _singlepoint_result(prepared, scf_results)
@@ -614,7 +583,6 @@ def _singlepoint_result(
         iterations=scf_output.iterations,
         converged=scf_output.converged,
         residual=scf_output.residual,
-        status=scf_output.status,
     )
 
 

@@ -14,12 +14,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""
-SCF: Guess
-==========
-
-Models for the initial charge guess for the SCF.
-"""
+"""Models for the initial SCF charge guess (EEQ and SAD)."""
 
 from __future__ import annotations
 
@@ -41,39 +36,7 @@ def get_guess(
     *,
     validate: bool = True,
 ) -> Tensor:
-    """
-    Obtain initial guess for charges.
-    Currently the following methods are supported:
-
-    - electronegativity equilibration charge model ("eeq")
-    - superposition of atomic densities ("sad"), i.e. zero charges
-
-    Parameters
-    ----------
-    numbers : Tensor
-        Atomic numbers for all atoms in the Structure (shape: ``(..., nat)``).
-    positions : Tensor
-        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-    chrg : Tensor
-        Total charge of system.
-    ihelp : IndexHelper
-        Helper class for indexing.
-    name : str | int, optional
-        Name of guess method, by default EEQ (:attr:`dxtb.labels.GUESS_EEQ`).
-    validate : bool, optional
-        Check charge conservation eagerly after spreading. Transform-safe
-        fixed-trip execution disables only this tensor-valued assertion.
-
-    Returns
-    -------
-    Tensor
-        Orbital-resolved charges.
-
-    Raises
-    ------
-    ValueError
-        Name of guess method is unknown.
-    """
+    """Obtain orbital-resolved initial charge guess (``'eeq'`` or ``'sad'``)."""
     if isinstance(name, str):
         if name.casefold() in labels.GUESS_EEQ_STRS:
             name = labels.GUESS_EEQ
@@ -100,26 +63,7 @@ def get_eeq_guess(
     chrg: Tensor,
     cutoff: Tensor | None = None,
 ) -> Tensor:
-    """
-    Calculate atomic EEQ charges.
-
-    Parameters
-    ----------
-    numbers : Tensor
-        Atomic numbers for all atoms in the Structure (shape: ``(..., nat)``).
-    positions : Tensor
-        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-    chrg : Tensor
-        Total charge of system.
-    cutoff : Tensor, optional
-        Cutoff radius for the EEQ model. Defaults to ``None``.
-
-    Returns
-    -------
-    Tensor
-        Atomic charges.
-    """
-    # pylint: disable=import-outside-toplevel
+    """Calculate atomic EEQ charges."""
     from tad_mctc import Structure
     from tad_mctc.ncoord import cn_eeq
     from tad_multicharge import get_eeq_charges
@@ -138,39 +82,13 @@ def get_eeq_guess(
 def spread_charges_atomic_to_orbital(
     charges: Tensor, ihelp: IndexHelper, *, validate: bool = True
 ) -> Tensor:
-    """
-    Spread atomic charges to orbital charges, while conserving total charge.
-
-    Parameters
-    ----------
-    charges : Tensor
-        Atomic charges.
-    ihelp : IndexHelper
-        Helper class for indexing.
-    validate : bool, optional
-        Whether to perform the eager charge-conservation check.
-
-    Returns
-    -------
-    Tensor
-        Orbital-resolved charges.
-
-    Raises
-    ------
-    RuntimeError
-        Total charge is not conserved.
-    """
+    """Spread atomic charges to orbital charges while conserving total charge."""
     eps = torch.tensor(
         torch.finfo(charges.dtype).eps,
         device=charges.device,
         dtype=charges.dtype,
     )
-    zero = torch.tensor(
-        0.0,
-        device=charges.device,
-        dtype=charges.dtype,
-    )
-
+    zero = torch.tensor(0.0, device=charges.device, dtype=charges.dtype)
     shells_per_atom = ihelp.spread_atom_to_shell(ihelp.shells_per_atom)
     orbs_per_shell = ihelp.spread_shell_to_orbital(ihelp.orbitals_per_shell)
 
@@ -180,22 +98,16 @@ def spread_charges_atomic_to_orbital(
         / torch.clamp(shells_per_atom.type(charges.dtype), min=eps),
         zero,
     )
-
     orb_charges = torch.where(
         orbs_per_shell > 0,
         ihelp.spread_shell_to_orbital(shell_charges)
         / torch.clamp(orbs_per_shell.type(charges.dtype), min=eps),
         zero,
     )
-
-    tot_chrg_old = charges.sum(-1)
-    tot_chrg_new = orb_charges.sum(-1)
-    if validate and torch.any(
-        torch.abs(tot_chrg_new - tot_chrg_old) > torch.sqrt(eps)
-    ):
+    tot_old, tot_new = charges.sum(-1), orb_charges.sum(-1)
+    if validate and torch.any(torch.abs(tot_new - tot_old) > torch.sqrt(eps)):
         raise RuntimeError(
             "Total charge changed during spreading from atomic to orbital "
-            f"charges ({tot_chrg_old:.6f} -> {tot_chrg_new:.6f})."
+            f"charges ({tot_old:.6f} -> {tot_new:.6f})."
         )
-
     return orb_charges

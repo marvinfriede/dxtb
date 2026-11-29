@@ -28,7 +28,7 @@ from dxtb._src.constants import labels
 from dxtb._src.scf import converger as functional_method
 from dxtb._src.scf import problem as functional_problem
 
-from ..utils import get_param_module, scf_strategy
+from ..utils import get_param_module, scf_options
 from .samples import samples
 
 # Total energies include the constant classical GFN1-xTB D3(BJ) dispersion
@@ -185,7 +185,7 @@ def test_full_mode_iteration_compatibility(
     opts = {
         "verbosity": 0,
         "differentiation": "unrolled",
-        "strategy": scf_strategy("linear", "charge"),
+        **scf_options("linear", "charge"),
         "mix_guess": mix_guess,
         "damp": 0.25,
         "maxiter": maxiter,
@@ -223,7 +223,7 @@ def test_full_mode_iteration_compatibility(
             )
         else:
             assert any(
-                f"did not certify after {maxiter} iterations" in msg
+                f"did not converge after {maxiter} iterations" in msg
                 for msg, _ in OutputHandler.warnings
             )
     finally:
@@ -244,7 +244,7 @@ def test_full_mode_maxiter_zero_ignores_force_convergence() -> None:
             opts={
                 "verbosity": 0,
                 "differentiation": "unrolled",
-                "strategy": scf_strategy("linear", "charge"),
+                **scf_options("linear", "charge"),
                 "maxiter": 0,
                 "force_convergence": True,
                 "int_driver": labels.INTDRIVER_PYTORCH,
@@ -270,7 +270,7 @@ def _full_result(
     opts = {
         "verbosity": 0,
         "differentiation": "unrolled",
-        "strategy": scf_strategy("linear", "charge"),
+        **scf_options("linear", "charge"),
         "mix_guess": True,
         "damp": 0.25,
         "maxiter": 5,
@@ -291,13 +291,13 @@ def _full_result(
 
 
 def test_full_x_atol_controls_convergence() -> None:
-    """A loose raw residual cannot bypass physical certification."""
+    """Residual tolerance x_atol directly controls convergence."""
     loose, loose_warnings = _full_result(x_atol=1.0e2, x_atol_max=1.0e2)
     tight, tight_warnings = _full_result(x_atol=1.0e-12, x_atol_max=1.0e-12)
 
-    assert loose.iterations.item() == 6
+    assert loose.iterations.item() == 2
     assert tight.iterations.item() == 6
-    assert not bool(loose.converged)
+    assert bool(loose.converged)
     assert not bool(tight.converged)
-    assert any("did not certify" in warning for warning in loose_warnings)
-    assert any("did not certify" in warning for warning in tight_warnings)
+    assert not loose_warnings
+    assert any("did not converge" in warning for warning in tight_warnings)

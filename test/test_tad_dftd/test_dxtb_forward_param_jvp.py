@@ -61,7 +61,7 @@ def _energy_from_disp_params(
     opts = {
         "int_driver": driver,
         "differentiation": differentiation,
-        "strategy": "anderson" if differentiation == "unrolled" else "broyden",
+        "mixer": "anderson" if differentiation == "unrolled" else "broyden",
         "x_atol": 1.0e-10,
         "maxiter": 100,
         "verbosity": 0,
@@ -113,9 +113,7 @@ def test_dftd_forward_jvp_matches_reverse_and_fd(
 
     # Non-trivial joint tangent across all 5 dispersion parameters
     weights = (0.7, -1.1, 0.5, 0.3, -0.9)
-    tangents = tuple(
-        torch.full_like(p, w) for p, w in zip(primals, weights)
-    )
+    tangents = tuple(torch.full_like(p, w) for p, w in zip(primals, weights))
     _, jvp_directional = torch.func.jvp(f, primals, tangents)
     rev_directional = sum(
         (r * t).sum() for r, t in zip(reverse_grads, tangents)

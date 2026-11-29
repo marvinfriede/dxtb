@@ -33,7 +33,7 @@ from dxtb._src.exlibs.available import has_libcint
 from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
-from ..utils import get_param_module, scf_strategy
+from ..utils import get_param_module, scf_options
 from .samples import samples
 
 slist = ["H2", "H2O", "CH4", "SiH4"]
@@ -51,14 +51,14 @@ batch_triples = [
 opts = {
     "verbosity": 0,
     "differentiation": "implicit",
-    "strategy": scf_strategy("anderson", "potential"),
+    **scf_options("anderson", "potential"),
 }
 
 
 def _strategy(differentiation: str):
     """Anderson for unrolled, Broyden for implicit SCF differentiation."""
     converger = "anderson" if differentiation == "unrolled" else "broyden"
-    return scf_strategy(converger, "potential")
+    return scf_options(converger, "potential")
 
 
 def single(
@@ -85,7 +85,7 @@ def single(
         opts,
         **{
             "differentiation": differentiation,
-            "strategy": _strategy(differentiation),
+            **_strategy(differentiation),
         },
     )
     if int_driver is not None:
@@ -155,7 +155,7 @@ def single_large(
         opts,
         **{
             "differentiation": differentiation,
-            "strategy": _strategy(differentiation),
+            **_strategy(differentiation),
         },
     )
     if int_driver is not None:
@@ -238,7 +238,7 @@ def batch(
         opts,
         **{
             "differentiation": differentiation,
-            "strategy": _strategy(differentiation),
+            **_strategy(differentiation),
         },
     )
     if int_driver is not None:
@@ -329,7 +329,7 @@ def batch_large(
         opts,
         **{
             "differentiation": differentiation,
-            "strategy": _strategy(differentiation),
+            **_strategy(differentiation),
         },
     )
     if int_driver is not None:

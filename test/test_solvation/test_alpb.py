@@ -34,13 +34,13 @@ from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
 from ..tblite import Structure, get_tblite_energy, tblite_singlepoint
-from ..utils import scf_strategy
+from ..utils import scf_options
 from .samples import samples
 
 opts = {
     "x_atol": 1e-10,
     "differentiation": "implicit",
-    "strategy": scf_strategy("anderson", "potential"),
+    **scf_options("anderson", "potential"),
     "verbosity": 0,
 }
 
@@ -210,7 +210,7 @@ def test_gb_live_tblite(alpb_flag: bool) -> None:
     gfn2_opts = {
         "int_driver": labels.INTDRIVER_PYTORCH,
         "differentiation": "unrolled",
-        "strategy": scf_strategy("anderson", "potential"),
+        **scf_options("anderson", "potential"),
         "x_atol": 1.0e-8,
         "x_atol_max": 1.0e-9,
         "verbosity": 0,

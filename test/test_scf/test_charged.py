@@ -32,13 +32,13 @@ from dxtb._src.exlibs.available import has_libcint
 from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
-from ..utils import get_param_module, load_from_npz, scf_strategy
+from ..utils import get_param_module, load_from_npz, scf_options
 from .samples_charged import samples
 
 opts = {
     "verbosity": 0,
     "differentiation": "implicit",
-    "strategy": scf_strategy("anderson", "potential"),
+    **scf_options("anderson", "potential"),
 }
 
 ref_grad = np.load("test/test_scf/grad.npz")

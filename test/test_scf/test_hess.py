@@ -31,7 +31,7 @@ from dxtb._src.exlibs.available import has_libcint
 from dxtb._src.typing import DD, Tensor
 
 from ..conftest import DEVICE
-from ..utils import scf_strategy
+from ..utils import scf_options
 from .samples import samples
 
 sample_list = ["LiH", "SiH4"]
@@ -40,7 +40,7 @@ opts = {
     "exclude": ["disp", "hal", "rep"],
     "maxiter": 50,
     "differentiation": "unrolled",
-    "strategy": scf_strategy("anderson", "potential"),
+    **scf_options("anderson", "potential"),
     "x_atol": 1.0e-12,
     "verbosity": 0,
 }

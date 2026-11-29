@@ -61,6 +61,7 @@ def _build_water_systems() -> (
         method=labels.GFN2_XTB,
         int_driver=labels.INTDRIVER_PYTORCH,
         int_level=labels.INTLEVEL_QUADRUPOLE,
+        differentiation="unrolled",
         maxiter=12,
     )
     model = Model(par=par, config=cfg)
@@ -447,64 +448,6 @@ def test_dynamo_fullgraph_kernels() -> None:
         torch.testing.assert_close(actual, expected)
 
 
-def test_converged_root_batch_and_streaming_eval() -> None:
-    """Implicit batch preparation/evaluation and streaming batch pass validated core."""
-    from dxtb._src.calculators.batch_implicit import (
-        evaluate_converged_root_batch,
-        prepare_converged_root_batch,
-    )
-    from dxtb._src.calculators.batch_streaming import (
-        stream_batch_value_and_grad,
-    )
-    from dxtb.config import ConfigSCF
-
-    par = ParamModule(GFN2_XTB, dtype=torch.float64)
-    scf_cfg = ConfigSCF.create(
-        differentiation="implicit",
-        maxiter=50,
-        x_atol=1.0e-10,
-        x_atol_max=1.0e-10,
-    )
-    cfg = replace(
-        Config.create(
-            method=labels.GFN2_XTB,
-            int_driver=labels.INTDRIVER_PYTORCH,
-            fermi_etemp=0.0,
-        ),
-        scf=scf_cfg,
-    )
-    model = Model(par=par, config=cfg)
-    numbers = torch.tensor([8, 1, 1])
-    sys_oh2 = model.setup(numbers)
-    sys_hoh = model.setup(torch.tensor([1, 8, 1]))
-
-    _, _, _, _, pos0, _ = _build_water_systems()
-    batch_pos = torch.stack((pos0, pos0 * 1.02)).requires_grad_(True)
-
-    prepared = prepare_converged_root_batch(sys_oh2, batch_pos.detach())
-    evaluated = evaluate_converged_root_batch(prepared, batch_pos)
-    (grad_pos,) = torch.autograd.grad(evaluated.energy.sum(), batch_pos)
-    assert torch.isfinite(evaluated.energy).all()
-    assert torch.isfinite(grad_pos).all()
-
-    streamed = stream_batch_value_and_grad(
-        prepared, model, batch_pos.detach(), chunk_size=1
-    )
-    torch.testing.assert_close(
-        streamed.energy.sum(),
-        evaluated.energy.detach().sum(),
-        atol=1e-9,
-        rtol=1e-9,
-    )
-    torch.testing.assert_close(
-        streamed.position_gradient, grad_pos, atol=1e-8, rtol=1e-8
-    )
-
-    tampered = replace(sys_oh2, ihelp=sys_hoh.ihelp, exact_core=None)
-    with pytest.raises(ValueError, match="IndexHelper is incompatible"):
-        prepare_converged_root_batch(tampered, batch_pos.detach())
-
-
 def test_batched_modes_concrete_wrapped_and_mutated_tampering() -> None:
     """Padded (batch_mode=1) and conformer (batch_mode=2) Systems validate concrete indices."""
     par = ParamModule(GFN2_XTB, dtype=torch.float64)
@@ -513,6 +456,7 @@ def test_batched_modes_concrete_wrapped_and_mutated_tampering() -> None:
         config=Config.create(
             method=labels.GFN2_XTB,
             int_driver=labels.INTDRIVER_PYTORCH,
+            differentiation="unrolled",
             maxiter=8,
         ),
     )

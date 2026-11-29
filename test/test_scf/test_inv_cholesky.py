@@ -48,13 +48,13 @@ def test_factor_computed_once(
     )
 
     calls = []
-    original = scf_data._symmetric_inverse_sqrt
+    original = scf_data.symmetric_inverse_sqrt
 
     def counting(*args, **kwargs):
         calls.append(1)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(scf_data, "_symmetric_inverse_sqrt", counting)
+    monkeypatch.setattr(scf_data, "symmetric_inverse_sqrt", counting)
 
     calc = Calculator(numbers, GFN1_XTB, opts={"verbosity": 0}, **dd)
     calc.get_energy(positions.clone().requires_grad_(True))
@@ -63,14 +63,14 @@ def test_factor_computed_once(
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
-def test_symmetric_inverse_sqrt_orthogonality(dtype: torch.dtype) -> None:
+def testsymmetric_inverse_sqrt_orthogonality(dtype: torch.dtype) -> None:
     dd: DD = {"device": DEVICE, "dtype": dtype}
     sample = samples["LYS_xao_dist"]
     numbers = sample["numbers"].to(device=DEVICE)
     positions = sample["positions"].to(**dd)
 
     s = overlap(Structure(numbers=numbers, positions=positions), GFN1_XTB)
-    x = scf_data._symmetric_inverse_sqrt(s)
+    x = scf_data.symmetric_inverse_sqrt(s)
     assert x.dtype == dtype
 
     eye = torch.eye(s.shape[-1], **dd)

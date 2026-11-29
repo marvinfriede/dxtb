@@ -29,7 +29,6 @@ import torch
 
 from dxtb import GFN1_XTB, Calculator
 from dxtb.config import Config
-from dxtb.scf import strategy_preset
 
 
 def test_frozen() -> None:
@@ -38,7 +37,7 @@ def test_frozen() -> None:
     with pytest.raises(dataclasses.FrozenInstanceError):
         cfg.grad = True  # type: ignore[misc]
     with pytest.raises(dataclasses.FrozenInstanceError):
-        cfg.scf.strategy = strategy_preset("linear")  # type: ignore[misc]
+        cfg.scf.mixer = "linear"  # type: ignore[misc]
     with pytest.raises(dataclasses.FrozenInstanceError):
         cfg.scf.fermi.etemp = 1.0  # type: ignore[misc]
 

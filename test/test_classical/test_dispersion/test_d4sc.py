@@ -25,17 +25,17 @@ from math import sqrt
 
 import pytest
 import torch
-from tad_mctc.tree import context
 from tad_mctc.batch import pack
+from tad_mctc.tree import context
 
 from dxtb import Calculator
-from dxtb._src.components.interactions.container import Charges
 from dxtb._src.calculators.result import Result
+from dxtb._src.components.interactions.container import Charges
 from dxtb._src.typing import DD
 from dxtb.components.dispersion import new_dispersion
 
 from ...conftest import DEVICE
-from ...utils import get_param_module, scf_strategy
+from ...utils import get_param_module, scf_options
 from .samples import samples
 
 slist = ["LiH", "SiH4", "PbH4-BiH3", "C6H5I-CH3SH", "MB16_43_01"]
@@ -45,7 +45,7 @@ opts = {
     "maxiter": 50,
     "exclude": ["aes2", "es2", "es3"],
     "differentiation": "implicit",
-    "strategy": scf_strategy("anderson", "potential"),
+    **scf_options("anderson", "potential"),
 }
 
 
@@ -176,7 +176,9 @@ def test_h3_7_d4sc_casimir_polder_derivatives_and_compatibility() -> None:
     3. Custom `D4Model` subclasses are preserved in `setup_d4sc` / `D4SCSetup`,
        while non-`RationalDamping` strategies are explicitly rejected with `TypeError`.
     """
-    from dxtb._src.components.classicals.dispersion import _d4_adapter as d4_compat
+    from dxtb._src.components.classicals.dispersion import (
+        _d4_adapter as d4_compat,
+    )
     from dxtb._src.components.interactions.dispersion.d4sc import (
         DispersionD4SC,
         build_d4sc_cache,
@@ -205,18 +207,14 @@ def test_h3_7_d4sc_casimir_polder_derivatives_and_compatibility() -> None:
 
     pot_analytic = pot_fn(positions, q0)
     pot_auto = torch.func.jacrev(energy_fn, argnums=1)(positions, q0)
-    torch.testing.assert_close(
-        pot_analytic, pot_auto, rtol=1e-13, atol=1e-14
-    )
+    torch.testing.assert_close(pot_analytic, pot_auto, rtol=1e-13, atol=1e-14)
 
     # Second derivatives d^2E/dq^2 and d^2E/dr dq
     d2e_dq2_pot = torch.func.jacrev(pot_fn, argnums=1)(positions, q0)
     d2e_dq2_ene = torch.func.jacfwd(
         torch.func.jacrev(energy_fn, argnums=1), argnums=1
     )(positions, q0)
-    torch.testing.assert_close(
-        d2e_dq2_pot, d2e_dq2_ene, rtol=1e-12, atol=1e-13
-    )
+    torch.testing.assert_close(d2e_dq2_pot, d2e_dq2_ene, rtol=1e-12, atol=1e-13)
 
     d2e_dqdr_pot = torch.func.jacrev(pot_fn, argnums=0)(positions, q0)
     d2e_dqdr_ene = torch.func.jacrev(
@@ -238,7 +236,13 @@ def test_h3_7_d4sc_casimir_polder_derivatives_and_compatibility() -> None:
                 return tuple(r * self.scale for r in res)
             return res * self.scale
 
-    comp_custom_mod = DispersionD4SC(param=comp.param, model=_ScaledD4Model.create(numbers, ref_charges='gfn2', **dd), rcov=comp.rcov, r4r2=comp.r4r2, cutoff=comp.cutoff).to(**dd)
+    comp_custom_mod = DispersionD4SC(
+        param=comp.param,
+        model=_ScaledD4Model.create(numbers, ref_charges="gfn2", **dd),
+        rcov=comp.rcov,
+        r4r2=comp.r4r2,
+        cutoff=comp.cutoff,
+    ).to(**dd)
     setup_custom = setup_d4sc(comp_custom_mod, numbers)
     cache_custom = build_d4sc_cache(setup_custom, positions)
     e_custom = comp_custom_mod.get_monopole_atom_energy(cache_custom, q0).sum()
@@ -246,6 +250,13 @@ def test_h3_7_d4sc_casimir_polder_derivatives_and_compatibility() -> None:
         e_custom, (1.25**2) * energy_fn(positions, q0), rtol=1e-13, atol=1e-14
     )
 
-    comp_bad_damp = DispersionD4SC(param=comp.param, model=comp.model, rcov=comp.rcov, r4r2=comp.r4r2, cutoff=comp.cutoff, damping_function=d4_compat.ZeroDamping()).to(**dd)
+    comp_bad_damp = DispersionD4SC(
+        param=comp.param,
+        model=comp.model,
+        rcov=comp.rcov,
+        r4r2=comp.r4r2,
+        cutoff=comp.cutoff,
+        damping_function=d4_compat.ZeroDamping(),
+    ).to(**dd)
     with pytest.raises(TypeError, match="RationalDamping"):
         setup_d4sc(comp_bad_damp, numbers)

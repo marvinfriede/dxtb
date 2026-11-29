@@ -40,9 +40,8 @@ from dxtb._src.calculators.model import Model, System
 from dxtb._src.calculators.result import ChargeResult, PotentialResult, Result
 from dxtb._src.calculators.singlepoint import singlepoint
 from dxtb._src.components.interactions.container import Charges, Potential
-from dxtb._src.scf.status import SCFStatus
 
-from ..utils import scf_strategy
+from ..utils import scf_options
 
 
 def _assert_result_values_equal(left: Result, right: Result) -> None:
@@ -92,15 +91,6 @@ def _assert_result_values_equal(left: Result, right: Result) -> None:
     ):
         torch.testing.assert_close(left_value, right_value)
     assert torch.equal(left.iterations, right.iterations)
-    if left.status is None or right.status is None:
-        assert left.status is right.status
-    else:
-        torch.testing.assert_close(
-            left.status.trajectory_failure, right.status.trajectory_failure
-        )
-        torch.testing.assert_close(
-            left.status.final_failure, right.status.final_failure
-        )
 
 
 def test_core_singlepoint_without_calculator_is_history_independent() -> None:
@@ -193,8 +183,6 @@ def test_core_singlepoint_without_calculator_is_history_independent() -> None:
     with pytest.raises(FrozenInstanceError):
         first.energy = second.energy  # type: ignore[misc]
     with pytest.raises(FrozenInstanceError):
-        first.status = None  # type: ignore[misc]
-    with pytest.raises(FrozenInstanceError):
         first.charges.mono = second.charges.mono  # type: ignore[union-attr,misc]
     with pytest.raises(FrozenInstanceError):
         first.potential.mono = second.potential.mono  # type: ignore[union-attr,misc]
@@ -224,8 +212,8 @@ def test_core_singlepoint_without_calculator_is_history_independent() -> None:
         "iterations",
         "converged",
         "residual",
-        "status",
     }
+    assert not hasattr(first, "status")
     assert not isinstance(first.charges, Charges)
     assert not isinstance(first.potential, Potential)
     for value in (first.charges, first.potential):
@@ -240,7 +228,7 @@ def test_default_full_singlepoint_uses_functional_route(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Default FULL singlepoint uses the SCF engine."""
-    from dxtb._src.scf.eager import SCFCoreResult
+    from dxtb._src.scf.data import SCFResult
 
     positions = torch.tensor(
         [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], dtype=torch.float64
@@ -248,12 +236,12 @@ def test_default_full_singlepoint_uses_functional_route(
     system = Model(par=ParamModule(GFN1_XTB, dtype=positions.dtype)).setup(
         torch.tensor([1, 1])
     )
-    from dxtb.scf import AndersonConverger, SCFDifferentiation, SCFVariable
+    from dxtb.scf import BroydenConverger, SCFDifferentiation, SCFVariable
 
     scf_config = system.config.scf
-    assert scf_config.differentiation is SCFDifferentiation.UNROLLED
-    assert scf_config.initial_variable is SCFVariable.POTENTIAL
-    assert isinstance(scf_config.strategy.stages[0].converger, AndersonConverger)
+    assert scf_config.differentiation is SCFDifferentiation.IMPLICIT
+    assert scf_config.variable is SCFVariable.POTENTIAL
+    assert isinstance(scf_config.converger, BroydenConverger)
     assert system.config.scf.fermi.etemp == 300.0
 
     core_module = importlib.import_module("dxtb._src.calculators.singlepoint")
@@ -270,7 +258,7 @@ def test_default_full_singlepoint_uses_functional_route(
     result = singlepoint(system, positions)
     assert OutputHandler.warnings == []
     functional = captured["result"]
-    assert isinstance(functional, SCFCoreResult)
+    assert isinstance(functional, SCFResult)
     assert result.charges is not None
     assert result.potential is not None
     assert result.charges.mono is functional.charges.mono
@@ -282,63 +270,32 @@ def test_default_full_singlepoint_uses_functional_route(
     assert result.iterations is functional.iterations
     assert result.converged is functional.converged
     assert result.residual is functional.residual
-    assert result.status is not None
-    assert result.status.trajectory_failure.dtype == torch.int64
-    assert result.status.final_failure.dtype == torch.int64
-    solve_result = functional.solve_result
-    assert solve_result.trajectory_status is not None
-    assert (
-        result.status.trajectory_failure
-        is solve_result.trajectory_status.first_failure
-    )
-    assert result.status.final_failure.item() == 0
 
 
-def test_result_snapshot_preserves_optional_status_and_tensor_identity() -> (
-    None
-):
-    """Snapshot forwards status without changing graph-connected tensors."""
-    from dxtb import SCFFailureCode
-
+def test_result_snapshot_preserves_tensor_identity() -> None:
+    """Snapshot preserves graph-connected tensors."""
     energy = torch.tensor(1.0, requires_grad=True)
-    code = torch.tensor(int(SCFFailureCode.NONE), dtype=torch.int64)
-    status = SCFStatus(code, code)
     result = Result.snapshot(
         energy=energy,
         scf=energy,
         classical=(),
         fenergy=energy,
         iterations=torch.tensor(0, dtype=torch.int64),
-        status=status,
     )
-    assert result.status is status
     assert result.energy is energy
     assert result.scf is energy
     assert result.fenergy is energy
-    assert result.status is not None
-    assert result.status.trajectory_failure is code
-    assert (
-        Result.snapshot(
-            energy=energy,
-            scf=energy,
-            classical=(),
-            fenergy=energy,
-            iterations=torch.tensor(0, dtype=torch.int64),
-        ).status
-        is None
-    )
     assert torch.autograd.grad(result.energy, energy)[0].item() == 1.0
 
 
-def test_zero_temperature_functional_result_has_success_status() -> None:
-    """Functional zero-temperature calls expose integer zero status codes."""
-    from dxtb import SCFFailureCode
-
+def test_zero_temperature_functional_result_metadata() -> None:
+    """Functional zero-temperature calls expose iteration and convergence metadata."""
     positions = torch.tensor(
         [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], dtype=torch.float64
     )
     config = Config.create(
         method=labels.GFN1_XTB,
+        differentiation="unrolled",
         fermi_etemp=0.0,
         maxiter=0,
         force_convergence=True,
@@ -347,15 +304,6 @@ def test_zero_temperature_functional_result_has_success_status() -> None:
         par=ParamModule(GFN1_XTB, dtype=positions.dtype), config=config
     ).setup(torch.tensor([1, 1]))
     result = system.singlepoint(positions)
-    assert result.status is not None
-    assert result.status.trajectory_failure.item() == int(SCFFailureCode.NONE)
-    assert result.status.final_failure.item() == int(SCFFailureCode.NONE)
-    for code in (
-        result.status.trajectory_failure,
-        result.status.final_failure,
-    ):
-        assert code.dtype == torch.int64
-        assert code.device == positions.device
     assert result.iterations.dtype == torch.int64
     assert result.converged is not None
     assert result.residual is not None
@@ -374,7 +322,8 @@ def test_production_converged_route_executes_only_physical_maps(
     from dxtb._src.scf import problem as functional_problem
 
     options = {
-        "strategy": scf_strategy("anderson", "potential"),
+        **scf_options("anderson", "potential"),
+        "differentiation": "unrolled",
         "fermi_etemp": 300.0,
         "maxiter": 100,
         "verbosity": 0,
@@ -405,15 +354,6 @@ def test_production_converged_route_executes_only_physical_maps(
     )
     assert production_result.converged is not None
     assert production_result.converged.item()
-    assert production_result.status is not None
-    for code in (
-        production_result.status.trajectory_failure,
-        production_result.status.final_failure,
-    ):
-        assert code.dtype == torch.int64
-        assert code.device == production_case.positions.device
-        assert code.shape == torch.Size([])
-        assert code.item() == 0
     assert functional_counts["raw_maps"] == production_result.iterations.item()
     assert functional_counts["spectra"] == functional_counts["raw_maps"] + 1
 
@@ -444,10 +384,11 @@ def test_production_singlepoint_matches_legacy_full(
     """Production FULL dispatch preserves functional eager values in each route."""
     from test.test_scf.test_map import _prepare_case
 
-    from dxtb._src.scf import run_eager_scf
+    from dxtb._src.scf import solve
 
     options = {
-        "strategy": scf_strategy(converger, variable),
+        **scf_options(converger, variable),
+        "differentiation": "unrolled",
         "maxiter": 2,
         "mix_guess": True,
         "x_atol": 0.0,
@@ -460,7 +401,7 @@ def test_production_singlepoint_matches_legacy_full(
     production_case = _prepare_case(
         GFN1_XTB, scf_options=options, setup_functional=False
     )
-    expected = run_eager_scf(
+    expected = solve(
         functional_case.system.numbers,
         functional_case.positions,
         functional_case.charge,
@@ -471,14 +412,9 @@ def test_production_singlepoint_matches_legacy_full(
         functional_case.system.config.scf,
         functional_case.integrals,
         functional_case.refocc,
-    ).scf
+    )
     assert expected is not None
     actual = singlepoint(production_case.system, production_case.positions)
-    assert actual.status is not None
-    assert actual.status.trajectory_failure.dtype == torch.int64
-    assert actual.status.final_failure.dtype == torch.int64
-    assert torch.count_nonzero(actual.status.trajectory_failure) == 0
-    assert torch.count_nonzero(actual.status.final_failure) == 0
     for name in (
         "density",
         "emo",
@@ -535,20 +471,20 @@ def test_production_maxiter_zero_is_valid_one_shot(
     """The production boundary preserves maxiter=0 for every variable."""
     from test.test_scf.test_map import _prepare_case
 
-    from dxtb import SCFFailureCode
-    from dxtb._src.scf import run_eager_scf
+    from dxtb._src.scf import solve
 
     case = _prepare_case(
         GFN1_XTB,
         scf_options={
-            "strategy": scf_strategy(converger, variable),
+            **scf_options(converger, variable),
+            "differentiation": "unrolled",
             "maxiter": 0,
             "force_convergence": force_convergence,
             "fermi_etemp": 300.0,
         },
         setup_functional=False,
     )
-    expected = run_eager_scf(
+    expected = solve(
         case.system.numbers,
         case.positions,
         case.charge,
@@ -559,20 +495,13 @@ def test_production_maxiter_zero_is_valid_one_shot(
         case.system.config.scf,
         case.integrals,
         case.refocc,
-    ).scf
+    )
     assert expected is not None
     OutputHandler.clear_warnings()
     actual = singlepoint(case.system, case.positions)
     assert actual.iterations.item() == 1
     assert actual.converged is not None and not actual.converged
     assert actual.residual is not None
-    assert actual.status is not None
-    assert actual.status.trajectory_failure.dtype == torch.int64
-    assert actual.status.final_failure.dtype == torch.int64
-    assert actual.status.trajectory_failure.device == actual.scf.device
-    assert actual.status.final_failure.device == actual.scf.device
-    assert actual.status.trajectory_failure.item() == int(SCFFailureCode.NONE)
-    assert actual.status.final_failure.item() == int(SCFFailureCode.NONE)
     assert OutputHandler.warnings == []
     torch.testing.assert_close(actual.scf, expected.energy)
     torch.testing.assert_close(actual.fenergy, expected.fenergy)
@@ -593,7 +522,7 @@ def test_production_positive_budget_nonconvergence_policy(
     case = _prepare_case(
         GFN1_XTB,
         scf_options={
-            "strategy": scf_strategy("linear", "potential"),
+            **scf_options("linear", "potential"),
             "maxiter": 1,
             "force_convergence": force_convergence,
             "x_atol": 0.0,
@@ -627,7 +556,7 @@ def test_production_negative_temperature_is_rejected(
     case = _prepare_case(
         GFN1_XTB,
         scf_options={
-            "strategy": scf_strategy(converger, "charge"),
+            **scf_options(converger, "charge"),
             "maxiter": 1,
             "fermi_etemp": -1.0,
         },
@@ -656,7 +585,7 @@ def test_production_dynamic_damping_matches_legacy(
     """Production routing retains dynamic-damping trajectory and warnings."""
     from test.test_scf.test_map import _prepare_case
 
-    from dxtb._src.scf import run_eager_scf
+    from dxtb._src.scf import solve
 
     maxiter = 12 if variable == "charge" else 8
     anderson = (
@@ -667,7 +596,8 @@ def test_production_dynamic_damping_matches_legacy(
     case = _prepare_case(
         GFN1_XTB,
         scf_options={
-            "strategy": scf_strategy(converger, variable, **anderson),
+            **scf_options(converger, variable, **anderson),
+            "differentiation": "unrolled",
             "maxiter": maxiter,
             "mix_guess": True,
             "damp": 0.2,
@@ -679,7 +609,7 @@ def test_production_dynamic_damping_matches_legacy(
         setup_functional=False,
     )
     OutputHandler.clear_warnings()
-    expected = run_eager_scf(
+    expected = solve(
         case.system.numbers,
         case.positions,
         case.charge,
@@ -690,13 +620,13 @@ def test_production_dynamic_damping_matches_legacy(
         case.system.config.scf,
         case.integrals,
         case.refocc,
-    ).scf
+    )
     assert expected is not None
     OutputHandler.clear_warnings()
     actual = singlepoint(case.system, case.positions)
     assert len(OutputHandler.warnings) == 1
     assert OutputHandler.warnings[0][1].__name__ == "SCFConvergenceWarning"
-    assert "strategy" in OutputHandler.warnings[0][0]
+    assert "mixer" in OutputHandler.warnings[0][0]
     assert actual.iterations.item() == expected.iterations.item()
     for name in (
         "density",
@@ -726,7 +656,7 @@ def test_production_gfn2_default_broyden_route_is_native() -> None:
     )
     config = Config.create(
         method=labels.GFN2_XTB,
-        strategy="broyden",
+        mixer="broyden",
         differentiation="unrolled",
         maxiter=2,
         int_driver=labels.INTDRIVER_PYTORCH,
@@ -884,7 +814,6 @@ def test_core_singlepoint_early_exclusion_returns_complete_result(
     assert result.iterations.shape == torch.Size([])
     assert result.iterations.device == positions.device
     assert result.iterations.item() == 0
-    assert result.status is None
 
 
 def test_core_singlepoint_validates_dtype_without_integral_setup() -> None:
@@ -1072,11 +1001,7 @@ def test_core_singlepoint_tensor_charge_gradient_is_preserved() -> None:
     system = model.setup(torch.tensor([1, 1]))
     charge = torch.tensor(0.1, dtype=positions.dtype, requires_grad=True)
     result = singlepoint(system, positions, chrg=charge)
-    from dxtb import SCFFailureCode
-
-    assert result.status is not None
-    assert result.status.trajectory_failure.item() == int(SCFFailureCode.NONE)
-    assert result.status.final_failure.item() == int(SCFFailureCode.NONE)
+    assert result.converged is not None and bool(result.converged)
     (gradient,) = torch.autograd.grad(result.energy.sum(), charge)
     assert torch.isfinite(gradient)
     assert gradient.abs() > 0

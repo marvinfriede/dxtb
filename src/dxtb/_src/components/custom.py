@@ -30,9 +30,7 @@ by flattening and unflattening the pair.
 from __future__ import annotations
 
 from tad_mctc.tree import Node, child
-from torch.utils import _pytree as pytree
 
-from dxtb._src.scf.core import SCFInteractionEntry
 from dxtb._src.typing import Any, Tensor
 
 from .classicals.base import Classical
@@ -40,8 +38,6 @@ from .interactions.base import Interaction
 
 __all__ = [
     "CustomClassicalCoreSetup",
-    "prepare_custom_interaction_entry",
-    "reconstruct_custom_interaction",
     "validate_setup_data",
 ]
 
@@ -100,46 +96,3 @@ class CustomClassicalCoreSetup(Node):
             positions, self.cache, charge=charge
         )
         return energy
-
-
-class _TreeSpec:
-    """
-    Holder of a pytree structure in the static part of an SCF entry; not a
-    dataclass or tuple, so the SCF tensor-leaf walkers do not descend into
-    it.
-    """
-
-    __slots__ = ("spec",)
-
-    def __init__(self, spec: pytree.TreeSpec) -> None:
-        self.spec = spec
-
-
-def prepare_custom_interaction_entry(
-    component: Interaction, cache: Any
-) -> SCFInteractionEntry:
-    """
-    Store a custom interaction and its cache as an SCF entry.
-
-    The tensors of the pair ``(component, cache)`` become the entry's data,
-    and the tree structure is kept to rebuild the pair from (possibly
-    transformed) tensors.
-    """
-    validate_setup_data(component, cache)
-    leaves, treespec = pytree.tree_flatten((component, cache))
-    return SCFInteractionEntry(
-        kind="custom",
-        data=tuple((f"leaf_{i}", leaf) for i, leaf in enumerate(leaves)),
-        static=(("treespec", _TreeSpec(treespec)), ("label", component.label)),
-    )
-
-
-def reconstruct_custom_interaction(
-    entry: SCFInteractionEntry,
-) -> tuple[Interaction, Any]:
-    """Rebuild ``(component, cache)`` from a custom SCF entry."""
-    treespec = entry.option("treespec").spec
-    component, cache = pytree.tree_unflatten(
-        [leaf for _, leaf in entry.data], treespec
-    )
-    return component, cache

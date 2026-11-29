@@ -14,18 +14,17 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Internal SCF converger contracts."""
+"""SCF converger protocol and linear mixing implementation."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import ClassVar, Protocol
-
-import torch
+from typing import Protocol, runtime_checkable
 
 from dxtb._src.typing import Tensor
 
-from .problem import SCFPhysicalState, SCFProblem
+from .data import SCFStep
+from .problem import SCFProblem
 
 __all__ = [
     "LinearConverger",
@@ -39,7 +38,7 @@ __all__ = [
 
 @dataclass(frozen=True, eq=False)
 class SCFConvergerContext:
-    """Controller progress and projected proposal input for one transition."""
+    """Per-iteration metadata passed to an ``SCFConverger``."""
 
     step: int
     transition_active: Tensor
@@ -48,54 +47,54 @@ class SCFConvergerContext:
 
 
 class SCFConvergerState(Protocol):
-    """Marker protocol for immutable, method-specific state values."""
+    """Marker protocol for immutable, method-specific converger state."""
 
 
 @dataclass(frozen=True, eq=False)
 class SCFConvergerProposal:
-    """Proposed working state and explicit immutable method state."""
+    """Next iterate proposal and updated converger state."""
 
     x: Tensor
     state: SCFConvergerState | None
 
 
+@runtime_checkable
 class SCFConverger(Protocol):
-    """Local numerical method acting on a paired physical observation."""
-
-    supports_fixed_trip: ClassVar[bool]
+    """Protocol implemented by stateless SCF fixed-point accelerators."""
 
     def propose(
         self,
-        problem: SCFProblem,
-        physical_state: SCFPhysicalState,
-        converger_state: SCFConvergerState | None,
-        context: SCFConvergerContext,
-    ) -> SCFConvergerProposal: ...
-
-
-@dataclass(frozen=True, eq=False)
-class LinearConverger:
-    """Stateless linear mixing under the shared SCF controller."""
-
-    supports_fixed_trip: ClassVar[bool] = True
-
-    def propose(
-        self,
-        problem: SCFProblem,
-        physical_state: SCFPhysicalState,
+        problem: SCFProblem | None,
+        x: Tensor,
+        step: SCFStep,
         converger_state: SCFConvergerState | None,
         context: SCFConvergerContext,
     ) -> SCFConvergerProposal:
-        """Mix the current input toward the controller-projected map value."""
-        del problem
+        """Propose the next iterate from ``(x, step)`` and prior history."""
+        ...
+
+
+@dataclass(frozen=True)
+class LinearConverger:
+    """Simple damped linear fixed-point mixer."""
+
+    def propose(
+        self,
+        problem: SCFProblem | None,
+        x: Tensor,
+        step: SCFStep,
+        converger_state: SCFConvergerState | None,
+        context: SCFConvergerContext,
+    ) -> SCFConvergerProposal:
+        """Return a linearly damped iterate without history."""
+        del problem, step
         if converger_state is not None:
             raise TypeError("LinearConverger does not retain method history.")
         return SCFConvergerProposal(
-            x=simple_mix(physical_state.x, context.proposal_x, context.damp),
-            state=None,
+            x=simple_mix(x, context.proposal_x, context.damp), state=None
         )
 
 
 def simple_mix(old: Tensor, mapped: Tensor, damp: Tensor | float) -> Tensor:
-    """Apply one out-of-place linear mixing transition."""
+    """Interpolate linearly between ``old`` and ``mapped`` with factor ``damp``."""
     return old + (mapped - old) * damp

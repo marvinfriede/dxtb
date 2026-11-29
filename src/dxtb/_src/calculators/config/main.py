@@ -21,12 +21,10 @@ Config: Main
 Main configuration of the calculation.
 
     The configuration is immutable. A changed setting is a new object, created
-    with :func:`dataclasses.replace`, e.g., to change the SCF strategy::
-
-    from dxtb.scf import strategy_preset
+    with :func:`dataclasses.replace`, e.g., to change the SCF mixer::
 
     cfg = dataclasses.replace(cfg, scf=dataclasses.replace(
-        cfg.scf, strategy=strategy_preset("anderson")
+        cfg.scf, mixer="anderson"
     ))
 
 User input (strings, lists) is converted by :meth:`Config.create`, the
@@ -119,10 +117,10 @@ class Config:
         anomaly: bool = False,
         # SCF
         maxiter: int = defaults.MAXITER,
-        strategy: str | object | None = None,
+        mixer: str | object = "broyden",
+        variable: str | object | None = None,
         differentiation: str | None = None,
         convergence: str = "standard",
-        cpscf: object | None = None,
         mix_guess: bool = defaults.MIX_GUESS,
         damp: float = defaults.DAMP,
         damp_dynamic: bool = defaults.DAMP_DYNAMIC,
@@ -130,6 +128,9 @@ class Config:
         guess: str | int = defaults.GUESS,
         x_atol: float | None = None,
         x_atol_max: float | None = None,
+        response_rtol: float = 1.0e-10,
+        response_atol: float = 1.0e-12,
+        response_maxiter: int | None = None,
         force_convergence: bool = False,
         fermi_etemp: float = defaults.FERMI_ETEMP,
         fermi_maxiter: int = defaults.FERMI_MAXITER,
@@ -176,16 +177,19 @@ class Config:
             method=method,
             guess=guess,
             maxiter=maxiter,
-            strategy=strategy,
+            mixer=mixer,
+            variable=variable,
             differentiation=differentiation,
             convergence=convergence,
-            cpscf=cpscf,
             mix_guess=mix_guess,
             damp=damp,
             damp_dynamic=damp_dynamic,
             damp_dynamic_factor=damp_dynamic_factor,
             x_atol=x_atol,
             x_atol_max=x_atol_max,
+            response_rtol=response_rtol,
+            response_atol=response_atol,
+            response_maxiter=response_maxiter,
             force_convergence=force_convergence,
             fermi_etemp=fermi_etemp,
             fermi_maxiter=fermi_maxiter,
@@ -240,8 +244,9 @@ class Config:
             anomaly=args.detect_anomaly,
             # SCF
             maxiter=args.maxiter,
-            strategy=getattr(args, "strategy", "anderson"),
-            differentiation=getattr(args, "differentiation", "unrolled"),
+            mixer=getattr(args, "mixer", "broyden"),
+            variable=getattr(args, "variable", None),
+            differentiation=getattr(args, "differentiation", "implicit"),
             convergence=getattr(args, "convergence", "standard"),
             damp=args.damp,
             guess=args.guess,

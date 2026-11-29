@@ -35,7 +35,7 @@ from dxtb import GFN1_XTB, Calculator
 from dxtb._src.typing import DD, Tensor
 
 from ..conftest import DEVICE
-from ..utils import scf_strategy
+from ..utils import scf_options
 from .samples import samples
 
 sample_list = [
@@ -52,7 +52,7 @@ sample_list = [
 
 opts = {
     "maxiter": 100,
-    "strategy": scf_strategy("anderson"),
+    **scf_options("anderson"),
     "differentiation": "unrolled",
     "verbosity": 0,
     "x_atol": 1.0e-9,
@@ -94,8 +94,7 @@ def single(
     ).detach()
 
     assert (
-        pytest.approx(ref[DIAG].cpu(), abs=atol, rel=rtol)
-        == quad[DIAG].cpu()
+        pytest.approx(ref[DIAG].cpu(), abs=atol, rel=rtol) == quad[DIAG].cpu()
     )
 
 
@@ -226,7 +225,7 @@ def test_batch_settings(
     dtype: torch.dtype, name1: str, name2: str, variable: str, converger: str
 ) -> None:
     dd: DD = {"dtype": dtype, "device": DEVICE}
-    options = dict(opts, strategy=scf_strategy(converger, variable))
+    options = dict(opts, **scf_options(converger, variable))
     batched(
         name1, name2, "quadrupole", dd, atol=1e-4, rtol=1e-4, options=options
     )
@@ -240,7 +239,7 @@ def test_batch_unconverged(dtype: torch.dtype, name1: str, name2: str) -> None:
     dd: DD = {"dtype": dtype, "device": DEVICE}
 
     # with 5 iterations, both do not converge, but pass the test
-    options = dict(opts, maxiter=5, strategy=scf_strategy("linear"))
+    options = dict(opts, maxiter=5, **scf_options("linear"))
     batched(
         name1, name2, "quadrupole", dd, atol=1e-4, rtol=1e-4, options=options
     )

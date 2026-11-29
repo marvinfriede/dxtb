@@ -25,7 +25,7 @@ from dxtb import GFN1_XTB, Calculator
 
 from ..conftest import DEVICE
 from ..molecules import mols
-from ..utils import scf_strategy
+from ..utils import scf_options
 
 DD = {"device": DEVICE, "dtype": torch.double}
 
@@ -40,7 +40,7 @@ def test_result_hamiltonian_matches_full(variable: str) -> None:
         options = {
             "verbosity": 0,
             "differentiation": mode,
-            "strategy": scf_strategy("anderson", variable),
+            **scf_options("anderson", variable),
             "x_atol": tolerance,
             "x_atol_max": tolerance,
         }

@@ -25,17 +25,16 @@ from torch.func import vmap
 
 from dxtb import GFN1_XTB, labels
 from dxtb._src.scf import (
-    SCFCharges,
-    SCFMapResult,
+    Charges,
     SCFSolverSettings,
-    SCFSpectralResult,
+    SCFStep,
     anderson_mix,
 )
 from dxtb._src.scf.anderson import anderson_mix
 from dxtb._src.scf.converger import LinearConverger
 from dxtb._src.scf.solver import (
     DynamicDampingSettings,
-    _solve_map_control,
+    _solve_map,
     setup_solver_settings,
 )
 
@@ -47,35 +46,37 @@ from ._anderson_helpers import solve_common as solve_common
 from .test_map import _prepare_case
 
 
-def _map_result(mapped: torch.Tensor) -> SCFMapResult:
-    spectral = SCFSpectralResult(
+def _map_result(mapped: torch.Tensor) -> SCFStep:
+    return SCFStep(
+        mapped_x=mapped,
         hamiltonian=mapped,
         density=mapped,
         emo=mapped,
         coefficients=mapped,
         occupation=mapped,
-        charges=SCFCharges(mono=mapped),
+        charges=Charges(mono=mapped),
         orbital_energy=mapped,
     )
-    return SCFMapResult(mapped_x=mapped, spectral=spectral)
 
 
 def _run_simple(
     initial: torch.Tensor, offset: torch.Tensor, slope: torch.Tensor
 ):
-    def map_fn(value: torch.Tensor) -> SCFMapResult:
+    def map_fn(value: torch.Tensor) -> SCFStep:
         return _map_result(slope * value + offset)
 
-    return _solve_map_control(
+    return _solve_map(
         initial,
-        maxiter=5,
-        mix_guess=False,
-        x_atol=0.0,
-        x_atol_max=0.0,
-        map_fn=map_fn,
+        SCFSolverSettings(
+            maxiter=5,
+            mix_guess=False,
+            damp=0.2,
+            x_atol=0.0,
+            x_atol_max=0.0,
+            dynamic_damping=DynamicDampingSettings(True, 0.8),
+        ),
+        map_fn,
         method=LinearConverger(),
-        initial_damp=0.2,
-        damping_settings=DynamicDampingSettings(True, 0.8),
     )
 
 
@@ -92,7 +93,7 @@ def _run_simple_values(
     """Return tensor leaves so the solver outcome can be mapped with vmap."""
     outcome = _run_simple(initial, offset, slope)
     return (
-        outcome.map_result.mapped_x,
+        outcome.step.mapped_x,
         outcome.iterations,
         outcome.converged,
         outcome.residual,
@@ -108,20 +109,22 @@ def test_dynamic_damping_switches_after_transition_for_next_step() -> None:
     slope = torch.tensor(0.5, dtype=torch.float64)
     seen: list[torch.Tensor] = []
 
-    def map_fn(value: torch.Tensor) -> SCFMapResult:
+    def map_fn(value: torch.Tensor) -> SCFStep:
         seen.append(value.clone())
         return _map_result(slope * value + offset)
 
-    outcome = _solve_map_control(
+    outcome = _solve_map(
         initial,
-        maxiter=3,
-        mix_guess=False,
-        x_atol=0.0,
-        x_atol_max=0.0,
-        map_fn=map_fn,
+        SCFSolverSettings(
+            maxiter=3,
+            mix_guess=False,
+            damp=0.2,
+            x_atol=0.0,
+            x_atol_max=0.0,
+            dynamic_damping=DynamicDampingSettings(True, 0.8),
+        ),
+        map_fn,
         method=LinearConverger(),
-        initial_damp=0.2,
-        damping_settings=DynamicDampingSettings(True, 0.8),
     )
     torch.testing.assert_close(seen[0], torch.tensor(0.0, dtype=torch.float64))
     torch.testing.assert_close(seen[1], torch.tensor(0.04, dtype=torch.float64))
@@ -141,20 +144,22 @@ def test_mix_guess_does_not_switch_and_convergence_freezes_damping() -> None:
     slope = torch.tensor(0.5, dtype=torch.float64)
     seen: list[torch.Tensor] = []
 
-    def map_fn(value: torch.Tensor) -> SCFMapResult:
+    def map_fn(value: torch.Tensor) -> SCFStep:
         seen.append(value.clone())
         return _map_result(slope * value + offset)
 
-    outcome = _solve_map_control(
+    outcome = _solve_map(
         initial,
-        maxiter=2,
-        mix_guess=True,
-        x_atol=1.0,
-        x_atol_max=1.0,
-        map_fn=map_fn,
+        SCFSolverSettings(
+            maxiter=2,
+            mix_guess=True,
+            damp=0.2,
+            x_atol=1.0,
+            x_atol_max=1.0,
+            dynamic_damping=DynamicDampingSettings(True, 0.8),
+        ),
+        map_fn,
         method=LinearConverger(),
-        initial_damp=0.2,
-        damping_settings=DynamicDampingSettings(True, 0.8),
     )
     torch.testing.assert_close(
         seen[1], torch.tensor(0.008, dtype=torch.float64)
@@ -208,12 +213,12 @@ def test_anderson_dynamic_damping_is_lane_local_under_vmap() -> None:
     initials = torch.zeros_like(offsets)
 
     def run(initial: torch.Tensor, offset: torch.Tensor):
-        def map_fn(value: torch.Tensor) -> SCFMapResult:
+        def map_fn(value: torch.Tensor) -> SCFStep:
             return _map_result(matrix @ value + offset)
 
         outcome = solve_common(initial, settings, map_fn)
         return (
-            outcome.map_result.mapped_x,
+            outcome.step.mapped_x,
             outcome.iterations,
             outcome.converged,
             outcome.residual,
@@ -235,31 +240,20 @@ def test_anderson_dynamic_damping_is_lane_local_under_vmap() -> None:
 
 
 def test_dynamic_damping_setup_resolves_simple_and_anderson() -> None:
-    """Linear and Anderson stages freeze the configured dynamic factor."""
-    from dxtb.scf import (
-        LinearConverger,
-        SCFVariable,
-        SCFStage,
-        SCFStrategy,
-        strategy_preset,
-    )
+    """Linear and Anderson configs freeze the configured dynamic factor."""
+    from dxtb.scf import SCFVariable
 
     case = _prepare_case(GFN1_XTB)
     linear = replace(
         case.system.config.scf,
-        strategy=SCFStrategy(
-            (
-                SCFStage(
-                    LinearConverger(), variable=SCFVariable.POTENTIAL
-                ),
-            )
-        ),
+        mixer="linear",
+        variable=SCFVariable.POTENTIAL,
         damp_dynamic=True,
         damp_dynamic_factor=0.73,
     )
     anderson_config = replace(
         case.system.config.scf,
-        strategy=strategy_preset("anderson"),
+        mixer="anderson",
         damp_dynamic=True,
         damp_dynamic_factor=0.73,
     )
@@ -291,7 +285,7 @@ def test_anderson_warmup_keeps_damp_init_after_dynamic_switch() -> None:
     offset = torch.tensor([0.04, 0.03], dtype=torch.float64)
     matrix = torch.tensor([[0.2, 0.03], [0.04, 0.25]], dtype=torch.float64)
 
-    def map_fn(value: torch.Tensor) -> SCFMapResult:
+    def map_fn(value: torch.Tensor) -> SCFStep:
         return _map_result(matrix @ value + offset)
 
     outcome = solve_common(initial, settings, map_fn)
@@ -299,7 +293,7 @@ def test_anderson_warmup_keeps_damp_init_after_dynamic_switch() -> None:
     torch.testing.assert_close(
         outcome.damping_state.value, torch.tensor(0.8, dtype=torch.float64)
     )
-    assert torch.isfinite(outcome.map_result.mapped_x).all()
+    assert torch.isfinite(outcome.step.mapped_x).all()
 
 
 def test_anderson_warmup_uses_damp_init_not_runtime_damping() -> None:

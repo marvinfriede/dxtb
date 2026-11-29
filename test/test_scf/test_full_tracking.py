@@ -33,7 +33,7 @@ from dxtb._src.exlibs.available import has_libcint
 from dxtb._src.typing import DD, Tensor
 
 from ..conftest import DEVICE
-from ..utils import get_param_module, scf_strategy
+from ..utils import get_param_module, scf_options
 from .samples import samples
 
 slist = ["LiH", "SiH4"]
@@ -47,7 +47,7 @@ opts = {
     "verbosity": 0,
     "maxiter": 300,
     "differentiation": "unrolled",
-    "strategy": scf_strategy("anderson", "potential"),
+    **scf_options("anderson", "potential"),
 }
 
 drivers = [
@@ -81,7 +81,7 @@ def single(
             "damp": 0.05 if converger == "linear" else 0.4,
             "damp_dynamic": converger != "linear",
             "int_driver": intdriver,
-            "strategy": scf_strategy(converger, variable),
+            **scf_options(converger, variable),
             "x_atol": tol,
         },
     )
@@ -253,7 +253,7 @@ def batched(
         **{
             "damp": 0.05 if converger == "linear" else 0.4,
             "damp_dynamic": converger != "linear",
-            "strategy": scf_strategy(converger, variable),
+            **scf_options(converger, variable),
             "int_driver": intdriver,
             "x_atol": 0.1 * tol,
         },
@@ -358,7 +358,7 @@ def batched_unconverged(
         **{
             "damp": 0.3,
             "maxiter": maxiter,
-            "strategy": scf_strategy(converger, variable),
+            **scf_options(converger, variable),
             "mix_guess": False,
             "differentiation": "unrolled",
             "x_atol": tol,
@@ -503,7 +503,7 @@ def batch_three(
         opts,
         **{
             "damp": 0.1 if converger == "linear" else 0.4,
-            "strategy": scf_strategy(converger, "fock"),
+            **scf_options(converger, "fock"),
             "differentiation": "unrolled",
             "x_atol": tol,
         },
@@ -543,7 +543,7 @@ def test_batch_special(dtype: torch.dtype, converger: str) -> None:
         opts,
         **{
             "damp": 0.05 if converger == "linear" else 0.4,
-            "strategy": scf_strategy(converger, "potential"),
+            **scf_options(converger, "potential"),
         },
     )
     calc = Calculator(

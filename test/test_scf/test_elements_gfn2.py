@@ -40,7 +40,7 @@ from dxtb._src.exlibs.available import has_libcint
 from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
-from ..utils import scf_strategy
+from ..utils import scf_options
 from .element_sets import ALL_DOUBLE_REPS_FLOAT, reps_both_dtypes
 from .samples import samples
 from .uhf_table import uhf, uhf_anion, uhf_cation
@@ -157,7 +157,7 @@ opts = {
     "fermi_maxiter": 500,
     "differentiation": "implicit",
     # better convergence for atoms
-    "strategy": scf_strategy("anderson", "fock"),
+    **scf_options("anderson", "fock"),
     "verbosity": 0,
 }
 
@@ -217,7 +217,7 @@ def test_element_cation(dtype: torch.dtype, number: int) -> None:
         **{
             "x_atol": 1e-5,  # avoids Jacobian inversion error
             "fermi_thresh": 1e-4 if dtype == torch.float32 else 1e-10,
-            "strategy": scf_strategy("anderson", variable),
+            **scf_options("anderson", variable),
             "damp": 0.95,
             "damp_dynamic": False,
         },

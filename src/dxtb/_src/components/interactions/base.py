@@ -207,8 +207,12 @@ class Interaction(Component):
         vquad = self.get_quadrupole_atom_potential(
             cache, qat, charges.dipole, charges.quad
         )
+        if vquad is not None and vdipole is None:
+            vdipole = qat.new_zeros((*qat.shape, 3))
 
-        return Potential(vmono, dipole=vdipole, quad=vquad, label=self.label)
+        return Potential(
+            mono=vmono, dipole=vdipole, quad=vquad, label=self.label
+        )
 
     def get_monopole_shell_potential(
         self,

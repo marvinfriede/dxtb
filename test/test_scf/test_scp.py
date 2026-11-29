@@ -31,14 +31,14 @@ from dxtb import Calculator
 from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
-from ..utils import get_param_module, scf_strategy
+from ..utils import get_param_module, scf_options
 from .samples import samples
 
 opts = {
     "verbosity": 0,
     "maxiter": 300,
     "differentiation": "unrolled",
-    "strategy": scf_strategy("anderson", "potential"),
+    **scf_options("anderson", "potential"),
 }
 
 
@@ -62,7 +62,7 @@ def single(
         opts,
         **{
             "damp": 0.05 if converger == "linear" else 0.4,
-            "strategy": scf_strategy(converger, variable),
+            **scf_options(converger, variable),
             "differentiation": differentiation,
             "x_atol": tol,
             "int_driver": "pytorch",
@@ -197,7 +197,7 @@ def batched(
         opts,
         **{
             "damp": 0.05 if converger == "linear" else 0.4,
-            "strategy": scf_strategy(converger, variable),
+            **scf_options(converger, variable),
             "differentiation": differentiation,
             "x_atol": tol,
         },
@@ -315,7 +315,7 @@ def test_batch_three(
         opts,
         **{
             "damp": 0.1 if converger == "linear" else 0.4,
-            "strategy": scf_strategy(converger, variable),
+            **scf_options(converger, variable),
             "differentiation": differentiation,
             "x_atol": tol,
         },

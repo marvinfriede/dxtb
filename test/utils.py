@@ -408,53 +408,56 @@ def get_elem_param(
     return torch.tensor(l, device=device, dtype=dtype)
 
 
-def scf_strategy(
+def scf_options(
     converger: str = "anderson",
     variable: str | None = None,
     **anderson: Any,
-):
+) -> dict[str, Any]:
     """
-    Build a one-Stage SCF strategy from a preset SCF converger.
+    Build flattened SCF options for ``Config.create`` / ``Calculator(..., opts=...)``.
 
     Parameters
     ----------
     converger : str, optional
-        Preset name of the SCF converger (``"linear"``, ``"anderson"``,
-        ``"broyden"`` or ``"cdiis"``). Defaults to ``"anderson"``.
+        Preset name of the SCF mixer (``"linear"``, ``"simple"``,
+        ``"anderson"``, ``"broyden"`` or ``"cdiis"``). Defaults to
+        ``"anderson"``.
     variable : str | None, optional
-        SCF variable of the Stage (``"charge"``, ``"potential"`` or
-        ``"fock"``). ``None`` keeps the preset's variable.
+        SCF variable (``"charge"``, ``"potential"`` or ``"fock"``).
+        ``None`` keeps the mixer's default variable.
     **anderson : Any
         Overrides of :class:`dxtb.scf.AndersonConvergerSettings` fields
         (only for the Anderson converger).
 
     Returns
     -------
-    SCFStrategy
-        Strategy with exactly one Stage.
+    dict[str, Any]
+        Keyword options ``{"mixer": ..., ...}`` ready to unpack into
+        ``opts={...}`` or ``Config.create(...)``.
     """
     from dataclasses import replace
 
-    from dxtb.scf import (
-        AndersonConverger,
-        SCFStrategy,
-        SCFVariable,
-        strategy_preset,
-    )
+    from dxtb.scf import AndersonConverger, AndersonConvergerSettings
 
-    stage = strategy_preset(converger).stages[0]
-    if variable is not None:
-        stage = replace(stage, variable=SCFVariable(variable))
+    mixer_val: Any = converger
     if anderson:
-        if not isinstance(stage.converger, AndersonConverger):
+        if converger.casefold() != "anderson":
             raise ValueError("Anderson settings need the Anderson converger.")
-        stage = replace(
-            stage,
-            converger=AndersonConverger(
-                replace(stage.converger.settings, **anderson)
-            ),
+        mixer_val = AndersonConverger(
+            replace(
+                AndersonConvergerSettings(
+                    damp_init=0.1,
+                    generations=5,
+                    soft_start=True,
+                    diagonal_offset=0.01,
+                ),
+                **anderson,
+            )
         )
-    return SCFStrategy((stage,))
+    out: dict[str, Any] = {"mixer": mixer_val}
+    if variable is not None:
+        out["variable"] = variable
+    return out
 
 
 def make_basis(

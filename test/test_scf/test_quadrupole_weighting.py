@@ -45,30 +45,23 @@ from dxtb._src.constants import defaults, labels
 from dxtb._src.param.module import ParamModule
 from dxtb._src.scf import (
     ChargeLayout,
+    Charges,
+    Potential,
     PotentialLayout,
-    SCFCharges,
     SCFConvergence,
-    SCFPotential,
+    mask_packed_rows,
     pack_charges,
     pack_potential,
+    restore_layout_padding,
     unpack_charges,
     unpack_potential,
 )
-from dxtb._src.scf.problem import (
-    SCFProblem,
-    SCFVariable,
-    _mask_packed_rows,
-)
-from dxtb._src.scf.solver import (
-    _project_charge_padding,
-    _project_potential_padding,
-    _solve_map,
-    setup_solver_settings,
-)
+from dxtb._src.scf.problem import SCFProblem, SCFVariable
+from dxtb._src.scf.solver import _solve_map, setup_solver_settings
 
 from ..conftest import DEVICE
 from ..test_baseline.molecules import SYSTEMS
-from ..utils import scf_strategy
+from ..utils import scf_options
 
 pytestmark = [pytest.mark.scf]
 
@@ -161,7 +154,7 @@ def test_quadrupole_packing_exact_component_factors() -> None:
     )
 
     packed_c = pack_charges(
-        SCFCharges(mono=mono, dipole=dipole, quad=unit_quad), c_layout
+        Charges(mono=mono, dipole=dipole, quad=unit_quad), c_layout
     )
     torch.testing.assert_close(
         packed_c[2, :6], expected_charge_weights, atol=0.0, rtol=0.0
@@ -169,7 +162,7 @@ def test_quadrupole_packing_exact_component_factors() -> None:
     assert float(packed_c[2, 6].item()) == float(defaults.PADNZ)
 
     packed_p = pack_potential(
-        SCFPotential(mono=mono, dipole=dipole, quad=unit_quad), p_layout
+        Potential(mono=mono, dipole=dipole, quad=unit_quad), p_layout
     )
     torch.testing.assert_close(
         packed_p[2, :6], expected_potential_weights, atol=0.0, rtol=0.0
@@ -225,7 +218,7 @@ def test_packed_quadrupole_frobenius_norm_and_so3_invariance() -> None:
     mono = torch.zeros(4, dtype=DTYPE, device=DEVICE)
     dip = torch.zeros((3, 3), dtype=DTYPE, device=DEVICE)
     packed_state = pack_charges(
-        SCFCharges(mono=mono, dipole=dip, quad=q_packed), c_layout
+        Charges(mono=mono, dipole=dip, quad=q_packed), c_layout
     )
     packed_quad_norm = torch.linalg.vector_norm(packed_state[2, :18])
     torch.testing.assert_close(
@@ -237,7 +230,7 @@ def test_packed_quadrupole_frobenius_norm_and_so3_invariance() -> None:
     q_rot_full = torch.einsum("ab,...bc,dc->...ad", rot, q_full, rot)
     q_rot_packed = _full_3x3_to_packed_quad(q_rot_full)
     packed_rot_state = pack_charges(
-        SCFCharges(mono=mono, dipole=dip, quad=q_rot_packed), c_layout
+        Charges(mono=mono, dipole=dip, quad=q_rot_packed), c_layout
     )
     packed_rot_norm = torch.linalg.vector_norm(packed_rot_state[2, :18])
     torch.testing.assert_close(
@@ -246,7 +239,7 @@ def test_packed_quadrupole_frobenius_norm_and_so3_invariance() -> None:
 
     # Dual pairing <v_packed, q_packed> is preserved by reciprocal scaling.
     packed_pot = pack_potential(
-        SCFPotential(mono=mono, dipole=dip, quad=v_packed), p_layout
+        Potential(mono=mono, dipole=dip, quad=v_packed), p_layout
     )
     raw_pairing = (v_packed * q_packed).sum()
     packed_pairing = (packed_pot[2, :18] * packed_state[2, :18]).sum()
@@ -261,12 +254,12 @@ def test_quadrupole_absent_zero_and_padding_projection_no_ulp_drift() -> None:
     gfn1_c_layout = ChargeLayout(mono_shape=(5,))
     gfn1_p_layout = PotentialLayout(mono_shape=(5,))
     mono = torch.linspace(-0.3, 0.4, 5, dtype=DTYPE, device=DEVICE)
-    pc1 = pack_charges(SCFCharges(mono=mono), gfn1_c_layout)
+    pc1 = pack_charges(Charges(mono=mono), gfn1_c_layout)
     uc1 = unpack_charges(pc1, gfn1_c_layout)
     assert uc1.dipole is None and uc1.quad is None
     torch.testing.assert_close(uc1.mono, mono, atol=0.0, rtol=0.0)
 
-    pp1 = pack_potential(SCFPotential(mono=mono), gfn1_p_layout)
+    pp1 = pack_potential(Potential(mono=mono), gfn1_p_layout)
     up1 = unpack_potential(pp1, gfn1_p_layout)
     assert up1.dipole is None and up1.quad is None
     torch.testing.assert_close(up1.mono, mono, atol=0.0, rtol=0.0)
@@ -277,9 +270,13 @@ def test_quadrupole_absent_zero_and_padding_projection_no_ulp_drift() -> None:
     z_mono = torch.zeros(8, dtype=DTYPE, device=DEVICE)
     z_dip = torch.zeros((2, 3), dtype=DTYPE, device=DEVICE)
     z_quad = torch.zeros((2, 6), dtype=DTYPE, device=DEVICE)
-    pc_zero = pack_charges(SCFCharges(z_mono, z_dip, z_quad), c_layout)
+    pc_zero = pack_charges(
+        Charges(mono=z_mono, dipole=z_dip, quad=z_quad), c_layout
+    )
     assert bool((pc_zero[2, :12] == 0.0).all())
-    pp_zero = pack_potential(SCFPotential(z_mono, z_dip, z_quad), p_layout)
+    pp_zero = pack_potential(
+        Potential(mono=z_mono, dipole=z_dip, quad=z_quad), p_layout
+    )
     assert bool((pp_zero[2, :12] == 0.0).all())
 
     # 3. Padding projections preserve active entries bitwise (zero 1-ULP drift).
@@ -292,27 +289,33 @@ def test_quadrupole_absent_zero_and_padding_projection_no_ulp_drift() -> None:
     active_quad = torch.full((2, 6), 7.0, dtype=DTYPE, device=DEVICE)
 
     packed_c = pack_charges(
-        SCFCharges(active_mono, active_dip, active_quad), wide_c_layout
+        Charges(mono=active_mono, dipole=active_dip, quad=active_quad),
+        wide_c_layout,
     )
     corrupted_c = packed_c.clone()
     corrupted_c[1, 6:] = 123.0
     corrupted_c[2, 12:] = 456.0
-    projected_c = _project_charge_padding(corrupted_c, wide_c_layout)
+    projected_c = restore_layout_padding(
+        corrupted_c, wide_c_layout.shapes, "charge"
+    )
     assert torch.equal(projected_c, packed_c)
 
     packed_p = pack_potential(
-        SCFPotential(active_mono, active_dip, active_quad), wide_p_layout
+        Potential(mono=active_mono, dipole=active_dip, quad=active_quad),
+        wide_p_layout,
     )
     corrupted_p = packed_p.clone()
     corrupted_p[1, 6:] = -321.0
     corrupted_p[2, 12:] = -654.0
-    projected_p = _project_potential_padding(corrupted_p, wide_p_layout)
+    projected_p = restore_layout_padding(
+        corrupted_p, wide_p_layout.shapes, "potential"
+    )
     assert torch.equal(projected_p, packed_p)
 
-    # _mask_packed_rows also preserves active entries bitwise.
+    # mask_packed_rows also preserves active entries bitwise.
     orbital_mask = torch.ones(15, dtype=torch.bool, device=DEVICE)
     atom_mask = torch.ones(2, dtype=torch.bool, device=DEVICE)
-    masked_c = _mask_packed_rows(
+    masked_c = mask_packed_rows(
         corrupted_c,
         wide_c_layout.shapes,
         orbital_mask=orbital_mask,
@@ -334,10 +337,14 @@ def test_quadrupole_packing_gradients_and_transforms() -> None:
     ).reshape(2, 6)
 
     def pack_c_quad(q: torch.Tensor) -> torch.Tensor:
-        return pack_charges(SCFCharges(mono, dip, q), c_layout)[2, :12]
+        return pack_charges(Charges(mono=mono, dipole=dip, quad=q), c_layout)[
+            2, :12
+        ]
 
     def pack_p_quad(q: torch.Tensor) -> torch.Tensor:
-        return pack_potential(SCFPotential(mono, dip, q), p_layout)[2, :12]
+        return pack_potential(
+            Potential(mono=mono, dipole=dip, quad=q), p_layout
+        )[2, :12]
 
     loss = (pack_c_quad(quad) ** 2).sum()
     (g_quad,) = torch.autograd.grad(loss, quad)
@@ -436,8 +443,8 @@ def test_quadrupole_dual_pairing_and_derivatives() -> None:
         vd: torch.Tensor,
         vq: torch.Tensor,
     ) -> torch.Tensor:
-        pc = pack_charges(SCFCharges(mono=qm, dipole=qd, quad=qq), c_layout)
-        pv = pack_potential(SCFPotential(mono=vm, dipole=vd, quad=vq), p_layout)
+        pc = pack_charges(Charges(mono=qm, dipole=qd, quad=qq), c_layout)
+        pv = pack_potential(Potential(mono=vm, dipole=vd, quad=vq), p_layout)
         # Sum over active columns of each row (excluding PADNZ tails).
         return (
             (pc[0, :5] * pv[0, :5]).sum()
@@ -534,10 +541,10 @@ def test_quadrupole_45deg_z_rotation_l2_vs_max_abs() -> None:
     )
 
     packed_c_0 = pack_charges(
-        SCFCharges(mono=mono, dipole=zero_dip, quad=q_0), c_layout
+        Charges(mono=mono, dipole=zero_dip, quad=q_0), c_layout
     )[2, :6]
     packed_c_45 = pack_charges(
-        SCFCharges(mono=mono, dipole=zero_dip, quad=q_45), c_layout
+        Charges(mono=mono, dipole=zero_dip, quad=q_45), c_layout
     )[2, :6]
 
     sqrt2 = math.sqrt(2.0)
@@ -577,10 +584,10 @@ def test_quadrupole_45deg_z_rotation_l2_vs_max_abs() -> None:
         [[0.0, 2.0, 0.0, 0.0, 0.0, 0.0]], dtype=DTYPE, device=DEVICE
     )
     packed_p_0 = pack_potential(
-        SCFPotential(mono=mono, dipole=zero_dip, quad=v_0), p_layout
+        Potential(mono=mono, dipole=zero_dip, quad=v_0), p_layout
     )[2, :6]
     packed_p_45 = pack_potential(
-        SCFPotential(mono=mono, dipole=zero_dip, quad=v_45), p_layout
+        Potential(mono=mono, dipole=zero_dip, quad=v_45), p_layout
     )[2, :6]
     torch.testing.assert_close(
         torch.linalg.vector_norm(packed_p_0),
@@ -624,12 +631,8 @@ def test_dipole_rotation_l2_vs_max_abs() -> None:
     )
     dip_45 = dip_0 @ rot_z.T
 
-    packed_0 = pack_charges(SCFCharges(mono=mono, dipole=dip_0), c_layout)[
-        1, :3
-    ]
-    packed_45 = pack_charges(SCFCharges(mono=mono, dipole=dip_45), c_layout)[
-        1, :3
-    ]
+    packed_0 = pack_charges(Charges(mono=mono, dipole=dip_0), c_layout)[1, :3]
+    packed_45 = pack_charges(Charges(mono=mono, dipole=dip_45), c_layout)[1, :3]
     sqrt2 = math.sqrt(2.0)
     torch.testing.assert_close(
         torch.linalg.vector_norm(packed_0),
@@ -673,10 +676,10 @@ def test_scf_convergence_stopping_predicate_near_max_abs_boundary() -> None:
         [[0.0, 1.0e-5, 0.0, 0.0, 0.0, 0.0]], dtype=DTYPE, device=DEVICE
     )
     delta_0 = pack_charges(
-        SCFCharges(mono=mono, dipole=zero_dip, quad=q_0), c_layout
+        Charges(mono=mono, dipole=zero_dip, quad=q_0), c_layout
     )
     delta_45 = pack_charges(
-        SCFCharges(mono=mono, dipole=zero_dip, quad=q_45), c_layout
+        Charges(mono=mono, dipole=zero_dip, quad=q_45), c_layout
     )
     # Zero out PADNZ tails as project_residual does.
     delta_0[:, 1:] = torch.where(
@@ -709,7 +712,7 @@ def test_scf_convergence_stopping_predicate_near_max_abs_boundary() -> None:
     opts = {
         "int_driver": "pytorch",
         "differentiation": "unrolled",
-        "strategy": scf_strategy("broyden", "potential"),
+        **scf_options("broyden", "potential"),
         "x_atol": 1.0e-4,
         "x_atol_max": 1.0e-5,
         "maxiter": 50,
@@ -775,7 +778,7 @@ def test_gfn2_rotational_invariance(
     opts = {
         "int_driver": "pytorch",
         "differentiation": "unrolled",
-        "strategy": scf_strategy(converger, variable),
+        **scf_options(converger, variable),
         "x_atol": x_atol,
         "x_atol_max": x_atol * 0.1,
         "maxiter": 200,
@@ -850,7 +853,7 @@ def test_charge_mode_residual_orientation_sensitivity_is_orbital_anisotropy() ->
         opts = {
             "int_driver": "pytorch",
             "differentiation": "unrolled",
-            "strategy": scf_strategy("broyden", mode),
+            **scf_options("broyden", mode),
             "x_atol": 1.0e-4,
             "x_atol_max": 1.0e-5,
             "verbosity": 0,
@@ -879,7 +882,7 @@ def test_charge_mode_residual_orientation_sensitivity_is_orbital_anisotropy() ->
         config = Config.create(
             method=labels.GFN2_XTB,
             int_driver=labels.INTDRIVER_PYTORCH,
-            strategy=scf_strategy("broyden", "charge"),
+            **scf_options("broyden", "charge"),
             x_atol=1.0e-4,
             x_atol_max=1.0e-5,
         )
@@ -925,7 +928,7 @@ def test_charge_mode_residual_orientation_sensitivity_is_orbital_anisotropy() ->
             torch.sqrt(orb_per_shell)
         )
 
-        def _iso_pack(charges: SCFCharges) -> torch.Tensor:
+        def _iso_pack(charges: Charges) -> torch.Tensor:
             shell_q = system.ihelp.reduce_orbital_to_shell(charges.mono)
             mean_orb_q = system.ihelp.spread_shell_to_orbital(
                 shell_q / orb_per_shell
@@ -933,7 +936,7 @@ def test_charge_mode_residual_orientation_sensitivity_is_orbital_anisotropy() ->
             # Weight by sqrt(N_s) so sum_{mu in s} (mean_orb_q * sqrt(N_s))^2 = q_shell^2.
             iso_mono = mean_orb_q * sqrt_n_orb
             return pack_charges(
-                SCFCharges(
+                Charges(
                     mono=iso_mono, dipole=charges.dipole, quad=charges.quad
                 ),
                 inputs.charge_layout,
@@ -943,9 +946,9 @@ def test_charge_mode_residual_orientation_sensitivity_is_orbital_anisotropy() ->
             res = problem.map(x)
             from dataclasses import replace
 
-            return replace(res, mapped_x=_iso_pack(res.spectral.charges))
+            return replace(res, mapped_x=_iso_pack(res.charges))
 
-        init_charges = SCFCharges(
+        init_charges = Charges(
             mono=guess,
             dipole=guess.new_zeros(inputs.charge_layout.dipole_shape),
             quad=guess.new_zeros(inputs.charge_layout.quadrupole_shape),
@@ -955,16 +958,10 @@ def test_charge_mode_residual_orientation_sensitivity_is_orbital_anisotropy() ->
             x0,
             settings,
             _iso_map,
-            state_projection=lambda v: _project_charge_padding(
-                v, inputs.charge_layout
-            ),
-            eager=True,
             problem=problem,
-            strategy=config.scf.strategy,
+            method=config.scf.converger,
         )
-        return system.ihelp.reduce_orbital_to_atom(
-            outcome.map_result.spectral.charges.mono
-        )
+        return system.ihelp.reduce_orbital_to_atom(outcome.step.charges.mono)
 
     q_orig = _run_shell_isotropic_charge_mode(sys.positions.detach().clone())
     q_rot = _run_shell_isotropic_charge_mode(
@@ -986,7 +983,7 @@ def test_charge_mode_quadrupole_weighting_strictly_improves_invariance(
         opts = {
             "int_driver": "pytorch",
             "differentiation": "unrolled",
-            "strategy": scf_strategy("broyden", "charge"),
+            **scf_options("broyden", "charge"),
             "x_atol": 1.0e-4,
             "x_atol_max": 1.0e-5,
             "verbosity": 0,
@@ -1064,7 +1061,7 @@ def test_gfn2_differentiability_and_transforms(
     opts = {
         "int_driver": "pytorch",
         "differentiation": differentiation,
-        "strategy": scf_strategy("broyden", variable),
+        **scf_options("broyden", variable),
         "x_atol": 1.0e-8,
         "x_atol_max": 1.0e-9,
         "verbosity": 0,
@@ -1088,7 +1085,7 @@ def test_gfn2_differentiability_and_transforms(
         method=labels.GFN2_XTB,
         int_driver=labels.INTDRIVER_PYTORCH,
         differentiation=differentiation,
-        strategy=scf_strategy("broyden", variable),
+        **scf_options("broyden", variable),
         x_atol=1.0e-8,
         x_atol_max=1.0e-9,
     )

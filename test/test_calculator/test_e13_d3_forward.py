@@ -30,7 +30,7 @@ from dxtb._src.components.classicals.dispersion.d3 import (
 )
 from dxtb.config import Config
 
-from ..utils import scf_strategy
+from ..utils import scf_options
 
 
 def _system(
@@ -44,7 +44,7 @@ def _system(
         method=labels.GFN1_XTB,
         int_driver=labels.INTDRIVER_PYTORCH,
         int_level=labels.INTLEVEL_HCORE,
-        strategy=scf_strategy("linear", "charge"),
+        **scf_options("linear", "charge"),
         maxiter=2,
         fermi_etemp=0.0,
         x_atol=0.0,
@@ -237,9 +237,10 @@ def test_public_system_vmap_jacfwd_has_one_conformer_axis() -> None:
 
 def test_official_atomic_c6_supports_nested_transforms() -> None:
     """The released composite C6 path handles padding and nested transforms."""
-    import tad_dftd as d3
     from tad_mctc import Structure
     from tad_mctc.ncoord import cn_d3
+
+    import tad_dftd as d3
 
     numbers = torch.tensor([8, 1, 1, 0], dtype=torch.int64)
     base = _positions((8, 1, 1))

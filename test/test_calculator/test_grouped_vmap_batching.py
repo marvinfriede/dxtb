@@ -52,6 +52,7 @@ TOL = {"atol": 1.0e-9, "rtol": 1.0e-9}
 _SETTINGS = {
     "int_driver": labels.INTDRIVER_PYTORCH,
     "int_level": labels.INTLEVEL_QUADRUPOLE,
+    "differentiation": "unrolled",
     "maxiter": 60,
     "fermi_etemp": 300.0,
 }
@@ -172,9 +173,7 @@ def _assert_lane_matches(
             getattr(reference, name),
             **TOL,
         )
-    torch.testing.assert_close(
-        packed.emo[lane, :nao], reference.emo, **TOL
-    )
+    torch.testing.assert_close(packed.emo[lane, :nao], reference.emo, **TOL)
     torch.testing.assert_close(
         packed.occupation[lane, ..., :nao], reference.occupation, **TOL
     )
@@ -210,13 +209,6 @@ def _assert_lane_matches(
         packed.residual[lane].reshape(reference.residual.shape),
         reference.residual,
         **TOL,
-    )
-    assert packed.status is not None and reference.status is not None
-    assert int(packed.status.trajectory_failure[lane]) == int(
-        reference.status.trajectory_failure
-    )
-    assert int(packed.status.final_failure[lane]) == int(
-        reference.status.final_failure
     )
 
 
@@ -447,16 +439,13 @@ def test_public_padded_mode1_trailing_and_noncontiguous_padding() -> None:
 
 def test_mixed_gfn1_gfn2_groups_are_separate() -> None:
     """Different methods never share a group but pack into one Result."""
-    gfn2_strategy = scf.SCFStrategy(
-        (
-            scf.SCFStage(
-                scf.AndersonConverger(scf.AndersonConvergerSettings()),
-                variable=scf.SCFVariable.FOCK,
-            ),
-        )
-    )
     gfn1 = _setup(_model(labels.GFN1_XTB), H2O)
-    gfn2 = _setup(_model(labels.GFN2_XTB, strategy=gfn2_strategy), H2O)
+    gfn2 = _setup(
+        _model(
+            labels.GFN2_XTB, mixer="anderson", variable=scf.SCFVariable.FOCK
+        ),
+        H2O,
+    )
     systems = (gfn1, gfn2, gfn1, gfn2)
     positions = tuple(_geometry(H2O, seed) for seed in range(4))
     none = [None] * 4
@@ -731,13 +720,11 @@ def test_shared_model_parameter_gradients_match_serial_sum() -> None:
 
 
 def test_valid_non_vmap_systems_are_evaluated_independently() -> None:
-    """libcint, implicit, eager-only and SCF-free lanes use the eager route."""
+    """libcint and SCF-free lanes use the eager route; implicit (maxiter>0) uses vmap."""
     pytest.importorskip("tad_libcint")
-    multistage = scf.strategy_preset("broyden-cdiis")
+    assert can_vmap_system(_setup(_model(differentiation="implicit"), H2O))
     variants = {
         "libcint": _model(int_driver=labels.INTDRIVER_LIBCINT),
-        "implicit": _model(differentiation="implicit"),
-        "eager-only": _model(strategy=multistage, differentiation="implicit"),
         "scf-free": _model(exclude=["scf"]),
     }
     for name, model in variants.items():
@@ -793,8 +780,6 @@ def test_result_fields_are_all_split_from_a_mapped_group() -> None:
     assert (lanes[1].charges.dipole is None) == (
         reference.charges.dipole is None
     )
-    assert lanes[1].status is not None
-    assert lanes[1].status.final_failure.ndim == 0
 
 
 @pytest.mark.parametrize(

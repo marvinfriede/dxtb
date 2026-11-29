@@ -153,19 +153,6 @@ class Driver:
         io.OutputHandler.write(config.info(), v=5)
         io.OutputHandler.write_stdout("", v=5)
 
-        # The IR, Raman and dipole calculations use the
-        # transform-compatible single-stage Anderson strategy.
-        scf = config.scf
-        if args.ir is True or args.raman is True or args.dipole is True:
-            from dxtb.scf import SCFDifferentiation, strategy_preset
-
-            scf = replace(
-                scf,
-                differentiation=SCFDifferentiation.UNROLLED,
-                strategy=strategy_preset("anderson"),
-            )
-        config = replace(config, scf=scf)
-
         # first tensor when using CUDA takes a long time to initialize...
         if "cuda" in str(dd["device"]):
             timer.start("Init GPU", parent_uid="Setup")

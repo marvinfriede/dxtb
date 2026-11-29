@@ -31,14 +31,14 @@ from dxtb._src.exlibs.available import has_libcint
 from dxtb._src.typing import DD, Callable, Tensor
 
 from ..conftest import DEVICE
-from ..utils import get_param_module, scf_strategy
+from ..utils import get_param_module, scf_options
 from .samples import samples
 
 opts = {
     "int_level": labels.INTLEVEL_QUADRUPOLE,
     "x_atol": 1.0e-8,
     "maxiter": 100,
-    "strategy": scf_strategy("anderson", "potential"),
+    **scf_options("anderson", "potential"),
     "differentiation": "unrolled",
     "verbosity": 0,
 }

@@ -365,21 +365,21 @@ def parser(name: str = "dxtb", **kwargs: Any) -> argparse.ArgumentParser:
         help="R|Maximum number of SCF iterations.",
     )
     p.add_argument(
-        "--scf-strategy",
-        dest="strategy",
+        "--scf-mixer",
+        "--mixer",
+        dest="mixer",
         type=str,
-        default="anderson",
-        choices=(
-            "linear",
-            "anderson",
-            "broyden",
-            "cdiis",
-            "broyden-cdiis",
-            "anderson-cdiis",
-            "cdiis-soscf",
-            "broyden-cdiis-soscf",
-        ),
-        help="R|Named physical SCF strategy.",
+        default="broyden",
+        choices=("broyden", "cdiis", "anderson", "simple", "linear"),
+        help="R|SCF mixer method.",
+    )
+    p.add_argument(
+        "--scf-variable",
+        dest="variable",
+        type=str,
+        default=None,
+        choices=("potential", "charge", "fock"),
+        help="R|SCF working variable (defaults to 'fock' for cdiis, else 'potential').",
     )
     p.add_argument(
         "--damp",
@@ -391,9 +391,9 @@ def parser(name: str = "dxtb", **kwargs: Any) -> argparse.ArgumentParser:
         "--scf-differentiation",
         dest="differentiation",
         type=str,
-        default="unrolled",
-        choices=("unrolled", "implicit"),
-        help="R|Derivative policy for the certified physical SCF root.",
+        default="implicit",
+        choices=("implicit", "unrolled"),
+        help="R|Derivative policy for SCF calculations.",
     )
     p.add_argument(
         "--scf-convergence",

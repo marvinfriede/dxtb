@@ -10,18 +10,16 @@ from dxtb._src.calculators.config.scf import ConfigSCF
 from dxtb._src.scf.anderson import (
     AndersonConverger,
     AndersonConvergerSettings,
-    setup_anderson_converger_settings,
 )
-from dxtb._src.scf.data import SCFMapResult
-from dxtb._src.scf.problem import SCFProblem
+from dxtb._src.scf.data import SCFResult
+from dxtb._src.scf.problem import SCFProblem, SCFVariable
 from dxtb._src.scf.solver import (
     DynamicDampingSettings,
-    SCFSolveResult,
     SCFSolverSettings,
     _solve_map,
     setup_solver_settings,
+    solve_scf_problem,
 )
-from dxtb._src.scf.strategy import SCFStage, SCFStrategy
 from dxtb._src.typing import Tensor
 
 
@@ -44,18 +42,6 @@ class AndersonTestSettings:
     dynamic_damping: DynamicDampingSettings = DynamicDampingSettings()
 
     def solver(self) -> SCFSolverSettings:
-        if self.solver_settings is not None:
-            base = self.solver_settings
-            return SCFSolverSettings(
-                maxiter=self.maxiter,
-                mix_guess=self.mix_guess,
-                damp=self.damp,
-                x_atol=_effective(self.x_atol, self.dtype),
-                x_atol_max=_effective(self.x_atol_max, self.dtype),
-                dynamic_damping=self.dynamic_damping,
-                requested_x_atol=self.x_atol,
-                requested_x_atol_max=self.x_atol_max,
-            )
         return SCFSolverSettings(
             maxiter=self.maxiter,
             mix_guess=self.mix_guess,
@@ -81,7 +67,12 @@ def _effective(value: float, dtype: torch.dtype) -> float:
 
 def from_config(config: ConfigSCF, dtype: torch.dtype) -> AndersonTestSettings:
     solver = setup_solver_settings(config, dtype)
-    method = setup_anderson_converger_settings(config)
+    converger = config.converger
+    if not isinstance(converger, AndersonConverger):
+        raise NotImplementedError(
+            "Anderson test settings require an Anderson converger."
+        )
+    method = converger.settings
     return AndersonTestSettings(
         maxiter=solver.maxiter,
         mix_guess=solver.mix_guess,
@@ -105,8 +96,6 @@ def solve_common(
     map_fn,
     *,
     problem: SCFProblem | None = None,
-    eager: bool = False,
-    **kwargs,
 ):
     """Exercise a method through the production shared controller."""
     return _solve_map(
@@ -114,9 +103,7 @@ def solve_common(
         settings.solver(),
         map_fn,
         problem=problem,
-        strategy=SCFStrategy((SCFStage(AndersonConverger(settings.method())),)),
-        eager=eager,
-        **kwargs,
+        method=AndersonConverger(settings.method()),
     )
 
 
@@ -127,46 +114,33 @@ def solve_physical(
     *,
     variable=None,
     layout=None,
-    eager: bool = False,
-) -> SCFSolveResult:
+) -> SCFResult:
     """Run a physical Anderson case through the common variable API."""
-    from dxtb._src.scf.problem import SCFVariable
-    from dxtb._src.scf.solver import solve_scf_problem
-
     selected = SCFVariable.CHARGE if variable is None else variable
     problem = SCFProblem(inputs, selected, layout)
     return solve_scf_problem(
         guess,
         problem,
         settings.solver(),
-        SCFStrategy((SCFStage(AndersonConverger(settings.method())),)),
-        eager=eager,
+        AndersonConverger(settings.method()),
     )
 
 
-def solve_potential(guess, inputs, layout, settings, *, eager=False):
+def solve_potential(guess, inputs, layout, settings) -> SCFResult:
     """Run a potential-variable Anderson test case."""
-    from dxtb._src.scf.problem import SCFVariable
-    from dxtb._src.scf.solver import solve_scf_problem
-
     return solve_scf_problem(
         guess,
         SCFProblem(inputs, SCFVariable.POTENTIAL, layout),
         settings.solver(),
-        SCFStrategy((SCFStage(AndersonConverger(settings.method())),)),
-        eager=eager,
+        AndersonConverger(settings.method()),
     )
 
 
-def solve_fock(guess, inputs, settings, *, eager=False):
+def solve_fock(guess, inputs, settings) -> SCFResult:
     """Run a Fock-variable Anderson test case."""
-    from dxtb._src.scf.problem import SCFVariable
-    from dxtb._src.scf.solver import solve_scf_problem
-
     return solve_scf_problem(
         guess,
         SCFProblem(inputs, SCFVariable.FOCK),
         settings.solver(),
-        SCFStrategy((SCFStage(AndersonConverger(settings.method())),)),
-        eager=eager,
+        AndersonConverger(settings.method()),
     )

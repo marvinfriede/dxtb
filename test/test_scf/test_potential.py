@@ -31,25 +31,17 @@ from dxtb import GFN1_XTB, GFN2_XTB, labels
 from dxtb._src.constants import defaults
 from dxtb._src.param import ParamModule
 from dxtb._src.scf import (
-    SCFCharges,
-)
-from dxtb._src.scf import anderson as functional_anderson
-from dxtb._src.scf import (
-    scf_return_valid,
-    scf_subsolves_ok,
+    Charges,
 )
 from dxtb._src.scf import map as functional_map
 from dxtb._src.scf import potential_initial_guess
 from dxtb._src.scf import problem as functional_problem
-from dxtb._src.scf import (
-    setup_solver_settings,
-    simple_mix,
-    solve_scf_potential_simple,
-)
+from dxtb._src.scf import setup_solver_settings, simple_mix, solve_scf_problem
 from dxtb._src.scf.map import potential_map as apply_potential_map
+from dxtb._src.scf.solver import _solve_scf_with_meta, post_solve_valid
 from dxtb.scf import LinearConverger
 
-from ..utils import scf_strategy
+from ..utils import scf_options
 from ._anderson_helpers import from_config as setup_anderson_solver_settings
 from ._anderson_helpers import solve_physical as solve_scf_anderson
 from ._anderson_helpers import solve_potential as solve_scf_potential_anderson
@@ -60,9 +52,23 @@ from .test_map import (
 )
 
 
+def solve_scf_potential_simple(guess, inputs, layout, settings):
+    """Test helper solving potential mode with linear mixing."""
+    return solve_scf_problem(
+        guess,
+        functional_problem.SCFProblem(
+            inputs,
+            functional_problem.SCFVariable.POTENTIAL,
+            potential_layout=layout,
+        ),
+        settings,
+        LinearConverger(),
+    )
+
+
 def _initial_guess(case: SimpleNamespace) -> tuple[torch.Tensor, object]:
     layout = case.inputs.charge_layout
-    initial = SCFCharges(
+    initial = Charges(
         mono=case.initial_charges,
         dipole=(
             None
@@ -86,14 +92,14 @@ def _run_functional(
     **anderson: object,
 ) -> tuple[SimpleNamespace, object]:
     options = {
-        "strategy": scf_strategy(converger, "potential", **anderson),
+        **scf_options(converger, "potential", **anderson),
         **options,
     }
     functional = _prepare_case(method, scf_options=options)
     guess, layout = _initial_guess(functional)
     _assert_tensor_equal(guess, functional.x)
     config = functional.system.config.scf
-    if isinstance(config.strategy.stages[0].converger, LinearConverger):
+    if isinstance(config.converger, LinearConverger):
         settings = setup_solver_settings(config, guess.dtype)
         result = solve_scf_potential_simple(
             guess, functional.inputs, layout, settings
@@ -108,9 +114,7 @@ def _run_functional(
 
 @pytest.mark.parametrize("maxiter", [0, 1, 2])
 @pytest.mark.parametrize("mix_guess", [False, True])
-def test_potential_simple_finite_budget(
-    maxiter: int, mix_guess: bool
-) -> None:
+def test_potential_simple_finite_budget(maxiter: int, mix_guess: bool) -> None:
     """Potential Simple retains expected finite-budget iteration counts."""
     _, result = _run_functional(
         {
@@ -123,7 +127,7 @@ def test_potential_simple_finite_budget(
     )
     assert int(result.iterations) == maxiter + 1
     assert not bool(result.converged)
-    assert result.final_evaluation is not result.map_result.spectral
+    assert torch.isfinite(result.energy).all()
 
 
 def test_potential_maxiter_zero_runs_one_final_spectrum(monkeypatch) -> None:
@@ -131,7 +135,7 @@ def test_potential_maxiter_zero_runs_one_final_spectrum(monkeypatch) -> None:
     case = _prepare_case(
         GFN1_XTB,
         scf_options={
-            "strategy": scf_strategy("linear", "potential"),
+            **scf_options("linear", "potential"),
             "maxiter": 0,
         },
     )
@@ -154,21 +158,29 @@ def test_potential_maxiter_zero_runs_one_final_spectrum(monkeypatch) -> None:
 
 def test_potential_maxiter_zero_reports_final_fermi_status_only() -> None:
     """Zero-budget fixed-trip potential mode has no trajectory status."""
-    _, result = _run_functional(
-        {
+    case = _prepare_case(
+        GFN1_XTB,
+        scf_options={
+            **scf_options("linear", "potential"),
             "maxiter": 0,
             "fermi_etemp": 300.0,
         },
-        converger="linear",
+    )
+    guess, layout = _initial_guess(case)
+    settings = setup_solver_settings(case.system.config.scf, guess.dtype)
+    result, final_step, first_ff, _ = _solve_scf_with_meta(
+        guess,
+        functional_problem.SCFProblem(
+            case.inputs, functional_problem.SCFVariable.POTENTIAL, layout
+        ),
+        settings,
+        LinearConverger(),
     )
     assert not bool(result.converged)
-    assert result.trajectory_status is None
-    assert result.map_result.fermi_status is not None
-    assert result.final_evaluation.fermi_status is not None
-    assert bool(result.final_evaluation.fermi_status.converged.all())
+    assert int(first_ff) == 0
+    assert final_step.fermi_status is not None
+    assert bool(final_step.fermi_status.converged.all())
     assert int(result.iterations) == 1
-    assert bool(scf_subsolves_ok(result))
-    assert not bool(scf_return_valid(result))
 
 
 def test_potential_initial_guess_has_no_spectral_evaluation(
@@ -177,7 +189,7 @@ def test_potential_initial_guess_has_no_spectral_evaluation(
     """Initial variable conversion only evaluates interaction data."""
     case = _prepare_case(
         GFN2_XTB,
-        scf_options={"strategy": scf_strategy("anderson", "potential")},
+        scf_options={**scf_options("anderson", "potential")},
     )
 
     def forbidden(*args: object, **kwargs: object) -> None:
@@ -226,10 +238,10 @@ def test_potential_anderson_gfn2_multipole_finite_budget() -> None:
         },
         method=GFN2_XTB,
     )
-    assert result.final_charges.dipole is not None
-    assert result.final_charges.quad is not None
-    assert result.final_potential.dipole is not None
-    assert result.final_potential.quad is not None
+    assert result.charges.dipole is not None
+    assert result.charges.quad is not None
+    assert result.potential.dipole is not None
+    assert result.potential.quad is not None
 
 
 def test_gfn2_potential_padding_is_invariant_under_mixing(
@@ -239,7 +251,7 @@ def test_gfn2_potential_padding_is_invariant_under_mixing(
     case = _prepare_case(
         GFN2_XTB,
         scf_options={
-            "strategy": scf_strategy(
+            **scf_options(
                 "anderson", "potential", generations=2, soft_start=False
             ),
             "maxiter": 2,
@@ -316,8 +328,10 @@ def test_gfn2_potential_padding_is_invariant_under_mixing(
 )
 def test_potential_final_finite_temperature_partition(partition: int) -> None:
     """Potential final conversion owns partitioned finite-T free energy."""
-    _, result = _run_functional(
-        {
+    case = _prepare_case(
+        GFN1_XTB,
+        scf_options={
+            **scf_options("linear", "potential"),
             "maxiter": 1,
             "mix_guess": False,
             "fermi_etemp": 300.0,
@@ -325,30 +339,35 @@ def test_potential_final_finite_temperature_partition(partition: int) -> None:
             "x_atol": 1.0,
             "x_atol_max": 1.0,
         },
-        converger="linear",
+    )
+    guess, layout = _initial_guess(case)
+    settings = setup_solver_settings(case.system.config.scf, guess.dtype)
+    result, final_step, _, _ = _solve_scf_with_meta(
+        guess,
+        functional_problem.SCFProblem(
+            case.inputs, functional_problem.SCFVariable.POTENTIAL, layout
+        ),
+        settings,
+        LinearConverger(),
     )
     assert torch.isfinite(result.fenergy).all()
-    assert result.final_evaluation.fermi_status is not None
-    assert scf_subsolves_ok(result).shape == ()
-    assert result.final_evaluation is not result.map_result.spectral
+    assert final_step.fermi_status is not None
+    assert bool(result.converged)
 
     failed_status = replace(
-        result.final_evaluation.fermi_status,
-        converged=torch.zeros_like(
-            result.final_evaluation.fermi_status.converged
-        ),
+        final_step.fermi_status,
+        converged=torch.zeros_like(final_step.fermi_status.converged),
     )
-    failed_final = replace(
-        result,
-        final_evaluation=replace(
-            result.final_evaluation, fermi_status=failed_status
-        ),
+    failed_step = replace(final_step, fermi_status=failed_status)
+    assert not bool(
+        post_solve_valid(
+            failed_step,
+            result.energy,
+            result.fenergy,
+            case.inputs,
+            x_atol=settings.x_atol,
+        )
     )
-    assert bool(result.map_result.fermi_status.converged.all())
-    assert not bool(result.converged)
-    assert result.diagnostics.certification is not None
-    assert not bool(result.diagnostics.certification.result.stationarity_ok)
-    assert not bool(scf_subsolves_ok(failed_final))
 
 
 def test_potential_trajectory_failure_survives_valid_final_spectrum(
@@ -358,7 +377,7 @@ def test_potential_trajectory_failure_survives_valid_final_spectrum(
     case = _prepare_case(
         GFN1_XTB,
         scf_options={
-            "strategy": scf_strategy("linear", "potential"),
+            **scf_options("linear", "potential"),
             "maxiter": 1,
             "mix_guess": False,
             "fermi_etemp": 300.0,
@@ -383,24 +402,24 @@ def test_potential_trajectory_failure_survives_valid_final_spectrum(
                     result.fermi_status.electron_count_ok
                 ),
             )
-            result = replace(
-                result,
-                spectral=replace(result.spectral, fermi_status=failed_status),
-            )
+            result = replace(result, fermi_status=failed_status)
         return result
 
     monkeypatch.setattr(functional_problem, "potential_map", fail_initial_map)
     settings = setup_solver_settings(case.system.config.scf, guess.dtype)
-    result = solve_scf_potential_simple(guess, case.inputs, layout, settings)
+    result, final_step, first_ff, _ = _solve_scf_with_meta(
+        guess,
+        functional_problem.SCFProblem(
+            case.inputs, functional_problem.SCFVariable.POTENTIAL, layout
+        ),
+        settings,
+        LinearConverger(),
+    )
     assert map_calls == 2
-    assert result.map_result.fermi_status is not None
-    assert result.final_evaluation.fermi_status is not None
-    assert bool(result.map_result.fermi_status.converged.all())
-    assert bool(result.final_evaluation.fermi_status.converged.all())
-    assert result.trajectory_status is not None
-    assert not bool(result.trajectory_status.fermi_converged.all())
-    assert not bool(result.trajectory_status.electron_count_ok.all())
-    assert not bool(scf_subsolves_ok(result))
+    assert final_step.fermi_status is not None
+    assert bool(final_step.fermi_status.converged.all())
+    assert int(first_ff) != 0
+    assert not bool(result.converged)
 
 
 def test_potential_solver_vmap_over_fixed_system_guesses() -> None:
@@ -408,7 +427,7 @@ def test_potential_solver_vmap_over_fixed_system_guesses() -> None:
     case = _prepare_case(
         GFN1_XTB,
         scf_options={
-            "strategy": scf_strategy("linear", "potential"),
+            **scf_options("linear", "potential"),
             "maxiter": 1,
             "x_atol": 0.0,
             "x_atol_max": 0.0,
@@ -439,7 +458,7 @@ def test_potential_atomic_partition_vmap() -> None:
     case = _prepare_case(
         GFN1_XTB,
         scf_options={
-            "strategy": scf_strategy("linear", "potential"),
+            **scf_options("linear", "potential"),
             "maxiter": 1,
             "fermi_etemp": 300.0,
             "fermi_partition": labels.FERMI_PARTITION_ATOMIC,
@@ -469,7 +488,7 @@ def test_potential_atomic_partition_vmap() -> None:
 def test_potential_position_parameter_and_field_gradients() -> None:
     """Potential solving preserves geometry, parameter, and field graphs."""
     options = {
-        "strategy": scf_strategy("linear", "potential"),
+        **scf_options("linear", "potential"),
         "maxiter": 1,
         "mix_guess": False,
         "x_atol": 0.0,
@@ -570,7 +589,7 @@ def test_potential_fractional_charge_gradient_at_finite_temperature(
     """Potential final-spectrum free energy preserves fractional-charge AD."""
     charge = torch.tensor(0.5, dtype=torch.float64, requires_grad=True)
     options = {
-        "strategy": scf_strategy("linear", "potential"),
+        **scf_options("linear", "potential"),
         "maxiter": 1,
         "mix_guess": False,
         "fermi_etemp": temperature,
@@ -615,7 +634,7 @@ def test_potential_map_reverse_jvp_and_jacfwd() -> None:
     """Potential map packing and spectral outputs retain derivative graphs."""
     case = _prepare_case(
         GFN1_XTB,
-        scf_options={"strategy": scf_strategy("anderson", "potential")},
+        scf_options={**scf_options("anderson", "potential")},
     )
     guess, layout = _initial_guess(case)
 

@@ -38,9 +38,6 @@ from dxtb._src.components.interactions.list import (
     InteractionListCache,
 )
 from dxtb._src.components.list import ComponentList
-from dxtb._src.scf.interactions import (
-    prepare_scf_interactions,
-)
 
 
 class _OrderedValue(Component):
@@ -163,8 +160,7 @@ def test_classical_list_preserves_order_and_duplicate_label_guard() -> None:
 
 
 def test_interaction_and_functional_order_match() -> None:
-    """Functional descriptors inherit the caller's interaction order."""
-    numbers = torch.tensor([1, 1])
+    """InteractionList preserves the caller's interaction order."""
     positions = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
     field = ElectricField(field=torch.tensor([0.0, 0.0, 0.2]))
     field_grad = ElectricFieldGrad(field_grad=torch.eye(3))
@@ -175,13 +171,8 @@ def test_interaction_and_functional_order_match() -> None:
     )
     cache[field.label] = build_electric_field_data(positions, field.field)
 
-    descriptors = prepare_scf_interactions(interactions, cache, numbers)
-
     assert interactions.components == [field_grad, field]
-    assert [entry.kind for entry in descriptors.entries] == [
-        "electric_field_grad",
-        "electric_field",
-    ]
+    assert list(cache.keys()) == [field_grad.label, field.label]
     assert InteractionList(field, field).components == [field]
 
 

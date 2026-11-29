@@ -5,16 +5,46 @@ from __future__ import annotations
 import pytest
 import torch
 
-from dxtb._src.scf.implicit import (
-    _require_linear_convergence,
-    implicit_root,
-    solve_linear,
-)
+from dxtb._src.scf.data import setup_scf_inputs
+from dxtb._src.scf.implicit import implicit_root
+from dxtb._src.scf.iterator import _solve_implicit
+from dxtb._src.typing.exceptions import SCFConvergenceError
 from dxtb.scf import SCFDifferentiation, SCFVariable
 
-from ..utils import scf_strategy
+from ..utils import scf_options
 
 _DD = {"device": torch.device("cpu"), "dtype": torch.float64}
+
+
+def run_prepared_implicit_scf(
+    numbers,
+    guess,
+    n0,
+    occupation,
+    nel,
+    interactions,
+    cache,
+    ihelp,
+    config,
+    integrals,
+):
+    """Prepare ``SCFInputs`` and run ``_solve_implicit`` for implicit-root tests."""
+    if config.maxiter == 0:
+        raise SCFConvergenceError(
+            "Implicit differentiation requires maxiter > 0."
+        )
+    inputs = setup_scf_inputs(
+        numbers,
+        integrals,
+        n0,
+        occupation,
+        nel,
+        interactions,
+        cache,
+        ihelp,
+        config,
+    )
+    return _solve_implicit(guess, inputs, config)
 
 
 def _scalar_map(
@@ -185,69 +215,11 @@ def test_nonsymmetric_vector_tangent_and_adjoint_match_dense_reference() -> (
     )
 
 
-def test_matrix_free_linear_solve_matches_dense_nonsymmetric_system() -> None:
-    matrix = torch.tensor(
-        [[2.0, 0.7, -0.1], [-0.2, 1.4, 0.3], [0.4, 0.1, 1.8]],
-        dtype=torch.float64,
-    )
-    rhs = torch.tensor([1.0, -0.3, 0.8], dtype=torch.float64)
-    result = solve_linear(lambda value: matrix @ value, rhs, maxiter=12)
-    expected = torch.linalg.solve(matrix, rhs)
-    torch.testing.assert_close(
-        result.solution, expected, atol=1.0e-10, rtol=1.0e-10
-    )
-    assert bool(result.converged)
-    assert result.residual < 1.0e-10
-
-    transpose_result = solve_linear(
-        lambda value: matrix.mT @ value, rhs, maxiter=12
-    )
-    transpose_expected = torch.linalg.solve(matrix.mT, rhs)
-    torch.testing.assert_close(
-        transpose_result.solution,
-        transpose_expected,
-        atol=1.0e-10,
-        rtol=1.0e-10,
-    )
-    assert bool(transpose_result.converged)
-    assert transpose_result.residual < 1.0e-10
-
-
-def test_matrix_free_linear_solve_matches_float32_dense_reference() -> None:
-    """Check dtype-aware convergence against a nonsymmetric dense solve."""
-    matrix = torch.tensor(
-        [
-            [2.0, 0.7, -0.1, 0.2],
-            [-0.2, 1.4, 0.3, -0.1],
-            [0.4, 0.1, 1.8, 0.2],
-            [0.05, -0.3, 0.15, 1.6],
-        ],
-        dtype=torch.float32,
-    )
-    rhs = torch.tensor([1.0, -0.3, 0.8, 0.2], dtype=torch.float32)
-    result = solve_linear(lambda value: matrix @ value, rhs, maxiter=16)
-    expected = torch.linalg.solve(matrix, rhs)
-
-    assert bool(result.converged)
-    assert torch.isfinite(result.solution).all()
-    assert torch.isfinite(result.residual)
-    torch.testing.assert_close(
-        result.solution, expected, atol=2.0e-5, rtol=2.0e-5
-    )
-    assert result.residual <= 10.0 * torch.finfo(
-        torch.float32
-    ).eps * torch.linalg.vector_norm(rhs)
-
-
 @pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
 def test_unconverged_linear_solve_is_explicit_and_never_used_as_a_derivative(
     dtype: torch.dtype,
 ) -> None:
     """Reject singular systems and preserve their NaN derivative signal."""
-    rhs = torch.tensor([1.0], dtype=dtype)
-    failed = solve_linear(lambda value: torch.zeros_like(value), rhs, maxiter=2)
-    assert not bool(failed.converged)
-    assert failed.residual > 0.9
 
     def singular_map(x: torch.Tensor, parameter: torch.Tensor) -> torch.Tensor:
         return x + parameter
@@ -299,21 +271,6 @@ def _scalar_attached_float32(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     return implicit_root(root, a, b, raw_map=_scalar_map)
 
 
-def test_linear_solve_failure_signal_is_vmap_compatible() -> None:
-    matrices = torch.tensor([[[2.0]], [[0.0]]], dtype=torch.float64)
-    rhs = torch.ones((2, 1), dtype=torch.float64)
-
-    def response(matrix: torch.Tensor, vector: torch.Tensor) -> torch.Tensor:
-        result = solve_linear(lambda value: matrix @ value, vector, maxiter=2)
-        return _require_linear_convergence(result)
-
-    values = torch.func.vmap(response)(matrices, rhs)
-    torch.testing.assert_close(
-        values[0], torch.tensor([0.5], dtype=torch.float64)
-    )
-    assert not bool(torch.isfinite(values[1]).all())
-
-
 def test_prepared_roots_vmap_matches_loop_and_nonleaf_input_gradient() -> None:
     a = torch.tensor(0.24, dtype=torch.float64)
     parameters = torch.tensor([0.1, -0.2, 0.4], dtype=torch.float64)
@@ -361,18 +318,9 @@ def test_prepared_roots_vmap_matches_loop_and_nonleaf_input_gradient() -> None:
     torch.testing.assert_close(derivative, expected, atol=1.0e-10, rtol=1.0e-10)
 
 
-@pytest.mark.parametrize(
-    ("variable", "temperature"),
-    [
-        (SCFVariable.FOCK, 0.0),
-        (SCFVariable.CHARGE, 0.0),
-        (SCFVariable.POTENTIAL, 0.0),
-        (SCFVariable.FOCK, 300.0),
-    ],
-    ids=("fock", "charge", "potential", "fock-300K"),
-)
+@pytest.mark.parametrize("temperature", [0.0, 300.0], ids=("0K", "300K"))
 def test_scf_input_tree_uses_explicit_integral_tensors_for_raw_map(
-    variable: SCFVariable, temperature: float
+    temperature: float,
 ) -> None:
     from test.test_scf.test_root_derivatives import (
         _case,
@@ -382,12 +330,12 @@ def test_scf_input_tree_uses_explicit_integral_tensors_for_raw_map(
     )
 
     from dxtb import GFN1_XTB
-    from dxtb._src.scf.implicit import _SCFMapTensorTree
+    from dxtb._src.scf.implicit import _ImplicitPotentialMap, flatten_scf_inputs
 
     case = _case(
         "H2",
         method=GFN1_XTB,
-        variable=variable,
+        variable=SCFVariable.POTENTIAL,
         tolerance=1.0e-12,
         temperature=temperature,
     )
@@ -400,15 +348,21 @@ def test_scf_input_tree_uses_explicit_integral_tensors_for_raw_map(
     )
     assert root_record.converged
     _, layout = _initial_state(case, case.inputs)
-    adapter, parameters = _SCFMapTensorTree.prepare(
-        case.inputs, variable, layout
-    )
+    assert layout is not None
+    parameters, spec = flatten_scf_inputs(case.inputs)
+    adapter = _ImplicitPotentialMap(spec=spec, layout=layout)
     expected = _map_fn(case, case.inputs, layout)(root_record.root)
     actual = adapter.evaluate(root_record.root, *parameters)
     torch.testing.assert_close(actual.mapped_x, expected.mapped_x)
     torch.testing.assert_close(actual.density, expected.density)
 
-    hcore_index = adapter.parameter_paths.index("integrals.hcore")
+    hcore_index = next(
+        idx
+        for idx, leaf in enumerate(parameters)
+        if isinstance(leaf, torch.Tensor)
+        and leaf.shape == case.inputs.integrals.hcore.shape
+        and torch.equal(leaf, case.inputs.integrals.hcore)
+    )
     base_hcore = parameters[hcore_index]
     direction = torch.zeros_like(base_hcore)
     direction[0, 0] = 1.0
@@ -450,34 +404,6 @@ def test_scf_input_tree_uses_explicit_integral_tensors_for_raw_map(
         tangent_matrix,
         tangent_rhs,
     ).reshape_as(root_record.root)
-    tangent_solve = solve_linear(
-        lambda value: tangent_matrix @ value, tangent_rhs
-    )
-    assert bool(tangent_solve.converged)
-    assert float(tangent_solve.residual) < 1.0e-9
-    torch.testing.assert_close(
-        tangent_solve.solution,
-        expected_tangent.reshape(-1),
-        atol=1.0e-9,
-        rtol=1.0e-8,
-    )
-
-    adjoint_rhs = torch.arange(
-        1, root_record.root.numel() + 1, dtype=torch.float64
-    )
-    adjoint_reference = torch.linalg.solve(tangent_matrix.mT, adjoint_rhs)
-    adjoint_solve = solve_linear(
-        lambda value: tangent_matrix.mT @ value,
-        adjoint_rhs,
-    )
-    assert bool(adjoint_solve.converged)
-    assert float(adjoint_solve.residual) < 1.0e-9
-    torch.testing.assert_close(
-        adjoint_solve.solution,
-        adjoint_reference,
-        atol=1.0e-9,
-        rtol=1.0e-8,
-    )
     torch.testing.assert_close(
         attached_tangent, expected_tangent, atol=1.0e-9, rtol=1.0e-8
     )
@@ -500,8 +426,6 @@ def test_prepared_h2_implicit_route_matches_direct_energy_fd(
     from test.test_scf.test_root_derivatives import _case
 
     from dxtb import GFN1_XTB
-    from dxtb._src.scf.eager import run_prepared_implicit_scf
-    from dxtb.scf import SCFVariable, CPSCFSettings
 
     field = torch.zeros(3, **_DD, requires_grad=True)
     case = _case(
@@ -516,7 +440,6 @@ def test_prepared_h2_implicit_route_matches_direct_energy_fd(
     config = replace(
         case.system.config.scf,
         differentiation=SCFDifferentiation.IMPLICIT,
-        cpscf=CPSCFSettings(variable=variable),
         maxiter=100,
         x_atol=1.0e-12,
         x_atol_max=1.0e-12,
@@ -533,17 +456,10 @@ def test_prepared_h2_implicit_route_matches_direct_energy_fd(
         config,
         case.integrals,
     )
-    assert bool(result.converged)
-    from test.test_scf.test_root_derivatives import (
-        _initial_state,
-        _map_fn,
-    )
-
-    _, layout = _initial_state(case, case.inputs)
-    paired_map = _map_fn(case, case.inputs, layout)(result.root_x)
-    torch.testing.assert_close(paired_map.mapped_x, result.map_result.mapped_x)
+    assert result.converged is not None and bool(result.converged)
+    assert result.potential.mono is not None
     root_gradient = torch.autograd.grad(
-        result.root_x.square().sum(), field, retain_graph=True
+        result.potential.mono.square().sum(), field, retain_graph=True
     )[0]
     assert torch.isfinite(root_gradient).all()
     assert torch.linalg.vector_norm(root_gradient) > 0.0
@@ -592,138 +508,71 @@ def test_prepared_h2_implicit_route_matches_direct_energy_fd(
     )
 
 
-def test_switched_implicit_uses_final_fock_variable(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A potential primal switched to CDIIS attaches and finalizes as Fock."""
+def test_fock_cdiis_implicit_matches_potential_broyden_implicit() -> None:
+    """A CDIIS Fock primal projects to POTENTIAL IFT and matches Broyden."""
     from dataclasses import replace
     from test.test_scf.test_root_derivatives import _case
 
     from dxtb import GFN2_XTB
-    from dxtb._src.scf import eager as eager_module
-    from dxtb._src.scf.broyden import BroydenConverger
-    from dxtb._src.scf.cdiis import CDIISConverger
     from dxtb._src.scf.problem import SCFVariable
-    from dxtb._src.scf.solver import SCFSolverSettings
-    from dxtb._src.scf.strategy import (
-        SCFStage,
-        SCFStrategy,
-        SCFSwitchPolicy,
-    )
-    from dxtb.scf import CPSCFSettings
 
-    field = torch.zeros(3, **_DD, requires_grad=True)
-    case = _case(
+    field_cdiis = torch.zeros(3, **_DD, requires_grad=True)
+    case_cdiis = _case(
         "H2O",
         method=GFN2_XTB,
-        variable=SCFVariable.POTENTIAL,
+        variable=SCFVariable.FOCK,
         converger="broyden",
-        tolerance=1.0e-9,
+        tolerance=1.0e-10,
         temperature=0.0,
-        field=field,
+        field=field_cdiis,
     )
-    config = replace(
-        case.system.config.scf,
+    config_cdiis = replace(
+        case_cdiis.system.config.scf,
+        mixer="cdiis",
+        variable=SCFVariable.FOCK,
         differentiation=SCFDifferentiation.IMPLICIT,
-        cpscf=CPSCFSettings(variable=SCFVariable.FOCK),
         maxiter=100,
-        x_atol=1.0e-9,
-        x_atol_max=1.0e-9,
+        x_atol=1.0e-10,
+        x_atol_max=1.0e-10,
     )
-    settings = SCFSolverSettings(
-        maxiter=100,
-        mix_guess=False,
-        damp=0.5,
-        x_atol=1.0e-9,
-        x_atol_max=1.0e-9,
+    result = run_prepared_implicit_scf(
+        case_cdiis.numbers,
+        case_cdiis.initial_charges,
+        case_cdiis.n0,
+        case_cdiis.occupation,
+        case_cdiis.nel,
+        case_cdiis.interactions,
+        case_cdiis.interaction_data,
+        case_cdiis.system.ihelp,
+        config_cdiis,
+        case_cdiis.integrals,
     )
-    strategy = SCFStrategy(
-        (
-            SCFStage(
-                BroydenConverger(),
-                variable=SCFVariable.POTENTIAL,
-                switch_policy=SCFSwitchPolicy(max_stage_iterations=1),
-            ),
-            SCFStage(
-                CDIISConverger(),
-                variable=SCFVariable.FOCK,
-                initial_damp=1.0,
-            ),
-        )
-    )
-
-    def prepare_strategy(scf_config, _dtype):
-        if scf_config.initial_variable is SCFVariable.FOCK:
-            return settings, SCFStrategy(
-                (
-                    SCFStage(
-                        CDIISConverger(),
-                        variable=SCFVariable.FOCK,
-                        initial_damp=1.0,
-                    ),
-                )
-            )
-        return settings, strategy
-
-    monkeypatch.setattr(eager_module, "_prepare_solver", prepare_strategy)
-
-    adapter_variables: list[SCFVariable] = []
-    original_prepare = eager_module._SCFMapTensorTree.prepare
-
-    def record_adapter(cls, inputs, variable, potential_layout=None):
-        adapter_variables.append(variable)
-        return original_prepare(inputs, variable, potential_layout)
-
-    monkeypatch.setattr(
-        eager_module._SCFMapTensorTree,
-        "prepare",
-        classmethod(record_adapter),
-    )
-    result = eager_module.run_prepared_implicit_scf(
-        case.numbers,
-        case.initial_charges,
-        case.n0,
-        case.occupation,
-        case.nel,
-        case.interactions,
-        case.interaction_data,
-        case.system.ihelp,
-        config,
-        case.integrals,
-    )
-
-    assert bool(result.converged)
-    assert result.root_x.shape == case.integrals.overlap.shape
-    assert adapter_variables == [SCFVariable.FOCK]
-    torch.testing.assert_close(
-        result.root_x, result.map_result.spectral.hamiltonian
-    )
+    assert result.converged is not None and bool(result.converged)
 
     first = torch.autograd.grad(
-        result.energy.sum(), field, create_graph=True, retain_graph=True
+        result.energy.sum(), field_cdiis, create_graph=True, retain_graph=True
     )[0][1]
-    second = torch.autograd.grad(first, field)[0][1]
+    second = torch.autograd.grad(first, field_cdiis)[0][1]
     assert torch.isfinite(first) and torch.isfinite(second)
 
     standalone_field = torch.zeros(3, **_DD, requires_grad=True)
     standalone_case = _case(
         "H2O",
         method=GFN2_XTB,
-        variable=SCFVariable.FOCK,
+        variable=SCFVariable.POTENTIAL,
         converger="broyden",
-        tolerance=1.0e-9,
+        tolerance=1.0e-10,
         temperature=0.0,
         field=standalone_field,
     )
     standalone_config = replace(
         standalone_case.system.config.scf,
         differentiation=SCFDifferentiation.IMPLICIT,
-        cpscf=CPSCFSettings(variable=SCFVariable.FOCK),
         maxiter=100,
-        x_atol=1.0e-9,
-        x_atol_max=1.0e-9,
+        x_atol=1.0e-10,
+        x_atol_max=1.0e-10,
     )
-    standalone_result = eager_module.run_prepared_implicit_scf(
+    standalone_result = run_prepared_implicit_scf(
         standalone_case.numbers,
         standalone_case.initial_charges,
         standalone_case.n0,
@@ -735,11 +584,9 @@ def test_switched_implicit_uses_final_fock_variable(
         standalone_config,
         standalone_case.integrals,
     )
-    assert bool(standalone_result.converged)
-    assert adapter_variables == [
-        SCFVariable.FOCK,
-        SCFVariable.FOCK,
-    ]
+    assert standalone_result.converged is not None and bool(
+        standalone_result.converged
+    )
     torch.testing.assert_close(
         result.energy, standalone_result.energy, atol=2.0e-7, rtol=2.0e-7
     )
@@ -767,9 +614,7 @@ def test_final_map_is_recomputed_from_the_detached_accepted_root(
     from test.test_scf.test_root_derivatives import _case
 
     from dxtb import GFN1_XTB
-    from dxtb._src import scf as functional_package
-    from dxtb._src.scf.eager import run_prepared_implicit_scf
-    from dxtb.scf import SCFVariable, CPSCFSettings
+    from dxtb._src.scf import iterator as solver_module
 
     case = _case(
         "H2",
@@ -783,17 +628,15 @@ def test_final_map_is_recomputed_from_the_detached_accepted_root(
     config = replace(
         case.system.config.scf,
         differentiation=SCFDifferentiation.IMPLICIT,
-        cpscf=CPSCFSettings(variable=SCFVariable.CHARGE),
         maxiter=100,
         x_atol=1.0e-12,
         x_atol_max=1.0e-12,
     )
-    solver_module = functional_package.eager
-    original_solve_map = solver_module._solve_map
+    original_solve = solver_module._solve_map
     outcomes = []
 
     def capture_outcome(*args, **kwargs):
-        outcome = original_solve_map(*args, **kwargs)
+        outcome = original_solve(*args, **kwargs)
         outcomes.append(outcome)
         return outcome
 
@@ -812,18 +655,12 @@ def test_final_map_is_recomputed_from_the_detached_accepted_root(
     )
     assert len(outcomes) == 1
     outcome = outcomes[0]
-    assert result.map_result is not outcome.map_result
+    assert result.density is not outcome.step.density
     torch.testing.assert_close(
-        result.map_result.mapped_x,
-        outcome.map_result.mapped_x,
-        atol=1.0e-13,
+        result.charges.mono,
+        outcome.step.charges.mono,
+        atol=1.0e-12,
         rtol=1.0e-12,
-    )
-    torch.testing.assert_close(
-        result.map_result.mapped_x - outcome.map_result.mapped_x,
-        torch.zeros_like(result.map_result.mapped_x),
-        atol=1.0e-13,
-        rtol=0.0,
     )
 
 
@@ -832,7 +669,6 @@ def test_implicit_h2_response_is_independent_of_primal_mixer() -> None:
     from test.test_scf.test_root_derivatives import _case
 
     from dxtb import GFN1_XTB
-    from dxtb._src.scf.eager import run_prepared_implicit_scf
 
     responses = []
     for converger in ("linear", "anderson"):
@@ -882,7 +718,6 @@ def test_implicit_reference_occupation_parameter_matches_tight_unroll_fd() -> (
     from test.test_scf.test_root_derivatives import _case, _run_root
 
     from dxtb import GFN1_XTB
-    from dxtb._src.scf.eager import run_prepared_implicit_scf
 
     case = _case(
         "H2",
@@ -944,7 +779,6 @@ def test_implicit_preparation_rejects_nonconverged_and_one_shot_roots() -> None:
     import pytest
 
     from dxtb import GFN1_XTB
-    from dxtb._src.scf.eager import run_prepared_implicit_scf
     from dxtb._src.typing.exceptions import SCFConvergenceError
 
     case = _case(
@@ -985,7 +819,7 @@ def test_implicit_preparation_rejects_nonconverged_and_one_shot_roots() -> None:
         sample_name="H2",
         charge=-10.0,
         scf_options={
-            "strategy": scf_strategy("anderson", "charge"),
+            **scf_options("anderson", "charge"),
             "fermi_etemp": 300.0,
             "maxiter": 100,
             "x_atol": 1.0e-12,
@@ -1043,7 +877,6 @@ def test_public_singlepoint_uses_functional_implicit_route() -> None:
     result = system.singlepoint(positions, field=field)
     assert bool(result.converged)
     assert result.residual is not None
-    assert result.status is not None
     field_gradient = torch.autograd.grad(
         result.energy.sum(), field, create_graph=True, retain_graph=True
     )[0]
@@ -1116,7 +949,6 @@ def test_public_functional_implicit_h2_float32_response() -> None:
         if differentiation is SCFDifferentiation.IMPLICIT:
             assert result.converged is not None and bool(result.converged)
             assert result.residual is not None
-            assert result.status is not None
         else:
             assert result.converged is not None and bool(result.converged)
         response = torch.autograd.grad(result.energy.sum(), field)[0][1]
@@ -1138,98 +970,22 @@ def test_public_functional_implicit_h2_float32_response() -> None:
     )
 
 
-def test_implicit_strategy_policy_selects_native_routes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from dataclasses import replace
-    from test.test_scf.test_root_derivatives import _case
-    from types import SimpleNamespace
-
-    from dxtb import GFN1_XTB
-    from dxtb._src.scf import data as functional_data
-    from dxtb._src.scf.iterator import _implicit_differentiation_supported
+def test_implicit_strategy_policy_selects_native_routes() -> None:
     from dxtb.config import ConfigSCF
-    from dxtb.scf import AndersonConverger, strategy_preset
+    from dxtb.scf import BroydenConverger
 
-    case = _case("H2", method=GFN1_XTB, temperature=0.0)
-    base = replace(
-        case.system.config.scf,
-        differentiation=SCFDifferentiation.IMPLICIT,
-    )
     default = ConfigSCF()
-    assert isinstance(default.strategy.stages[0].converger, AndersonConverger)
-
+    assert isinstance(default.converger, BroydenConverger)
+    assert default.differentiation is SCFDifferentiation.IMPLICIT
     for name in ("linear", "anderson", "broyden", "cdiis"):
-        configured = replace(base, strategy=strategy_preset(name))
-        assert _implicit_differentiation_supported(
-            configured,
-            case.interactions,
-            case.system.ihelp,
-            case.numbers,
-            case.integrals,
+        configured = ConfigSCF(
+            mixer=name,
+            variable=(
+                SCFVariable.FOCK if name == "cdiis" else SCFVariable.POTENTIAL
+            ),
         )
-
-    assert _implicit_differentiation_supported(
-        base,
-        case.interactions,
-        SimpleNamespace(batch_mode=1),
-        case.numbers,
-        case.integrals,
-    )
-    monkeypatch.setattr(
-        functional_data,
-        "scf_interactions_eligible",
-        lambda _: (False, "test extension"),
-    )
-    assert not _implicit_differentiation_supported(
-        base,
-        case.interactions,
-        case.system.ihelp,
-        case.numbers,
-        case.integrals,
-    )
-    monkeypatch.undo()
-    assert _implicit_differentiation_supported(
-        base,
-        case.interactions,
-        case.system.ihelp,
-        case.numbers.unsqueeze(0),
-        case.integrals,
-    )
-    assert not _implicit_differentiation_supported(
-        base,
-        case.interactions,
-        case.system.ihelp,
-        case.numbers,
-        SimpleNamespace(hcore=None, overlap=None),
-    )
-    assert not _implicit_differentiation_supported(
-        replace(base, maxiter=-1),
-        case.interactions,
-        case.system.ihelp,
-        case.numbers,
-        case.integrals,
-    )
-    assert not _implicit_differentiation_supported(
-        replace(
-            base,
-            fermi=replace(base.fermi, etemp=-1.0),
-        ),
-        case.interactions,
-        case.system.ihelp,
-        case.numbers,
-        case.integrals,
-    )
-    assert not _implicit_differentiation_supported(
-        replace(
-            base,
-            fermi=replace(base.fermi, maxiter=-1),
-        ),
-        case.interactions,
-        case.system.ihelp,
-        case.numbers,
-        case.integrals,
-    )
+        assert configured.differentiation is SCFDifferentiation.IMPLICIT
+        assert configured.converger is not None
 
 
 def test_public_implicit_strategy_values_agree_after_root_preparation() -> None:
@@ -1237,7 +993,6 @@ def test_public_implicit_strategy_values_agree_after_root_preparation() -> None:
     from test.test_scf.test_root_derivatives import _case
 
     from dxtb import GFN1_XTB
-    from dxtb.scf import strategy_preset
 
     case = _case(
         "H2",
@@ -1248,15 +1003,13 @@ def test_public_implicit_strategy_values_agree_after_root_preparation() -> None:
     )
     broyden_config = replace(
         case.system.config.scf,
-        strategy=strategy_preset("broyden"),
+        mixer="broyden",
         differentiation=SCFDifferentiation.IMPLICIT,
         maxiter=100,
         x_atol=1.0e-12,
         x_atol_max=1.0e-12,
     )
-    functional_config = replace(
-        broyden_config, strategy=strategy_preset("anderson")
-    )
+    functional_config = replace(broyden_config, mixer="anderson")
     functional_system = replace(
         case.system, config=replace(case.system.config, scf=functional_config)
     )
@@ -1352,7 +1105,6 @@ def test_h2_implicit_higher_responses_match_tight_unrolled_reference() -> None:
     )
 
     from dxtb import GFN1_XTB
-    from dxtb._src.scf.eager import run_prepared_implicit_scf
 
     def derivatives(energy: torch.Tensor, field: torch.Tensor):
         first = torch.autograd.grad(
@@ -1426,8 +1178,7 @@ def test_finite_temperature_free_energy_runs_only_during_finalization(
     from test.test_scf.test_root_derivatives import _case
 
     from dxtb import GFN1_XTB
-    from dxtb._src.scf import energy
-    from dxtb._src.scf.eager import run_prepared_implicit_scf
+    from dxtb._src.scf import map as scf_map_mod
 
     case = _case(
         "H2",
@@ -1454,9 +1205,11 @@ def test_finite_temperature_free_energy_runs_only_during_finalization(
 
         return counted
 
-    # the default equal partition evaluates only the trace
-    for name in ("fermi_free_energy_matrix", "fermi_free_energy_trace"):
-        monkeypatch.setattr(energy, name, counting(getattr(energy, name)))
+    monkeypatch.setattr(
+        scf_map_mod,
+        "fermi_density_and_free_energy",
+        counting(scf_map_mod.fermi_density_and_free_energy),
+    )
     electron_count = case.nel.clone().requires_grad_(True)
     result = run_prepared_implicit_scf(
         case.numbers,
@@ -1494,9 +1247,14 @@ def test_no2_potential_implicit_response_matches_dense_ift_and_physical_fd(
         _run_root,
     )
 
+    from torch.utils import _pytree as pytree
+
     from dxtb import GFN2_XTB
-    from dxtb._src.scf.implicit import _SCFMapTensorTree
-    from dxtb._src.scf.solver import finalize_scf_potential
+    from dxtb._src.scf.implicit import _ImplicitPotentialMap, flatten_scf_inputs
+    from dxtb._src.scf.map import (
+        electronic_energy_from_spectral,
+        free_energy_from_spectral,
+    )
 
     tolerance = 1.0e-12
     origin = torch.zeros((), **_DD, requires_grad=True)
@@ -1530,36 +1288,37 @@ def test_no2_potential_implicit_response_matches_dense_ift_and_physical_fd(
     )[0][1]
     root = root_record.root.detach()
     outcome = root_record.outcome
-    assert outcome.map_result.fermi_status is not None
+    assert outcome.step.fermi_status is not None
     torch.testing.assert_close(
-        outcome.map_result.occupation.sum(-1),
+        outcome.step.occupation.sum(-1),
         case.nel,
         atol=1.0e-8,
         rtol=1.0e-8,
     )
     _, layout = _initial_state(case, case.inputs)
-    adapter, parameters = _SCFMapTensorTree.prepare(
-        case.inputs, SCFVariable.POTENTIAL, layout
+    assert layout is not None
+    parameters, spec = flatten_scf_inputs(case.inputs)
+    adapter = _ImplicitPotentialMap(spec=spec, layout=layout)
+    perturbed_one, _ = flatten_scf_inputs(_inputs_at_field(case, unit))
+    directions = tuple(
+        (
+            (p1 - p0)
+            if isinstance(p0, Tensor)
+            and isinstance(p1, Tensor)
+            and p0.is_floating_point()
+            and not torch.equal(p0, p1)
+            else None
+        )
+        for p0, p1 in zip(parameters, perturbed_one)
     )
-    field_entry_index = next(
-        index
-        for index, entry in enumerate(case.inputs.interactions.entries)
-        if entry.kind == "electric_field"
-    )
-    field_prefix = f"interactions.entries[{field_entry_index}].data"
-    vat_index = adapter.parameter_paths.index(f"{field_prefix}[0][1]")
-    vdp_index = adapter.parameter_paths.index(f"{field_prefix}[1][1]")
-    vat_direction = case.positions[:, 1]
-    vdp_direction = torch.zeros_like(parameters[vdp_index])
-    vdp_direction[:, 1] = 1.0
 
-    def field_parameters(delta: Tensor, values: tuple[Tensor, ...]):
-        updated = list(values)
-        updated[vat_index] = values[vat_index] + delta * vat_direction
-        updated[vdp_index] = values[vdp_index] + delta * vdp_direction
-        return tuple(updated)
+    def field_parameters(delta: Tensor, values: tuple[object, ...]):
+        return tuple(
+            val + delta * direction if direction is not None else val
+            for val, direction in zip(values, directions)
+        )
 
-    def raw_map(state: Tensor, delta: Tensor, *values: Tensor) -> Tensor:
+    def raw_map(state: Tensor, delta: Tensor, *values: object) -> Tensor:
         return adapter(state, *field_parameters(delta, values))
 
     _, implicit_tangent = torch.func.jvp(
@@ -1586,20 +1345,12 @@ def test_no2_potential_implicit_response_matches_dense_ift_and_physical_fd(
 
     def output(state: Tensor, delta: Tensor) -> Tensor:
         values = field_parameters(delta, parameters)
-        current_inputs, _ = adapter._rebuild(values)
+        current_inputs = pytree.tree_unflatten(values, spec)
         map_result = adapter.evaluate(state, *values)
-        finalized = finalize_scf_potential(
-            map_result,
-            current_inputs,
-            layout,
-            outcome.iterations,
-            outcome.converged,
-            outcome.residual,
-            outcome.trajectory_status,
-            outcome.damping_state,
-            root_x=state,
-        )
-        return (finalized.energy + finalized.fenergy).sum()
+        return (
+            electronic_energy_from_spectral(map_result, current_inputs)
+            + free_energy_from_spectral(map_result, current_inputs)
+        ).sum()
 
     def implicit_output(delta: Tensor) -> Tensor:
         attached = implicit_root(root, delta, *parameters, raw_map=raw_map)

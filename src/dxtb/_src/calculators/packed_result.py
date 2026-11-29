@@ -56,8 +56,7 @@ from dxtb._src.components.interactions.base import (
     validate_unique_interaction_labels,
 )
 from dxtb._src.constants import defaults
-from dxtb._src.scf.eager import _raise_failure_code
-from dxtb._src.scf.status import SCFStatus
+from dxtb._src.scf.iterator import get_refocc
 from dxtb._src.timing import timer
 from dxtb._src.typing import DD, Tensor
 from dxtb._src.typing.exceptions import (
@@ -528,39 +527,6 @@ def _pack_lane_results(
     else:
         residual = None
 
-    can_fill_status = all(
-        r.status is not None or r.scf is None or r.density is None
-        for r in results
-    )
-    if any(r.status is not None for r in results) and can_fill_status:
-        zero_code = torch.tensor(0, device=ref.device, dtype=torch.int64)
-        status = SCFStatus(
-            trajectory_failure=torch.stack(
-                [
-                    (
-                        r.status.trajectory_failure.reshape(())
-                        if r.status is not None
-                        else zero_code
-                    )
-                    for r in results
-                ],
-                dim=0,
-            ),
-            final_failure=torch.stack(
-                [
-                    (
-                        r.status.final_failure.reshape(())
-                        if r.status is not None
-                        else zero_code
-                    )
-                    for r in results
-                ],
-                dim=0,
-            ),
-        )
-    else:
-        status = None
-
     return Result(
         energy=energy,
         scf=scf,
@@ -580,7 +546,6 @@ def _pack_lane_results(
         quadrupole_integrals=quadrupole_integrals,
         converged=converged,
         residual=residual,
-        status=status,
     )
 
 
@@ -869,13 +834,10 @@ def _enforce_eager_status_policy(
     results: Sequence[Result],
     system: System,
     source_ids: Sequence[int],
+    lane_charges: Sequence[Tensor],
+    lane_spins: Sequence[Tensor | None],
 ) -> None:
-    """Raise eager convergence and Fermi-status diagnostics for a mapped group.
-
-    The status flags of all lanes are moved to the host in one transfer. The
-    lanes are then checked in group order with the eager precedence per lane:
-    trajectory failure, final failure, convergence.
-    """
+    """Raise eager convergence and electron-count diagnostics for a mapped group."""
     first = results[0]
     if first.energy is not None and (
         torch._C._functorch.is_functorch_wrapped_tensor(first.energy)
@@ -883,63 +845,46 @@ def _enforce_eager_status_policy(
         return
 
     config = system.config.scf
-    has_status = first.status is not None
-    check_converged = config.maxiter > 0 and first.converged is not None
-    flags: list[Tensor] = []
-    if has_status:
-        flags.append(
-            torch.stack(
-                [
-                    (r.status.trajectory_failure.detach() != 0).any()
-                    for r in results
-                ]
-            )
-        )
-        flags.append(
-            torch.stack(
-                [(r.status.final_failure.detach() != 0).any() for r in results]
-            )
-        )
-    if check_converged:
-        flags.append(
-            torch.stack(
-                [~r.converged.detach().reshape(()).bool() for r in results]
-            )
-        )
-    if not flags:
+    if config.maxiter <= 0 or first.converged is None:
         return
-    host = torch.stack(flags).tolist()
-    trajectory_failed = host.pop(0) if has_status else None
-    final_failed = host.pop(0) if has_status else None
-    not_converged = host.pop(0) if check_converged else None
 
-    for lane, (result, source_id) in enumerate(zip(results, source_ids)):
-        if trajectory_failed is not None and trajectory_failed[lane]:
+    not_converged = torch.stack(
+        [~r.converged.detach().reshape(()).bool() for r in results]
+    ).tolist()
+    if not any(not_converged):
+        return
+
+    core = system._active_exact_core()
+    h0_setup = core.h0_setup if core is not None else system.h0_setup
+
+    for lane, source_id in enumerate(source_ids):
+        if not not_converged[lane]:
+            continue
+        if h0_setup is not None:
+            chrg = lane_charges[source_id].detach().reshape(1)
+            spn = lane_spins[source_id]
+            spn_t = None if spn is None else spn.detach().reshape(1)
             try:
-                _raise_failure_code(result.status.trajectory_failure.detach())
+                _, _, nab = get_refocc(
+                    h0_setup.refocc, chrg, spn_t, system.ihelp
+                )
+                if bool((nab > system.ihelp.nao).any()):
+                    raise ValueError(
+                        "Number of electrons exceeds the number of orbitals."
+                    )
             except Exception as error:
                 setattr(error, "source_id", source_id)
                 raise
-        if final_failed is not None and final_failed[lane]:
-            try:
-                _raise_failure_code(result.status.final_failure.detach())
-            except Exception as error:
-                setattr(error, "source_id", source_id)
-                raise
-        if not_converged is not None and not_converged[lane]:
-            strategy_label = " -> ".join(
-                type(stage.converger).__name__.removesuffix("Converger").lower()
-                for stage in config.strategy.stages
-            )
-            message = (
-                f"SCF did not certify after {config.maxiter} iterations using "
-                f"strategy '{strategy_label}'."
-            )
-            if config.force_convergence:
-                error = SCFConvergenceError(message)
-                setattr(error, "source_id", source_id)
-                raise error
-            OutputHandler.warn(message, SCFConvergenceWarning)
+
+        message = (
+            f"SCF did not converge after {config.maxiter} iterations using "
+            f"mixer '{config.mixer_name}'."
+        )
+        if config.force_convergence:
+            error = SCFConvergenceError(message)
+            setattr(error, "source_id", source_id)
+            raise error
+        OutputHandler.warn(message, SCFConvergenceWarning)
 
 
 def evaluate_packed_systems(
@@ -1100,7 +1045,11 @@ def evaluate_packed_systems(
             # caller asks for the same error policy.
             if eager_status_policy and ran_mapped and ran_mapped[0]:
                 _enforce_eager_status_policy(
-                    group_results, group.system, group.source_ids
+                    group_results,
+                    group.system,
+                    group.source_ids,
+                    lane_charges,
+                    lane_spins,
                 )
             for source_id, result in zip(group.source_ids, group_results):
                 ordered_results[source_id] = result

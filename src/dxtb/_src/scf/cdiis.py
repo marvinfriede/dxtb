@@ -14,16 +14,18 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Fock-space commutator DIIS SCF converger."""
+"""Fock-space commutator DIIS (Pulay CDIIS) SCF converger."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from math import isfinite
 from typing import ClassVar, cast
 
 import torch
 from tad_mctc.tree import Node, child
+from torch.utils import _pytree as pytree
 
 from dxtb._src.typing import Tensor
 
@@ -33,18 +35,37 @@ from .converger import (
     SCFConvergerState,
     simple_mix,
 )
-from .problem import SCFPhysicalState, SCFProblem, SCFVariable
-from .stationarity import (
-    ao_stationarity_matrix,
-    orthogonalized_stationarity_matrix,
-)
+from .data import SCFStep
+from .problem import SCFProblem, SCFVariable
 
 __all__ = ["CDIISConverger", "CDIISConvergerSettings", "CDIISState"]
 
 
-@dataclass(frozen=True, eq=False)
+def _where_tensor(mask: Tensor, a: Tensor, b: Tensor) -> Tensor:
+    """Select between tensor leaves ``a`` and ``b`` using boolean ``mask``."""
+    return torch.where(mask, a, b)
+
+
+def _orthogonalized_commutator(
+    fock: Tensor,
+    density: Tensor,
+    overlap: Tensor,
+    inverse_sqrt_overlap: Tensor,
+    orbital_mask: Tensor,
+) -> Tensor:
+    """Compute the Löwdin-orthogonalized Pulay commutator ``S^{-1/2}(FDS - SDF)S^{-1/2}``."""
+    pair = orbital_mask[..., :, None] & orbital_mask[..., None, :]
+    ao_res = torch.where(
+        pair, fock @ density @ overlap - overlap @ density @ fock, 0.0
+    )
+    return torch.where(
+        pair, inverse_sqrt_overlap.mT @ ao_res @ inverse_sqrt_overlap, 0.0
+    )
+
+
+@dataclass(frozen=True)
 class CDIISConvergerSettings:
-    """Static numerical policy for bounded Fock-space CDIIS history."""
+    """Hyperparameters for Fock-space commutator DIIS."""
 
     max_history: int = 8
     condition_limit: float | None = None
@@ -66,20 +87,24 @@ class CDIISConvergerSettings:
             )
 
     def resolved_condition_limit(self, dtype: torch.dtype) -> float:
-        """Use a dtype-aware limit for normalized history dependence."""
-        if self.condition_limit is not None:
-            return self.condition_limit
-        return torch.finfo(dtype).eps ** -0.5
+        """Return the effective Gram-matrix condition limit for ``dtype``."""
+        return (
+            self.condition_limit
+            if self.condition_limit is not None
+            else torch.finfo(dtype).eps ** -0.5
+        )
 
     def resolved_regularization(self, dtype: torch.dtype) -> float:
-        """Use a small dtype-aware relative Gram regularization."""
-        if self.relative_regularization is not None:
-            return self.relative_regularization
-        return torch.finfo(dtype).eps ** 0.75
+        """Return the effective diagonal Tikhonov regularization for ``dtype``."""
+        return (
+            self.relative_regularization
+            if self.relative_regularization is not None
+            else torch.finfo(dtype).eps ** 0.75
+        )
 
 
 class CDIISState(Node):
-    """Fixed-shape immutable Fock/error history and Pulay diagnostics."""
+    """Immutable Fock and commutator history ``Node`` for Pulay CDIIS."""
 
     fock_history: Tensor = child()
     error_history: Tensor = child()
@@ -92,109 +117,99 @@ class CDIISState(Node):
     last_solve_ok: Tensor = child(keep_dtype=True)
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True)
 class CDIISConverger:
-    """Conventional commutator CDIIS operating on the Fock variable."""
+    """Pulay commutator DIIS accelerator operating on AO Fock matrices."""
 
-    supports_fixed_trip: ClassVar[bool] = True
-
-    required_variable: ClassVar[SCFVariable] = (
-        SCFVariable.FOCK
-    )
+    required_variable: ClassVar[SCFVariable] = SCFVariable.FOCK
     settings: CDIISConvergerSettings = CDIISConvergerSettings()
 
     def propose(
         self,
-        problem: SCFProblem,
-        physical_state: SCFPhysicalState,
+        problem: SCFProblem | None,
+        x: Tensor,
+        step: SCFStep,
         converger_state: SCFConvergerState | None,
         context: SCFConvergerContext,
     ) -> SCFConvergerProposal:
-        """Insert the fresh mapped Fock/error and make a damped proposal."""
-        if problem.variable is not SCFVariable.FOCK:
+        """Extrapolate the next AO Fock matrix from Pulay commutator history."""
+        if problem is None or problem.variable is not SCFVariable.FOCK:
             raise ValueError("CDIIS requires a Fock working variable.")
-
-        old = cast(CDIISState | None, converger_state)
-        if old is None:
-            old = _empty_state(physical_state.x, self.settings.max_history)
-
-        inputs = problem.inputs
-        pair_mask = (
-            inputs.orbital_mask[..., :, None]
-            & inputs.orbital_mask[..., None, :]
+        old = cast(CDIISState | None, converger_state) or _empty_state(
+            x, self.settings.max_history
         )
-        fresh_fock = context.proposal_x
-        fresh_fock = 0.5 * (fresh_fock + fresh_fock.transpose(-2, -1))
-        fresh_fock = torch.where(pair_mask, fresh_fock, 0.0)
-        ao_error = ao_stationarity_matrix(
-            fresh_fock,
-            physical_state.map_result.spectral.density,
-            inputs.integrals.overlap,
-            inputs.orbital_mask,
+        inp = problem.inputs
+        pair = inp.orbital_mask[..., :, None] & inp.orbital_mask[..., None, :]
+        f_fock = torch.where(
+            pair, 0.5 * (context.proposal_x + context.proposal_x.mT), 0.0
         )
-        fresh_error = orthogonalized_stationarity_matrix(
-            ao_error, inputs.inverse_cholesky, inputs.orbital_mask
+        f_err = _orthogonalized_commutator(
+            f_fock,
+            step.density,
+            inp.integrals.overlap,
+            inp.inverse_cholesky,
+            inp.orbital_mask,
         )
 
-        history, count, observation_ok, restart = _insert_observation(
-            old, fresh_fock, fresh_error, self.settings.max_history
+        hist, cnt, obs_ok, rst = _insert_observation(
+            old, f_fock, f_err, self.settings.max_history
         )
-        history, count, condition, pruned, conditioning_restart = (
-            _prune_history(history, count, self.settings)
+        hist, cnt, cond, pruned, c_rst = _prune_history(
+            hist, cnt, self.settings
         )
-        restart = restart | conditioning_restart
-        coefficients, regularization, solve_ok = _solve_pulay_coefficients(
-            history.error_history, count, self.settings
+        rst = rst | c_rst
+        coeffs, reg, s_ok = _solve_pulay_coefficients(
+            hist.error_history, cnt, self.settings
         )
+        extrap = torch.einsum("i,ijk->jk", coeffs, hist.fock_history)
+        extrap = torch.where(pair, 0.5 * (extrap + extrap.mT), 0.0)
+        prop_x = simple_mix(x, torch.where(s_ok, extrap, f_fock), context.damp)
 
-        extrapolated = torch.einsum(
-            "i,ijk->jk", coefficients, history.fock_history
+        rst = rst | ((cnt >= 2) & ~s_ok)
+        f_cnt = torch.where(rst, obs_ok.to(torch.int64), cnt)
+        f_hist = _truncate(hist, f_cnt)
+        keep = rst & obs_ok
+        f1 = torch.cat(
+            (f_fock.unsqueeze(0), torch.zeros_like(f_hist.fock_history[1:])),
+            dim=0,
         )
-        extrapolated = 0.5 * (extrapolated + extrapolated.transpose(-2, -1))
-        extrapolated = torch.where(pair_mask, extrapolated, 0.0)
-        target = torch.where(solve_ok, extrapolated, fresh_fock)
-        proposal_x = simple_mix(physical_state.x, target, context.damp)
-
-        solve_restart = (count >= 2) & ~solve_ok
-        restart = restart | solve_restart
-        restart_count = observation_ok.to(torch.int64)
-        final_count = torch.where(restart, restart_count, count)
-        final_history = _truncate_history(history, final_count)
-        final_history = _keep_current_only(
-            final_history,
-            fresh_fock,
-            fresh_error,
-            restart & observation_ok,
+        e1 = torch.cat(
+            (f_err.unsqueeze(0), torch.zeros_like(f_hist.error_history[1:])),
+            dim=0,
         )
-        final_history = CDIISState(
-            fock_history=final_history.fock_history,
-            error_history=final_history.error_history,
-            history_count=final_history.history_count,
-            restart_count=old.restart_count + restart.to(torch.int64),
+        f_hist = replace(
+            f_hist,
+            fock_history=torch.where(keep, f1, f_hist.fock_history),
+            error_history=torch.where(keep, e1, f_hist.error_history),
+            history_count=torch.where(keep, torch.ones_like(f_cnt), f_cnt),
+            restart_count=old.restart_count + rst.to(torch.int64),
             prune_count=old.prune_count + pruned,
-            last_condition=condition,
-            last_regularization=regularization,
-            last_coeff_max=coefficients.abs().amax(),
-            last_solve_ok=solve_ok,
+            last_condition=cond,
+            last_regularization=reg,
+            last_coeff_max=coeffs.abs().amax(),
+            last_solve_ok=s_ok,
         )
-        selected = _select_state(context.transition_active, final_history, old)
-        proposal_x = torch.where(
-            context.transition_active, proposal_x, physical_state.x
+        sel = pytree.tree_map(
+            partial(_where_tensor, context.transition_active), f_hist, old
         )
-        return SCFConvergerProposal(x=proposal_x, state=selected)
+        return SCFConvergerProposal(
+            x=torch.where(context.transition_active, prop_x, x), state=sel
+        )
 
 
 def _empty_state(fock: Tensor, max_history: int) -> CDIISState:
-    """Create zeroed fixed-shape history for one Fock matrix shape."""
+    """Allocate a zero-initialized ``CDIISState`` for ``fock``."""
+    zi = torch.zeros((), dtype=torch.int64, device=fock.device)
+    zf = fock.new_zeros(())
     return CDIISState(
         fock_history=fock.new_zeros((max_history, *fock.shape)),
         error_history=fock.new_zeros((max_history, *fock.shape)),
-        history_count=torch.zeros((), dtype=torch.int64, device=fock.device),
-        restart_count=torch.zeros((), dtype=torch.int64, device=fock.device),
-        prune_count=torch.zeros((), dtype=torch.int64, device=fock.device),
-        last_condition=fock.new_zeros(()),
-        last_regularization=fock.new_zeros(()),
-        last_coeff_max=fock.new_zeros(()),
+        history_count=zi,
+        restart_count=zi.clone(),
+        prune_count=zi.clone(),
+        last_condition=zf,
+        last_regularization=zf.clone(),
+        last_coeff_max=zf.clone(),
         last_solve_ok=torch.zeros((), dtype=torch.bool, device=fock.device),
     )
 
@@ -202,245 +217,128 @@ def _empty_state(fock: Tensor, max_history: int) -> CDIISState:
 def _insert_observation(
     state: CDIISState, fock: Tensor, error: Tensor, max_history: int
 ) -> tuple[CDIISState, Tensor, Tensor, Tensor]:
-    """Insert the current finite, resolvable observation as newest."""
-    fock_finite = torch.isfinite(fock).all()
-    error_finite = torch.isfinite(error).all()
-    safe_fock = torch.where(fock_finite, fock, torch.zeros_like(fock))
-    safe_error = torch.where(error_finite, error, torch.zeros_like(error))
-    error_norm = torch.linalg.vector_norm(safe_error)
-    fock_scale = torch.linalg.vector_norm(safe_fock).clamp_min(1.0)
-    resolvable = error_norm > torch.finfo(error.dtype).eps * fock_scale
-    observation_ok = fock_finite & error_finite & resolvable
-
-    slots = torch.arange(max_history, device=fock.device)
-    old_active = slots < state.history_count
-    fock_mask = old_active.reshape((-1,) + (1,) * fock.ndim)
-    error_mask = old_active.reshape((-1,) + (1,) * error.ndim)
-    old_focks = torch.where(fock_mask, state.fock_history, 0.0)
-    old_errors = torch.where(error_mask, state.error_history, 0.0)
-    shifted_focks = torch.cat((safe_fock.unsqueeze(0), old_focks[:-1]), dim=0)
-    shifted_errors = torch.cat(
-        (safe_error.unsqueeze(0), old_errors[:-1]), dim=0
+    """Prepend ``(fock, error)`` to bounded CDIIS history if finite and non-degenerate."""
+    ff, ef = torch.isfinite(fock).all(), torch.isfinite(error).all()
+    sf, se = torch.where(ff, fock, 0.0), torch.where(ef, error, 0.0)
+    ok = (
+        ff
+        & ef
+        & (
+            torch.linalg.vector_norm(se)
+            > torch.finfo(error.dtype).eps
+            * torch.linalg.vector_norm(sf).clamp_min(1.0)
+        )
     )
-    focks = torch.where(observation_ok, shifted_focks, 0.0)
-    errors = torch.where(observation_ok, shifted_errors, 0.0)
-    count = torch.minimum(
-        state.history_count + 1,
-        torch.full_like(state.history_count, max_history),
+    m = (
+        torch.arange(max_history, device=fock.device) < state.history_count
+    ).reshape((-1,) + (1,) * fock.ndim)
+    focks = torch.cat(
+        (sf.unsqueeze(0), torch.where(m, state.fock_history, 0.0)[:-1]), dim=0
     )
-    count = torch.where(observation_ok, count, torch.zeros_like(count))
-    restart = ~observation_ok & (state.history_count > 0)
-    return (
-        CDIISState(
-            fock_history=focks,
-            error_history=errors,
-            history_count=count,
-            restart_count=state.restart_count,
-            prune_count=state.prune_count,
-            last_condition=state.last_condition,
-            last_regularization=state.last_regularization,
-            last_coeff_max=state.last_coeff_max,
-            last_solve_ok=state.last_solve_ok,
-        ),
-        count,
-        observation_ok,
-        restart,
+    errs = torch.cat(
+        (se.unsqueeze(0), torch.where(m, state.error_history, 0.0)[:-1]), dim=0
     )
+    cnt = torch.where(ok, (state.history_count + 1).clamp_max(max_history), 0)
+    hist = replace(
+        state,
+        fock_history=torch.where(ok, focks, 0.0),
+        error_history=torch.where(ok, errs, 0.0),
+        history_count=cnt,
+    )
+    return hist, cnt, ok, ~ok & (state.history_count > 0)
 
 
-def _normalized_error_gram(errors: Tensor, count: Tensor) -> Tensor:
-    """Build a fixed-size normalized Gram with identity inactive slots."""
-    max_history = errors.shape[0]
-    flat = errors.reshape(max_history, -1)
-    norms = torch.linalg.vector_norm(flat, dim=-1)
-    safe_norms = torch.where(norms > 0.0, norms, torch.ones_like(norms))
-    normalized = flat / safe_norms.unsqueeze(-1)
-    gram = normalized @ normalized.transpose(0, 1)
-    gram = 0.5 * (gram + gram.transpose(0, 1))
-    active = torch.arange(max_history, device=errors.device) < count
-    pairs = active[:, None] & active[None, :]
-    identity = torch.eye(max_history, dtype=errors.dtype, device=errors.device)
-    return (
-        torch.where(pairs, gram, 0.0)
-        + torch.diag((~active).to(errors.dtype)) * identity
+def _truncate(history: CDIISState, count: Tensor) -> CDIISState:
+    """Zero history entries at or beyond ``count``."""
+    m = (
+        torch.arange(history.fock_history.shape[0], device=count.device) < count
+    ).reshape((-1,) + (1,) * (history.fock_history.ndim - 1))
+    return replace(
+        history,
+        fock_history=torch.where(m, history.fock_history, 0.0),
+        error_history=torch.where(m, history.error_history, 0.0),
+        history_count=count,
     )
 
 
 def _history_condition(errors: Tensor, count: Tensor) -> tuple[Tensor, Tensor]:
-    """Return the normalized-history condition and finite validity."""
-    gram = _normalized_error_gram(errors, count)
-    eigenvalues = torch.linalg.eigvalsh(gram)
-    minimum = eigenvalues.amin()
-    maximum = eigenvalues.amax()
-    condition = maximum / minimum.clamp_min(torch.finfo(errors.dtype).tiny)
-    valid = torch.isfinite(eigenvalues).all() & torch.isfinite(condition)
-    return condition, valid
+    """Compute the normalized Gram condition number of the active CDIIS errors."""
+    m = errors.shape[0]
+    flat = errors.reshape(m, -1)
+    norms = torch.linalg.vector_norm(flat, dim=-1)
+    normed = flat / torch.where(norms > 0.0, norms, 1.0).unsqueeze(-1)
+    gram = 0.5 * (normed @ normed.mT + (normed @ normed.mT).mT)
+    act = torch.arange(m, device=errors.device) < count
+    gram = torch.where(act[:, None] & act[None, :], gram, 0.0) + torch.diag(
+        (~act).to(errors.dtype)
+    )
+    ev = torch.linalg.eigvalsh(gram)
+    c = ev.amax() / ev.amin().clamp_min(torch.finfo(errors.dtype).tiny)
+    return c, torch.isfinite(ev).all() & torch.isfinite(c)
 
 
 def _prune_history(
-    history: CDIISState,
-    count: Tensor,
-    settings: CDIISConvergerSettings,
+    history: CDIISState, count: Tensor, settings: CDIISConvergerSettings
 ) -> tuple[CDIISState, Tensor, Tensor, Tensor, Tensor]:
-    """Drop oldest vectors until conditioning is acceptable or restart."""
-    maximum = settings.resolved_condition_limit(history.error_history.dtype)
+    """Drop oldest CDIIS vectors until the normalized Gram matrix is well conditioned."""
+    lim = settings.resolved_condition_limit(history.error_history.dtype)
     pruned = torch.zeros((), dtype=torch.int64, device=count.device)
-    condition = history.error_history.new_ones(())
-    condition_valid = torch.ones((), dtype=torch.bool, device=count.device)
-
     for _ in range(settings.max_history):
-        condition, condition_valid = _history_condition(
-            history.error_history, count
-        )
-        healthy = condition_valid & (condition <= maximum)
-        remove_oldest = (count > 2) & ~healthy
-        count = torch.where(remove_oldest, count - 1, count)
-        pruned = pruned + remove_oldest.to(torch.int64)
-
-    condition, condition_valid = _history_condition(
-        history.error_history, count
-    )
-    healthy = condition_valid & (condition <= maximum)
-    restart = (count >= 2) & ~healthy
-    return _truncate_history(history, count), count, condition, pruned, restart
-
-
-def _truncate_history(history: CDIISState, count: Tensor) -> CDIISState:
-    """Zero all entries outside the active newest-first prefix."""
-    slots = torch.arange(history.fock_history.shape[0], device=count.device)
-    active = slots < count
-    fock_mask = active.reshape((-1,) + (1,) * (history.fock_history.ndim - 1))
-    error_mask = active.reshape((-1,) + (1,) * (history.error_history.ndim - 1))
-    return CDIISState(
-        fock_history=torch.where(
-            fock_mask,
-            history.fock_history,
-            torch.zeros_like(history.fock_history),
-        ),
-        error_history=torch.where(
-            error_mask,
-            history.error_history,
-            torch.zeros_like(history.error_history),
-        ),
-        history_count=count,
-        restart_count=history.restart_count,
-        prune_count=history.prune_count,
-        last_condition=history.last_condition,
-        last_regularization=history.last_regularization,
-        last_coeff_max=history.last_coeff_max,
-        last_solve_ok=history.last_solve_ok,
-    )
-
-
-def _keep_current_only(
-    history: CDIISState,
-    fock: Tensor,
-    error: Tensor,
-    restart: Tensor,
-) -> CDIISState:
-    """After an unhealthy solve, retain only the current valid observation."""
-    count = torch.where(
-        restart, torch.ones_like(history.history_count), history.history_count
-    )
-    focks = torch.cat(
-        (fock.unsqueeze(0), torch.zeros_like(history.fock_history[1:])), dim=0
-    )
-    errors = torch.cat(
-        (error.unsqueeze(0), torch.zeros_like(history.error_history[1:])), dim=0
-    )
-    return CDIISState(
-        fock_history=torch.where(restart, focks, history.fock_history),
-        error_history=torch.where(restart, errors, history.error_history),
-        history_count=count,
-        restart_count=history.restart_count,
-        prune_count=history.prune_count,
-        last_condition=history.last_condition,
-        last_regularization=history.last_regularization,
-        last_coeff_max=history.last_coeff_max,
-        last_solve_ok=history.last_solve_ok,
+        c, ok = _history_condition(history.error_history, count)
+        drop = (count > 2) & ~(ok & (c <= lim))
+        count = torch.where(drop, count - 1, count)
+        pruned = pruned + drop.to(torch.int64)
+    c, ok = _history_condition(history.error_history, count)
+    return (
+        _truncate(history, count),
+        count,
+        c,
+        pruned,
+        (count >= 2) & ~(ok & (c <= lim)),
     )
 
 
 def _solve_pulay_coefficients(
-    errors: Tensor,
-    count: Tensor,
-    settings: CDIISConvergerSettings,
+    errors: Tensor, count: Tensor, settings: CDIISConvergerSettings
 ) -> tuple[Tensor, Tensor, Tensor]:
-    """Solve the regularized affine Pulay system without dynamic slicing."""
-    max_history = errors.shape[0]
-    flat = errors.reshape(max_history, -1)
-    gram_raw = flat @ flat.transpose(0, 1)
-    gram_finite = torch.isfinite(gram_raw).all()
-    gram = torch.where(torch.isfinite(gram_raw), gram_raw, 0.0)
-    diagonal = torch.diagonal(gram)
-    active = torch.arange(max_history, device=errors.device) < count
-    active_count = count.clamp_min(1).to(errors.dtype)
-    scale_raw = (diagonal * active.to(errors.dtype)).sum() / active_count
-    scale_valid = torch.isfinite(scale_raw) & (scale_raw > 0.0)
-    scale = torch.where(scale_valid, scale_raw, torch.ones_like(scale_raw))
-    regularization = settings.resolved_regularization(errors.dtype) * scale
-
-    active_pairs = active[:, None] & active[None, :]
-    regularized = gram + torch.diag(active.to(errors.dtype)) * regularization
-    regularized = torch.where(active_pairs, regularized, 0.0)
-    regularized = regularized + torch.diag((~active).to(errors.dtype))
-    regularized_finite = torch.isfinite(regularized).all()
-    safe_regularized = torch.where(
-        torch.isfinite(regularized), regularized, 0.0
+    """Solve the regularized Pulay linear system for unit-sum DIIS weights."""
+    m = errors.shape[0]
+    flat = errors.reshape(m, -1)
+    g_raw = flat @ flat.mT
+    gram = torch.where(torch.isfinite(g_raw), g_raw, 0.0)
+    act = torch.arange(m, device=errors.device) < count
+    sc_r = (
+        torch.diagonal(gram) * act.to(errors.dtype)
+    ).sum() / count.clamp_min(1).to(errors.dtype)
+    sc_ok = torch.isfinite(sc_r) & (sc_r > 0.0)
+    reg = settings.resolved_regularization(errors.dtype) * torch.where(
+        sc_ok, sc_r, 1.0
     )
-    condition, condition_valid = _history_condition(errors, count)
+    mat = torch.where(
+        act[:, None] & act[None, :],
+        gram + torch.diag(act.to(errors.dtype)) * reg,
+        0.0,
+    ) + torch.diag((~act).to(errors.dtype))
+    c, c_ok = _history_condition(errors, count)
     usable = (
         (count >= 2)
-        & gram_finite
-        & scale_valid
-        & regularized_finite
-        & condition_valid
-        & (condition <= settings.resolved_condition_limit(errors.dtype))
+        & torch.isfinite(g_raw).all()
+        & sc_ok
+        & torch.isfinite(mat).all()
+        & c_ok
+        & (c <= settings.resolved_condition_limit(errors.dtype))
     )
-    identity = torch.eye(max_history, dtype=errors.dtype, device=errors.device)
-    solve_matrix = torch.where(usable, safe_regularized, identity)
-    cholesky, info = torch.linalg.cholesky_ex(solve_matrix)
-    factor_valid = (info == 0) & torch.isfinite(cholesky).all()
-    safe_cholesky = torch.where(factor_valid, cholesky, identity)
-    rhs = active.to(errors.dtype)
-    rhs = torch.where(usable & factor_valid, rhs, torch.zeros_like(rhs))
-    z = torch.cholesky_solve(rhs.unsqueeze(-1), safe_cholesky).squeeze(-1)
-    denominator = z.sum()
-    denominator_valid = torch.isfinite(denominator) & (
-        denominator.abs() > torch.finfo(errors.dtype).tiny
+    eye = torch.eye(m, dtype=errors.dtype, device=errors.device)
+    chol, info = torch.linalg.cholesky_ex(
+        torch.where(usable, torch.where(torch.isfinite(mat), mat, 0.0), eye)
     )
-    safe_denominator = torch.where(
-        denominator_valid, denominator, torch.ones_like(denominator)
-    )
-    coefficients = z / safe_denominator
-    solve_ok = (
-        usable
-        & factor_valid
-        & denominator_valid
-        & torch.isfinite(coefficients).all()
-    )
-    coefficients = torch.where(
-        solve_ok & active, coefficients, torch.zeros_like(coefficients)
-    )
-    return coefficients, regularization, solve_ok
-
-
-def _select_state(mask: Tensor, new: CDIISState, old: CDIISState) -> CDIISState:
-    """Select every state leaf and preserve inactive lanes exactly."""
-    return CDIISState(
-        fock_history=torch.where(mask, new.fock_history, old.fock_history),
-        error_history=torch.where(mask, new.error_history, old.error_history),
-        history_count=torch.where(mask, new.history_count, old.history_count),
-        restart_count=torch.where(mask, new.restart_count, old.restart_count),
-        prune_count=torch.where(mask, new.prune_count, old.prune_count),
-        last_condition=torch.where(
-            mask, new.last_condition, old.last_condition
-        ),
-        last_regularization=torch.where(
-            mask, new.last_regularization, old.last_regularization
-        ),
-        last_coeff_max=torch.where(
-            mask, new.last_coeff_max, old.last_coeff_max
-        ),
-        last_solve_ok=torch.where(mask, new.last_solve_ok, old.last_solve_ok),
-    )
+    f_ok = (info == 0) & torch.isfinite(chol).all()
+    rhs = torch.where(usable & f_ok, act.to(errors.dtype), 0.0)
+    z = torch.cholesky_solve(
+        rhs.unsqueeze(-1), torch.where(f_ok, chol, eye)
+    ).squeeze(-1)
+    den = z.sum()
+    d_ok = torch.isfinite(den) & (den.abs() > torch.finfo(errors.dtype).tiny)
+    coeffs = z / torch.where(d_ok, den, 1.0)
+    ok = usable & f_ok & d_ok & torch.isfinite(coeffs).all()
+    return torch.where(ok & act, coeffs, 0.0), reg, ok

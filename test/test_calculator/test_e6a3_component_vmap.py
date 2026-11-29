@@ -27,7 +27,7 @@ from dxtb._src.calculators.model import Model
 from dxtb._src.components.interactions.solvation.alpb import GeneralizedBorn
 from dxtb.config import Config
 
-from ..utils import scf_strategy
+from ..utils import scf_options
 
 
 def _model(
@@ -45,10 +45,11 @@ def _model(
         method=method_label,
         int_driver=labels.INTDRIVER_PYTORCH,
         int_level=labels.INTLEVEL_HCORE,
-        strategy=(
-            scf_strategy("anderson", "fock")
+        differentiation="unrolled",
+        **(
+            scf_options("anderson", "fock")
             if gfn2
-            else scf_strategy("linear", "charge")
+            else scf_options("linear", "charge")
         ),
         maxiter=2,
         fermi_etemp=0.0,
@@ -196,9 +197,7 @@ def test_gfn2_public_vmap_preserves_aggregate_builtin_families() -> None:
     assert mapped.charges is not None
     assert mapped.potential is not None
     assert mapped.density is not None
-    assert mapped.status is not None
-    assert mapped.status.trajectory_failure.shape == (2,)
-    assert mapped.status.final_failure.shape == (2,)
+    assert mapped.converged is not None and mapped.converged.shape == (2,)
     without_coulomb, _ = _model(
         GFN2_XTB, exclude=("es2", "aes2", "es3", "d4sc")
     )

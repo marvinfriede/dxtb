@@ -35,7 +35,7 @@ from dxtb._src.typing import Tensor
 from dxtb.config import Config
 
 from ..conftest import DEVICE
-from ..utils import scf_strategy
+from ..utils import scf_options
 
 DTYPE = torch.float64
 DD = {"device": DEVICE, "dtype": DTYPE}
@@ -662,7 +662,7 @@ def test_batched_higher_order_electric_responses_match_serial_and_preserve_grad(
         "int_driver": "pytorch",
         "int_level": labels.INTLEVEL_QUADRUPOLE,
         "differentiation": differentiation,
-        "strategy": scf_strategy("anderson"),
+        **scf_options("anderson"),
         "maxiter": 12,
         "x_atol": 1e-10,
         "fermi_etemp": 0.0,
@@ -893,7 +893,7 @@ def test_batched_third_order_electric_responses_match_serial() -> None:
         "int_driver": "pytorch",
         "int_level": labels.INTLEVEL_DIPOLE,
         "differentiation": "unrolled",
-        "strategy": scf_strategy("anderson"),
+        **scf_options("anderson"),
         "maxiter": 2,
         "x_atol": 1e-10,
         "fermi_etemp": 0.0,
@@ -983,7 +983,7 @@ def test_cross_lane_derivative_isolation_for_fields_and_positions() -> None:
         "int_driver": "pytorch",
         "int_level": labels.INTLEVEL_QUADRUPOLE,
         "differentiation": "unrolled",
-        "strategy": scf_strategy("anderson"),
+        **scf_options("anderson"),
         "maxiter": 12,
         "x_atol": 1e-10,
         "fermi_etemp": 0.0,
@@ -1088,7 +1088,7 @@ def test_three_lane_batch_field_and_field_grad_disambiguation() -> None:
         "int_driver": "pytorch",
         "int_level": labels.INTLEVEL_QUADRUPOLE,
         "differentiation": "unrolled",
-        "strategy": scf_strategy("anderson"),
+        **scf_options("anderson"),
         "maxiter": 12,
         "x_atol": 1e-10,
         "fermi_etemp": 0.0,
@@ -1669,7 +1669,7 @@ def test_all_implemented_properties_dispatch_and_unsupported_batch_errors() -> (
         "int_driver": "pytorch",
         "int_level": labels.INTLEVEL_QUADRUPOLE,
         "differentiation": "unrolled",
-        "strategy": scf_strategy("anderson"),
+        **scf_options("anderson"),
         "maxiter": 0,
         "fermi_etemp": 0.0,
     }

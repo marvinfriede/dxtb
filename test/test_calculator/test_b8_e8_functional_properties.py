@@ -28,7 +28,7 @@ from dxtb._src.calculators.properties.functional import (
 )
 from dxtb.config import Config
 
-from ..utils import scf_strategy
+from ..utils import scf_options
 
 _DD = {"device": torch.device("cpu"), "dtype": torch.float64}
 
@@ -40,10 +40,10 @@ def _setup_model_and_calculator(method: object, numbers: tuple[int, ...]):
         "int_driver": labels.INTDRIVER_PYTORCH,
         "int_level": labels.INTLEVEL_QUADRUPOLE,
         "differentiation": "unrolled",
-        "strategy": (
-            scf_strategy("anderson", "fock")
+        **(
+            scf_options("anderson", "fock")
             if is_gfn2
-            else scf_strategy("linear", "charge")
+            else scf_options("linear", "charge")
         ),
         "maxiter": 3,
         "x_atol": 0.0,
@@ -226,7 +226,7 @@ def test_b8b_e8_third_order_directional_param_forces_and_open_shell_free_energy(
         "int_driver": labels.INTDRIVER_PYTORCH,
         "int_level": labels.INTLEVEL_QUADRUPOLE,
         "differentiation": "unrolled",
-        "strategy": scf_strategy("anderson", "fock" if is_gfn2 else "charge"),
+        **scf_options("anderson", "fock" if is_gfn2 else "charge"),
         "maxiter": 40,
         "fermi_etemp": 5000.0,
         "x_atol": 1.0e-12,
@@ -314,7 +314,7 @@ def _setup_converged_model_and_calculator(
         "int_driver": labels.INTDRIVER_PYTORCH,
         "int_level": labels.INTLEVEL_QUADRUPOLE,
         "differentiation": "unrolled",
-        "strategy": scf_strategy("anderson", "fock" if is_gfn2 else "charge"),
+        **scf_options("anderson", "fock" if is_gfn2 else "charge"),
         "maxiter": maxiter,
         "x_atol": 1.0e-12,
         "x_atol_max": 1.0e-12,
@@ -594,9 +594,7 @@ def test_contract_b_equilibrium_vibrations_ir_raman_and_third_order(
     ir_h2o = sys_h2o.ir(pos_h2o)
     raman_h2o = sys_h2o.raman(pos_h2o)
     pos_h2o_req = pos_h2o.clone().requires_grad_(True)
-    ir_h2o_calc = calc_h2o.ir(
-        pos_h2o_req, field=field0
-    )
+    ir_h2o_calc = calc_h2o.ir(pos_h2o_req, field=field0)
     torch.testing.assert_close(
         ir_h2o.ints, ir_h2o_calc.ints, atol=1e-6, rtol=1e-6
     )
@@ -641,7 +639,7 @@ def test_section5_primal_vs_derivative_fixed_point_convergence(
             "int_driver": labels.INTDRIVER_PYTORCH,
             "int_level": labels.INTLEVEL_QUADRUPOLE,
             "differentiation": differentiation,
-            "strategy": scf_strategy("anderson", "fock" if is_gfn2 else "charge"),
+            **scf_options("anderson", "fock" if is_gfn2 else "charge"),
             "maxiter": maxiter,
             "x_atol": x_atol,
             "x_atol_max": x_atol,
@@ -690,7 +688,7 @@ def test_section5_primal_vs_derivative_fixed_point_convergence(
         "int_driver": labels.INTDRIVER_PYTORCH,
         "int_level": labels.INTLEVEL_QUADRUPOLE,
         "differentiation": "unrolled",
-        "strategy": scf_strategy("anderson", "fock" if is_gfn2 else "charge"),
+        **scf_options("anderson", "fock" if is_gfn2 else "charge"),
         "x_atol": 1.0e-14,
         "x_atol_max": 1.0e-14,
     }
@@ -754,7 +752,7 @@ def test_batched_calculator_autograd_properties_after_cutover(
         "int_driver": labels.INTDRIVER_PYTORCH,
         "int_level": labels.INTLEVEL_QUADRUPOLE,
         "differentiation": "unrolled",
-        "strategy": scf_strategy("linear", "charge"),
+        **scf_options("linear", "charge"),
         "maxiter": 3,
         "x_atol": 0.0,
         "x_atol_max": 0.0,
@@ -787,9 +785,7 @@ def test_batched_calculator_autograd_properties_after_cutover(
         rtol=1e-10,
     )
 
-    dip_batch = calc_batch.dipole(
-        batch_pos, field=ef0, field_grad=fg0.detach()
-    )
+    dip_batch = calc_batch.dipole(batch_pos, field=ef0, field_grad=fg0.detach())
     torch.testing.assert_close(
         dip_batch[0], sys_a.dipole(pos_a), atol=1e-10, rtol=1e-10
     )
@@ -818,7 +814,9 @@ def test_batched_calculator_autograd_properties_after_cutover(
     )
 
 
-def test_batched_calculator_autograd_third_order_graph_and_terminal_modes() -> None:
+def test_batched_calculator_autograd_third_order_graph_and_terminal_modes() -> (
+    None
+):
     """Batched Calculator hyperpolarizability and pol_deriv preserve graphs by default and detach when create_graph=False."""
     nums_a = torch.tensor([3, 1], dtype=torch.int64)
     nums_b = torch.tensor([1, 1], dtype=torch.int64)
@@ -833,7 +831,7 @@ def test_batched_calculator_autograd_third_order_graph_and_terminal_modes() -> N
         "int_driver": labels.INTDRIVER_PYTORCH,
         "int_level": labels.INTLEVEL_DIPOLE,
         "differentiation": "unrolled",
-        "strategy": scf_strategy("linear", "charge"),
+        **scf_options("linear", "charge"),
         "maxiter": 2,
         "x_atol": 0.0,
         "x_atol_max": 0.0,
@@ -935,7 +933,9 @@ def test_batched_calculator_autograd_third_order_graph_and_terminal_modes() -> N
     torch.testing.assert_close(pold_lanes, pold_batch, atol=1e-11, rtol=1e-11)
 
 
-def test_calculator_third_order_graph_composition_and_terminal_contract() -> None:
+def test_calculator_third_order_graph_composition_and_terminal_contract() -> (
+    None
+):
     """Default Calculator third-order outputs compose to fourth order; create_graph=False is explicitly terminal."""
     numbers = torch.tensor([1, 1], dtype=torch.int64)
     positions0 = torch.tensor([[0.0, 0.0, -0.7], [0.0, 0.0, 0.7]], **_DD)
@@ -951,7 +951,7 @@ def test_calculator_third_order_graph_composition_and_terminal_contract() -> Non
         "int_driver": labels.INTDRIVER_PYTORCH,
         "int_level": labels.INTLEVEL_DIPOLE,
         "differentiation": "unrolled",
-        "strategy": scf_strategy("linear", "charge"),
+        **scf_options("linear", "charge"),
         "maxiter": 2,
         "x_atol": 0.0,
         "x_atol_max": 0.0,
@@ -980,9 +980,7 @@ def test_calculator_third_order_graph_composition_and_terminal_contract() -> Non
     pos_c = positions0.clone().requires_grad_(True)
     field_c = field0.clone().requires_grad_(True)
     chrg_c = torch.tensor(0.0, **_DD, requires_grad=True)
-    chi = calc.pol_deriv(
-        pos_c, chrg=chrg_c, field=field_c, use_functorch=False
-    )
+    chi = calc.pol_deriv(pos_c, chrg=chrg_c, field=field_c, use_functorch=False)
     assert chi.grad_fn is not None
     assert chi.requires_grad
 
@@ -1042,7 +1040,9 @@ def test_calculator_third_order_graph_composition_and_terminal_contract() -> Non
                 use_functorch=False,
                 create_graph=False,
             )
-            return (b_val.detach() * w_beta).sum(), (c_val.detach() * w_chi).sum()
+            return (b_val.detach() * w_beta).sum(), (
+                c_val.detach() * w_chi
+            ).sum()
         finally:
             with torch.no_grad():
                 param_leaf.copy_(param_leaf0)
@@ -1064,20 +1064,14 @@ def test_calculator_third_order_graph_composition_and_terminal_contract() -> Non
     torch.testing.assert_close(
         ad_beta_joint, fd_beta_joint, atol=1e-6, rtol=1e-5
     )
-    torch.testing.assert_close(
-        ad_chi_joint, fd_chi_joint, atol=1e-6, rtol=1e-5
-    )
+    torch.testing.assert_close(ad_chi_joint, fd_chi_joint, atol=1e-6, rtol=1e-5)
 
     b_c_plus, c_c_plus = eval_third_order_scalars(chrg_val=step)
     b_c_minus, c_c_minus = eval_third_order_scalars(chrg_val=-step)
     fd_beta_chrg = (b_c_plus - b_c_minus) / (2.0 * step)
     fd_chi_chrg = (c_c_plus - c_c_minus) / (2.0 * step)
-    torch.testing.assert_close(
-        g_beta_chrg, fd_beta_chrg, atol=1e-4, rtol=2e-4
-    )
-    torch.testing.assert_close(
-        g_chi_chrg, fd_chi_chrg, atol=1e-4, rtol=2e-4
-    )
+    torch.testing.assert_close(g_beta_chrg, fd_beta_chrg, atol=1e-4, rtol=2e-4)
+    torch.testing.assert_close(g_chi_chrg, fd_chi_chrg, atol=1e-4, rtol=2e-4)
 
     # Explicit terminal pathway (create_graph=False) matches values and is non-composable
     for use_ft in (False, True):
@@ -1093,8 +1087,12 @@ def test_calculator_third_order_graph_composition_and_terminal_contract() -> Non
         assert not beta_term.requires_grad
         assert chi_term.grad_fn is None
         assert not chi_term.requires_grad
-        torch.testing.assert_close(beta_term, beta.detach(), atol=1e-11, rtol=1e-11)
-        torch.testing.assert_close(chi_term, chi.detach(), atol=1e-11, rtol=1e-11)
+        torch.testing.assert_close(
+            beta_term, beta.detach(), atol=1e-11, rtol=1e-11
+        )
+        torch.testing.assert_close(
+            chi_term, chi.detach(), atol=1e-11, rtol=1e-11
+        )
         with pytest.raises(RuntimeError):
             torch.autograd.grad(beta_term.sum(), field_t)
         with pytest.raises(RuntimeError):

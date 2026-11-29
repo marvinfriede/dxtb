@@ -29,26 +29,25 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from dxtb import labels
 from dxtb._src.calculators.model import Model, System
 from dxtb._src.scf import (
+    Charges,
     LinearConverger,
-    SCFCharges,
-    SCFMapResult,
-    SCFPotential,
-    SCFSpectralResult,
+    Potential,
+    SCFStep,
+    solve_scf_problem,
 )
-from dxtb._src.scf import eager as eager_mod
-from dxtb._src.scf import solve_scf_problem
 from dxtb._src.scf import solver as solver_mod
 from dxtb._src.scf.solver import (
     DynamicDampingSettings,
+    SCFSolverSettings,
     _can_stop_fixed_trip_early,
-    _solve_map_control,
+    _solve_map,
 )
 from dxtb._src.typing import Tensor
 from dxtb._src.utils import tensors as tensors_mod
 from dxtb._src.utils.tensors import disable_functorch, unwrap_functorch_tensor
 from dxtb.config import Config
 
-from ..utils import get_param_module, scf_strategy
+from ..utils import get_param_module, scf_options
 from .samples import samples
 
 
@@ -264,7 +263,7 @@ def _build_system(
     *,
     method: int = labels.GFN1_XTB,
     maxiter: int = 35,
-    strategy_spec: object | None = None,
+    scf_extra: dict[str, Any] | None = None,
     dtype: torch.dtype = torch.float64,
 ) -> tuple[System, Tensor]:
     """Construct a cached ``System`` and positions tensor on CPU."""
@@ -284,8 +283,8 @@ def _build_system(
         "fermi_etemp": 300.0,
         "differentiation": "unrolled",
     }
-    if strategy_spec is not None and strategy_spec != "default":
-        opts["strategy"] = strategy_spec
+    if scf_extra is not None:
+        opts.update(scf_extra)
     config = Config.create(**opts)
     model = Model(par=par, config=config, auto_int_level=False)
     return (
@@ -320,31 +319,32 @@ def test_meta_device_disables_early_stopping_without_host_sync() -> None:
 
     guess = torch.zeros((3,), dtype=torch.float64, device="meta")
 
-    def meta_map(x: Tensor) -> SCFMapResult:
+    def meta_map(x: Tensor) -> SCFStep:
         """Synthetic ``meta``-device SCF map with zero residual."""
-        return SCFMapResult(
+        return SCFStep(
             mapped_x=x,
-            driving_potential=SCFPotential(mono=x),
-            spectral=SCFSpectralResult(
-                charges=SCFCharges(mono=x),
-                hamiltonian=x,
-                density=x,
-                emo=x,
-                coefficients=x,
-                occupation=x,
-                orbital_energy=x,
-            ),
+            driving_potential=Potential(mono=x),
+            charges=Charges(mono=x),
+            hamiltonian=x,
+            density=x,
+            emo=x,
+            coefficients=x,
+            occupation=x,
+            orbital_energy=x,
         )
 
-    outcome = _solve_map_control(
+    outcome = _solve_map(
         guess,
-        maxiter=4,
-        mix_guess=False,
-        x_atol=1.0,
-        x_atol_max=1.0,
-        map_fn=meta_map,
+        SCFSolverSettings(
+            maxiter=4,
+            mix_guess=False,
+            damp=1.0,
+            x_atol=1.0,
+            x_atol_max=1.0,
+            dynamic_damping=DynamicDampingSettings(),
+        ),
+        meta_map,
         method=LinearConverger(),
-        damping_settings=DynamicDampingSettings(),
     )
     assert outcome.executed_trips == 4
     assert outcome.root_x.device.type == "meta"
@@ -403,16 +403,16 @@ def test_single_system_transform_derivatives_match_static_schedule(
 ) -> None:
     """1st--3rd order AD transforms stop early on CPU and match static ``maxiter``."""
     maxiter = 18
-    resolved_strategy: object = (
-        scf_strategy("anderson", "charge")
+    scf_extra: dict[str, Any] | None = (
+        scf_options("anderson", "charge")
         if strategy_id == "charge-anderson"
-        else strategy_spec
+        else (None if strategy_spec == "default" else {"mixer": strategy_spec})
     )
     system, positions = _build_system(
         sample_name,
         method=method,
         maxiter=maxiter,
-        strategy_spec=resolved_strategy,
+        scf_extra=scf_extra,
     )
     field0 = torch.tensor([0.002, -0.001, 0.0015], dtype=torch.float64)
     direction = torch.tensor([0.6, -0.3, 0.7], dtype=torch.float64)
@@ -513,7 +513,7 @@ def test_system_public_property_methods_stop_early_and_match_static(
     method: int,
 ) -> None:
     """``System`` forces, Hessian, ``pol_deriv``, and hyperpolarizability match static."""
-    maxiter = 14
+    maxiter = 20
     system, positions = _build_system(
         sample_name, method=method, maxiter=maxiter
     )
@@ -551,7 +551,7 @@ def test_vmap_and_nested_ad_stop_after_slowest_lane(
         "H2O",
         method=labels.GFN1_XTB,
         maxiter=maxiter,
-        strategy_spec="cdiis",
+        scf_extra={"mixer": "cdiis"},
     )
     gen = torch.Generator().manual_seed(7)
     lane0 = base_positions + 0.02 * torch.randn(
@@ -625,67 +625,6 @@ def test_vmap_and_nested_ad_stop_after_slowest_lane(
     )
 
 
-def test_record_trace_runs_full_maxiter_schedule(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``record_trace=True`` executes all ``maxiter`` trips and keeps ``1 + maxiter`` rows."""
-    maxiter = 25
-    captured: list[tuple[Any, Any]] = []
-
-    def capture_solve(*args: Any, **kwargs: Any) -> Any:
-        """Capture ``solve_scf_problem`` arguments from ``System.singlepoint``."""
-        captured.append((args, kwargs))
-        return solve_scf_problem(*args, **kwargs)
-
-    system, positions = _build_system(
-        "LiH", method=labels.GFN1_XTB, maxiter=maxiter
-    )
-    with monkeypatch.context() as m:
-        m.setattr(eager_mod, "solve_scf_problem", capture_solve)
-        system.singlepoint(positions)
-    ((args, kwargs),) = captured
-    guess, problem, settings, strategy = args
-    profile = kwargs["certification_profile"]
-
-    untraced = solve_scf_problem(
-        guess,
-        problem,
-        settings,
-        strategy,
-        eager=False,
-        record_trace=False,
-        certification_profile=profile,
-    )
-    traced = solve_scf_problem(
-        guess,
-        problem,
-        settings,
-        strategy,
-        eager=False,
-        record_trace=True,
-        certification_profile=profile,
-    )
-    assert bool(untraced.converged) and bool(traced.converged)
-    assert untraced.diagnostics is not None and traced.diagnostics is not None
-    assert (
-        untraced.diagnostics.executed_trips
-        == int(untraced.iterations) - 1
-        < maxiter
-    )
-    assert traced.diagnostics.executed_trips == maxiter
-    assert traced.trace is not None
-    assert traced.trace.map_inputs.shape[0] == 1 + maxiter
-    torch.testing.assert_close(
-        untraced.energy, traced.energy, atol=0.0, rtol=0.0
-    )
-    torch.testing.assert_close(
-        untraced.final_charges.mono,
-        traced.final_charges.mono,
-        atol=0.0,
-        rtol=0.0,
-    )
-
-
 def test_functionalize_and_compile_flag_run_static_schedule(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -693,35 +632,35 @@ def test_functionalize_and_compile_flag_run_static_schedule(
     contract_maxiter = 12
     guess = torch.tensor([1.0, -0.5], dtype=torch.float64)
 
-    def contracting_map(x: Tensor) -> SCFMapResult:
+    def contracting_map(x: Tensor) -> SCFStep:
         """Pure-tensor contracting map compatible with ``functionalize``."""
         next_x = 0.1 * x
-        return SCFMapResult(
+        return SCFStep(
             mapped_x=next_x,
-            driving_potential=SCFPotential(mono=next_x),
-            spectral=SCFSpectralResult(
-                charges=SCFCharges(mono=next_x),
-                hamiltonian=next_x,
-                density=next_x,
-                emo=next_x,
-                coefficients=next_x,
-                occupation=next_x,
-                orbital_energy=next_x,
-            ),
+            driving_potential=Potential(mono=next_x),
+            charges=Charges(mono=next_x),
+            hamiltonian=next_x,
+            density=next_x,
+            emo=next_x,
+            coefficients=next_x,
+            occupation=next_x,
+            orbital_energy=next_x,
         )
 
     def solve_root(x0: Tensor) -> Tensor:
-        """Run ``_solve_map_control`` and return ``root_x``."""
-        return _solve_map_control(
+        """Run ``_solve_map`` and return ``root_x``."""
+        return _solve_map(
             x0,
-            maxiter=contract_maxiter,
-            mix_guess=False,
-            x_atol=1.0e-2,
-            x_atol_max=1.0e-2,
-            map_fn=contracting_map,
+            SCFSolverSettings(
+                maxiter=contract_maxiter,
+                mix_guess=False,
+                damp=1.0,
+                x_atol=1.0e-2,
+                x_atol_max=1.0e-2,
+                dynamic_damping=DynamicDampingSettings(),
+            ),
+            contracting_map,
             method=LinearConverger(),
-            damping_settings=DynamicDampingSettings(),
-            initial_damp=1.0,
         ).root_x
 
     trips = _spy_executed_trips(monkeypatch)

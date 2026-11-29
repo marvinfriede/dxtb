@@ -30,7 +30,6 @@ from torch.utils import _pytree
 
 from dxtb import OutputHandler
 from dxtb._src.integral.container import IntegralMatrices
-from dxtb._src.scf.status import SCFStatus
 from dxtb._src.typing import Tensor
 
 __all__ = ["ChargeResult", "Multipoles", "PotentialResult", "Result"]
@@ -119,7 +118,6 @@ class Result:
     quadrupole_integrals: Tensor | None = None
     converged: Tensor | None = None
     residual: Tensor | None = None
-    status: SCFStatus | None = None
 
     @classmethod
     def snapshot(
@@ -143,7 +141,6 @@ class Result:
         quadrupole_integrals: Tensor | None = None,
         converged: Tensor | None = None,
         residual: Tensor | None = None,
-        status: SCFStatus | None = None,
     ) -> Result:
         """Construct the core Result from call-local evaluation outputs.
 
@@ -189,7 +186,6 @@ class Result:
             quadrupole_integrals=quadrupole_integrals,
             converged=converged,
             residual=residual,
-            status=status,
         )
 
     @property

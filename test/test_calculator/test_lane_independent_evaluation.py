@@ -36,6 +36,7 @@ def _system(
 ) -> System:
     config = Config.create(
         method="GFN1-xTB",
+        differentiation="unrolled",
         int_driver=driver,
         int_level=labels.INTLEVEL_QUADRUPOLE,
     )
@@ -506,14 +507,9 @@ def test_s13_strategy_method_and_differentiation_eligibility() -> None:
         BroydenConvergerSettings,
         CDIISConverger,
         CDIISConvergerSettings,
-        CPSCFSettings,
         LinearConverger,
         SCFDifferentiation,
-        SCFStage,
-        SCFStrategy,
         SCFVariable,
-        SOSCFConverger,
-        strategy_preset,
     )
 
     par_gfn1 = ParamModule(GFN1_XTB, device=DEVICE, dtype=DTYPE)
@@ -528,60 +524,25 @@ def test_s13_strategy_method_and_differentiation_eligibility() -> None:
     cdiis = CDIISConverger(CDIISConvergerSettings())
     linear = LinearConverger()
 
-    # 1. Single-stage fixed-trip methods in unrolled mode -> MAPPED
-    mapped_strategies = [
-        (
-            par_gfn1,
-            "GFN1-xTB",
-            SCFStrategy((SCFStage(linear, SCFVariable.CHARGE),)),
-        ),
-        (
-            par_gfn1,
-            "GFN1-xTB",
-            SCFStrategy((SCFStage(linear, SCFVariable.POTENTIAL),)),
-        ),
-        (
-            par_gfn1,
-            "GFN1-xTB",
-            SCFStrategy((SCFStage(anderson, SCFVariable.POTENTIAL),)),
-        ),
-        (
-            par_gfn1,
-            "GFN1-xTB",
-            SCFStrategy((SCFStage(anderson, SCFVariable.CHARGE),)),
-        ),
-        (
-            par_gfn1,
-            "GFN1-xTB",
-            SCFStrategy((SCFStage(broyden, SCFVariable.POTENTIAL),)),
-        ),
-        (
-            par_gfn1,
-            "GFN1-xTB",
-            SCFStrategy((SCFStage(cdiis, SCFVariable.FOCK),)),
-        ),
-        (
-            par_gfn2,
-            "GFN2-xTB",
-            SCFStrategy((SCFStage(anderson, SCFVariable.POTENTIAL),)),
-        ),
-        (
-            par_gfn2,
-            "GFN2-xTB",
-            SCFStrategy((SCFStage(anderson, SCFVariable.CHARGE),)),
-        ),
-        (
-            par_gfn2,
-            "GFN2-xTB",
-            SCFStrategy((SCFStage(cdiis, SCFVariable.FOCK),)),
-        ),
+    # 1. Mixers in unrolled mode -> MAPPED
+    mapped_mixers = [
+        (par_gfn1, "GFN1-xTB", linear, SCFVariable.CHARGE),
+        (par_gfn1, "GFN1-xTB", linear, SCFVariable.POTENTIAL),
+        (par_gfn1, "GFN1-xTB", anderson, SCFVariable.POTENTIAL),
+        (par_gfn1, "GFN1-xTB", anderson, SCFVariable.CHARGE),
+        (par_gfn1, "GFN1-xTB", broyden, SCFVariable.POTENTIAL),
+        (par_gfn1, "GFN1-xTB", cdiis, SCFVariable.FOCK),
+        (par_gfn2, "GFN2-xTB", anderson, SCFVariable.POTENTIAL),
+        (par_gfn2, "GFN2-xTB", anderson, SCFVariable.CHARGE),
+        (par_gfn2, "GFN2-xTB", cdiis, SCFVariable.FOCK),
     ]
-    for par, method_name, strat in mapped_strategies:
+    for par, method_name, mixer_obj, var in mapped_mixers:
         cfg = Config.create(
             method=method_name,
             int_driver=labels.INTDRIVER_PYTORCH,
             int_level=labels.INTLEVEL_QUADRUPOLE,
-            strategy=strat,
+            mixer=mixer_obj,
+            variable=var,
             differentiation=SCFDifferentiation.UNROLLED,
             convergence="tight",
             maxiter=15,
@@ -608,109 +569,26 @@ def test_s13_strategy_method_and_differentiation_eligibility() -> None:
                 grouped.energy[lane], ref_b.energy, atol=1e-11, rtol=1e-11
             )
 
-    # 2. Multi-stage and SOSCF strategies:
-    #    - rejected under UNROLLED differentiation at both ConfigSCF.__post_init__ and can_vmap_system
-    #    - SOSCF rejected with active Fermi smearing (fermi_etemp > 0)
-    #    - routed to LEGACY_COMPOSED under IMPLICIT differentiation (with etemp=0 for SOSCF)
-    soscf_strat = SCFStrategy((SCFStage(SOSCFConverger(), SCFVariable.FOCK),))
-    base_cfg = Config.create(
-        method="GFN1-xTB",
-        int_driver=labels.INTDRIVER_PYTORCH,
-        int_level=labels.INTLEVEL_QUADRUPOLE,
-        fermi_etemp=0.0,
-    )
-    base_sys = Model(par=par_gfn1, config=base_cfg).setup(nums_h2)
-    for bad_unrolled_strat in (
-        strategy_preset("broyden-cdiis"),
-        strategy_preset("cdiis-soscf"),
-        soscf_strat,
-    ):
-        with pytest.raises(ValueError, match="requires eager/implicit"):
-            Config.create(
-                method="GFN1-xTB",
-                int_driver=labels.INTDRIVER_PYTORCH,
-                int_level=labels.INTLEVEL_QUADRUPOLE,
-                strategy=bad_unrolled_strat,
-                differentiation=SCFDifferentiation.UNROLLED,
-                fermi_etemp=0.0,
-            )
-        bypassed_scf = replace(base_cfg.scf)
-        object.__setattr__(bypassed_scf, "strategy", bad_unrolled_strat)
-        bypassed_cfg = replace(base_cfg)
-        object.__setattr__(bypassed_cfg, "scf", bypassed_scf)
-        mutated_sys = replace(base_sys, config=bypassed_cfg)
-        with pytest.raises(
-            ValueError, match="requires eager/implicit|single-stage fixed-trip"
-        ):
-            can_vmap_system(mutated_sys)
-        with pytest.raises(ValueError, match="requires eager/implicit"):
-            evaluate_packed_systems(
-                (mutated_sys, mutated_sys), (pos_h2, pos_h2)
-            )
-
-    with pytest.raises(
-        ValueError, match="Fermi smearing at nonzero electronic temperature"
-    ):
-        Config.create(
-            method="GFN1-xTB",
-            int_driver=labels.INTDRIVER_PYTORCH,
-            int_level=labels.INTLEVEL_QUADRUPOLE,
-            strategy=soscf_strat,
-            differentiation=SCFDifferentiation.IMPLICIT,
-            fermi_etemp=300.0,
-        )
-    base_smear_cfg = Config.create(
-        method="GFN1-xTB",
-        int_driver=labels.INTDRIVER_PYTORCH,
-        int_level=labels.INTLEVEL_QUADRUPOLE,
-        differentiation=SCFDifferentiation.IMPLICIT,
-        fermi_etemp=300.0,
-    )
-    bypassed_smear_scf = replace(base_smear_cfg.scf)
-    object.__setattr__(bypassed_smear_scf, "strategy", soscf_strat)
-    bypassed_smear_cfg = replace(base_smear_cfg)
-    object.__setattr__(bypassed_smear_cfg, "scf", bypassed_smear_scf)
-    sys_soscf_smear = replace(
-        Model(par=par_gfn1, config=base_smear_cfg).setup(nums_h2),
-        config=bypassed_smear_cfg,
-    )
-    with pytest.raises(
-        ValueError,
-        match="Fermi smearing at nonzero electronic temperature|fixed-occupation",
-    ):
-        can_vmap_system(sys_soscf_smear)
-
-    # Multi-stage and SOSCF (at etemp=0) + alternate response coordinates under IMPLICIT -> LEGACY_COMPOSED
+    # 2. Mixers under IMPLICIT differentiation (including CDIIS in FOCK)
     implicit_cases = [
-        ("broyden-cdiis", CPSCFSettings(variable=None)),
-        (
-            "cdiis-soscf",
-            CPSCFSettings(variable=SCFVariable.POTENTIAL),
-        ),
-        (
-            SCFStrategy((SCFStage(cdiis, SCFVariable.FOCK),)),
-            CPSCFSettings(variable=SCFVariable.POTENTIAL),
-        ),
-        (
-            SCFStrategy((SCFStage(anderson, SCFVariable.POTENTIAL),)),
-            CPSCFSettings(variable=SCFVariable.CHARGE),
-        ),
+        ("broyden", None),
+        (cdiis, SCFVariable.FOCK),
+        (anderson, SCFVariable.POTENTIAL),
     ]
-    for strat, resp_settings in implicit_cases:
+    for mixer_val, var_val in implicit_cases:
         cfg_imp = Config.create(
             method="GFN1-xTB",
             int_driver=labels.INTDRIVER_PYTORCH,
             int_level=labels.INTLEVEL_QUADRUPOLE,
-            strategy=strat,
+            mixer=mixer_val,
+            variable=var_val,
             differentiation=SCFDifferentiation.IMPLICIT,
-            cpscf=resp_settings,
             fermi_etemp=0.0,
             convergence="tight",
         )
         model_imp = Model(par=par_gfn1, config=cfg_imp)
         sys_imp_a = model_imp.setup(nums_h2)
         sys_imp_b = model_imp.setup(nums_h2o)
-        assert not can_vmap_system(sys_imp_a)
         p_a = pos_h2.detach().clone().requires_grad_(True)
         p_b = pos_h2o.detach().clone().requires_grad_(True)
         packed_imp = evaluate_packed_systems((sys_imp_a, sys_imp_b), (p_a, p_b))

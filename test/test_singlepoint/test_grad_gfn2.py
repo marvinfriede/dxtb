@@ -32,14 +32,14 @@ from dxtb._src.exlibs.available import has_libcint
 from dxtb._src.typing import DD, Tensor
 
 from ..conftest import DEVICE
-from ..utils import get_param_module, load_from_tblite_grad, scf_strategy
+from ..utils import get_param_module, load_from_tblite_grad, scf_options
 
 f = Path(__file__).resolve().parent / "refs" / "gfn2"
 
 opts = {
     "maxiter": 50,
     "differentiation": "implicit",
-    "strategy": scf_strategy("anderson", "potential"),
+    **scf_options("anderson", "potential"),
     "verbosity": 0,
 }
 
@@ -47,7 +47,7 @@ opts = {
 def _strategy(differentiation: str):
     """Anderson for unrolled, Broyden for implicit SCF differentiation."""
     converger = "anderson" if differentiation == "unrolled" else "broyden"
-    return scf_strategy(converger, "potential")
+    return scf_options(converger, "potential")
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
@@ -56,9 +56,7 @@ def _strategy(differentiation: str):
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
 @pytest.mark.parametrize("name", ["H2", "H2O", "SiH4"])
 @pytest.mark.parametrize("differentiation", ["implicit", "unrolled"])
-def test_backward(
-    dtype: torch.dtype, name: str, differentiation: str
-) -> None:
+def test_backward(dtype: torch.dtype, name: str, differentiation: str) -> None:
     tol = sqrt(torch.finfo(dtype).eps) * 50  # slightly larger for H2O!
     dd: DD = {"device": DEVICE, "dtype": dtype}
 
@@ -74,7 +72,7 @@ def test_backward(
     options = dict(
         opts,
         **{
-            "strategy": _strategy(differentiation),
+            **_strategy(differentiation),
             "x_atol": 1e-5 if dtype == torch.float else 1e-10,
             "differentiation": differentiation,
         },
@@ -138,7 +136,7 @@ def num_grad(
         opts,
         **{
             "differentiation": differentiation,
-            "strategy": _strategy(differentiation),
+            **_strategy(differentiation),
             "x_atol": 1e-5 if dd["dtype"] == torch.float else 1e-10,
         },
     )

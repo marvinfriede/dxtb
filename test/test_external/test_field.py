@@ -33,7 +33,7 @@ from dxtb._src.typing import DD
 from dxtb.labels import INTLEVEL_DIPOLE
 
 from ..conftest import DEVICE
-from ..utils import get_param_module, scf_strategy
+from ..utils import get_param_module, scf_options
 from .samples import samples
 
 sample_list = ["LiH", "SiH4", "MB16_43_01"]
@@ -42,7 +42,7 @@ opts = {
     "verbosity": 0,
     "maxiter": 50,
     "differentiation": "implicit",
-    "strategy": scf_strategy("anderson", "potential"),
+    **scf_options("anderson", "potential"),
     "int_level": INTLEVEL_DIPOLE,
 }
 

@@ -31,7 +31,7 @@ from dxtb._src.calculators.singlepoint import singlepoint
 from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
-from ..utils import get_param_module, load_from_npz, scf_strategy
+from ..utils import get_param_module, load_from_npz, scf_options
 from .samples import samples
 
 opts = {
@@ -39,7 +39,7 @@ opts = {
     "maxiter": 50,
     "exclude": ["rep", "disp", "hal"],
     "differentiation": "implicit",
-    "strategy": scf_strategy("anderson", "potential"),
+    **scf_options("anderson", "potential"),
 }
 
 ref_grad = np.load("test/test_scf/grad.npz")
@@ -89,7 +89,7 @@ def run_grad_backwards(
         opts,
         **{
             "differentiation": differentiation,
-            "strategy": scf_strategy(
+            **scf_options(
                 "anderson" if differentiation == "unrolled" else "broyden",
                 variable,
             ),

@@ -32,13 +32,8 @@ from torch.func import jacfwd, jacrev, jvp, vmap
 
 import dxtb._src.scf as scf_pkg
 import dxtb._src.scf.data as scf_data
-import dxtb._src.scf.eager as scf_eager
 import dxtb._src.scf.iterator as scf_iterator
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, Calculator, IndexHelper, labels
-from dxtb._src.calculators.batch_implicit import (
-    evaluate_converged_root_batch,
-    prepare_converged_root_batch,
-)
 from dxtb._src.calculators.model import Model, System
 from dxtb._src.calculators.packed_result import evaluate_packed_systems
 from dxtb._src.calculators.singlepoint import (
@@ -93,11 +88,7 @@ def test_dual_index_plumbing_removed_and_single_index_signatures() -> None:
     for fn in (
         setup_scf_inputs,
         solve,
-        scf_eager._prepared_scf_inputs,
-        scf_eager.run_prepared_scf,
-        scf_eager.prepare_system_fixed_trip,
-        scf_eager.run_system_fixed_trip,
-        scf_eager.run_prepared_implicit_scf,
+        scf_iterator.run_system_fixed_trip,
     ):
         param_names = set(inspect.signature(fn).parameters)
         assert "ihelp" in param_names
@@ -119,7 +110,7 @@ def test_single_index_identity_and_single_check_per_evaluation(
         return out
 
     monkeypatch.setattr(scf_data, "setup_scf_inputs", spy_setup)
-    monkeypatch.setattr(scf_eager, "setup_scf_inputs", spy_setup)
+    monkeypatch.setattr(scf_iterator, "setup_scf_inputs", spy_setup)
 
     compat_calls = 0
     orig_compat = System._ihelp_compatible
@@ -230,27 +221,7 @@ def test_single_index_identity_and_single_check_per_evaluation(
     )
     assert len(captured_inputs) == 1
     assert captured_inputs[0].index is standalone_ih
-
-    # Implicit batch prep & evaluation -> scf_inputs.index is system.ihelp
     monkeypatch.undo()
-    imp_cfg = Config.create(
-        method=labels.GFN2_XTB,
-        int_driver=labels.INTDRIVER_PYTORCH,
-        int_level=labels.INTLEVEL_QUADRUPOLE,
-        differentiation="implicit",
-        maxiter=50,
-        x_atol=1.0e-10,
-        x_atol_max=1.0e-10,
-        fermi_etemp=0.0,
-    )
-    imp_sys = Model(par=par, config=imp_cfg).setup(sys_oh2.numbers.clone())
-    batch_pos = torch.stack([pos, pos * 1.02]).requires_grad_(True)
-    prepared = prepare_converged_root_batch(imp_sys, batch_pos.detach())
-    for lane in prepared.lanes:
-        assert lane.inputs.index is imp_sys.ihelp
-    evaluated = evaluate_converged_root_batch(prepared, batch_pos)
-    (grad_b,) = torch.autograd.grad(evaluated.energy.sum(), batch_pos)
-    assert torch.isfinite(grad_b).all()
 
 
 def test_adversarial_system_mutations_transforms_inference_and_compile() -> (
@@ -362,7 +333,7 @@ def test_scf_dynamo_capture_and_post_compile_mutation_guard() -> None:
         exclude=["disp", "rep", "hal"],
         guess=labels.GUESS_SAD,
         fermi_etemp=0.0,
-        strategy="linear",
+        mixer="linear",
         mix_guess=False,
         maxiter=1,
     )
@@ -516,7 +487,7 @@ def test_standalone_scf_without_system_object_and_metadata_guards() -> None:
         IntegralMatrices(hcore=hcore0, overlap=ovlp0),
         h0_0.refocc,
     )
-    assert res0["iterations"] == 0
+    assert int(res0.iterations) == 0
 
     # Standalone GFN2 multipole inputs metadata validation
     par2 = ParamModule(GFN2_XTB, dtype=torch.float64)
@@ -723,7 +694,7 @@ def test_batched_implicit_solve_and_all_interaction_metadata_guards(
     par1 = ParamModule(GFN1_XTB, dtype=torch.float64)
     par2 = ParamModule(GFN2_XTB, dtype=torch.float64)
 
-    # 1. Public tensor-batched implicit solve (batch_mode=1 & batch_mode=2)
+    # 1. Batched Calculator implicit evaluation + single-System solve() guard
     nums_pad = pack([torch.tensor([3, 1]), torch.tensor([8, 1, 1])])
     pos_pad = pack(
         [
@@ -754,63 +725,63 @@ def test_batched_implicit_solve_and_all_interaction_metadata_guards(
             calc_b = Calculator(
                 bnums,
                 m_par,
-                opts={"batch_mode": bmode, "verbosity": 0, "maxiter": 50},
+                opts={
+                    "batch_mode": bmode,
+                    "differentiation": "implicit",
+                    "verbosity": 0,
+                    "maxiter": 60,
+                    "x_atol": 1.0e-10,
+                    "x_atol_max": 1.0e-10,
+                },
                 dtype=torch.float64,
             )
-            ref_res = calc_b.singlepoint(bpos.detach())
+            ref_res = calc_b.singlepoint(bpos)
             assert ref_res.hcore is not None and ref_res.overlap is not None
+            assert ref_res.converged is not None and bool(
+                ref_res.converged.all()
+            )
+            (bgrad,) = torch.autograd.grad(ref_res.energy.sum(), bpos)
+            assert torch.isfinite(bgrad).all()
+            assert float(bgrad.abs().max()) > 0.0
+
             bmats = IntegralMatrices(
-                hcore=ref_res.hcore,
-                overlap=ref_res.overlap,
-                dipole=ref_res.dipole_integrals,
-                quadrupole=ref_res.quadrupole_integrals,
+                hcore=ref_res.hcore.detach(),
+                overlap=ref_res.overlap.detach(),
+                dipole=(
+                    None
+                    if ref_res.dipole_integrals is None
+                    else ref_res.dipole_integrals.detach()
+                ),
+                quadrupole=(
+                    None
+                    if ref_res.quadrupole_integrals is None
+                    else ref_res.quadrupole_integrals.detach()
+                ),
             )
             bh0 = setup_h0(bnums, m_par, calc_b.ihelp, dtype=torch.float64)
             bicache = calc_b.interactions.get_cache(
-                numbers=bnums, positions=bpos, ihelp=calc_b.ihelp
+                numbers=bnums, positions=bpos.detach(), ihelp=calc_b.ihelp
             )
             bcfg = ConfigSCF.create(
                 method=m_lbl,
                 differentiation="implicit",
                 maxiter=60,
-                x_atol=1.0e-10,
-                x_atol_max=1.0e-10,
             )
-            seen_inputs: list[SCFInputs] = []
-            orig_setup = scf_eager.setup_scf_inputs
-            monkeypatch.setattr(
-                scf_eager,
-                "setup_scf_inputs",
-                lambda *a, **kw: (
-                    seen_inputs.append(out := orig_setup(*a, **kw)) or out
-                ),
-            )
-            bsolved = solve(
-                bnums,
-                bpos,
-                chrg_pad,
-                None,
-                calc_b.interactions,
-                bicache,
-                calc_b.ihelp,
-                bcfg,
-                bmats,
-                bh0.refocc,
-            )
-            monkeypatch.undo()
-            assert len(seen_inputs) == 1
-            assert seen_inputs[0].index is calc_b.ihelp
-            assert bool(bsolved.converged)
-            assert ref_res.scf is not None
-            torch.testing.assert_close(
-                bsolved.energy.sum(-1),
-                ref_res.scf.sum(-1),
-                atol=1e-8,
-                rtol=1e-8,
-            )
-            (bgrad,) = torch.autograd.grad(bsolved.energy.sum(), bpos)
-            assert torch.isfinite(bgrad).all()
-            assert float(bgrad.abs().max()) > 0.0
+            with pytest.raises(
+                NotImplementedError, match="single-System SCF only"
+            ):
+                solve(
+                    bnums,
+                    bpos.detach(),
+                    chrg_pad,
+                    None,
+                    calc_b.interactions,
+                    bicache,
+                    calc_b.ihelp,
+                    bcfg,
+                    bmats,
+                    bh0.refocc,
+                )
 
     # 2. Upfront guards in standalone solve() and GFN0 solve_nonselfconsistent()
     nums_h2o = torch.tensor([8, 1, 1], dtype=torch.int64)
@@ -1184,7 +1155,9 @@ def _standalone_h2o_bundle(method_label: int, dtype: torch.dtype) -> tuple[
         )
         ilist = calc.interactions
         icache = ilist.get_cache(numbers=nums, positions=pos, ihelp=ihelp)
-        cfg = ConfigSCF.create(method=method_label, maxiter=40)
+        cfg = ConfigSCF.create(
+            method=method_label, differentiation="unrolled", maxiter=40
+        )
     cfg = replace(cfg, fermi=replace(cfg.fermi, etemp=300.0))
     return nums, pos, ilist, icache, ihelp, cfg, mats, h0.refocc
 
@@ -1235,11 +1208,7 @@ def test_standalone_solve_charge_spin_dtypes_and_autograd() -> None:
                     mats,
                     refocc,
                 )
-                e_ref = (
-                    out_ref["energy"]
-                    if isinstance(out_ref, dict)
-                    else out_ref.energy
-                )
+                e_ref = out_ref.energy
                 ref_energies[dt] = e_ref.detach()
                 ref_chrg_grads[dt] = torch.autograd.grad(e_ref.sum(), c_ref)[0]
 
@@ -1265,7 +1234,7 @@ def test_standalone_solve_charge_spin_dtypes_and_autograd() -> None:
                     mats,
                     refocc,
                 )
-                energy = out["energy"] if isinstance(out, dict) else out.energy
+                energy = out.energy
                 assert energy.dtype is calc_dt
                 tol = 0.0 if chrg_dt == calc_dt else 1e-6
                 torch.testing.assert_close(
@@ -1429,9 +1398,9 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
         bmats0,
         bh0_0.refocc,
     )
-    assert isinstance(out_b0, dict)
+    assert not isinstance(out_b0, dict)
     torch.testing.assert_close(
-        out_b0["energy"].sum(), sp_b0.scf.sum(), atol=1e-12, rtol=1e-12
+        out_b0.energy.sum(), sp_b0.scf.sum(), atol=1e-12, rtol=1e-12
     )
     with pytest.raises(ValueError, match="shape"):
         solve(
@@ -1486,12 +1455,12 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
             mats0,
             refocc0,
         )
-        assert isinstance(res, dict)
-        return res["energy"].sum()
+        assert not isinstance(res, dict)
+        return res.energy.sum()
 
     def eval_gfn1_fixed_trip(c_in: Tensor, s_in: Tensor) -> Tensor:
         cfg_sad = replace(cfg, guess=labels.GUESS_SAD, maxiter=15)
-        res_ft = scf_eager.run_system_fixed_trip(
+        res_ft = scf_iterator.run_system_fixed_trip(
             nums, pos, c_in, s_in, ilist, icache, ihelp, cfg_sad, mats, refocc
         )
         assert not isinstance(res_ft, dict)
@@ -1525,8 +1494,8 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
             mats0,
             refocc0,
         )
-        assert isinstance(res, dict)
-        return res["energy"].sum()
+        assert not isinstance(res, dict)
+        return res.energy.sum()
 
     g_rev = jacrev(eval_c)(c0)
     g_fwd = jacfwd(eval_c)(c0)

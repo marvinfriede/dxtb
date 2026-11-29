@@ -32,7 +32,7 @@ from dxtb._src.typing import DD, Tensor
 from dxtb.labels import INTLEVEL_DIPOLE
 
 from ..conftest import DEVICE
-from ..utils import scf_strategy
+from ..utils import scf_options
 from .samples import samples
 
 slist = ["LiH"]
@@ -42,7 +42,7 @@ slist_large = ["PbH4-BiH3", "MB16_43_01", "LYS_xao"]
 opts = {
     "int_level": INTLEVEL_DIPOLE,
     "maxiter": 100,
-    "strategy": scf_strategy("anderson"),
+    **scf_options("anderson"),
     "differentiation": "unrolled",
     "verbosity": 0,
     "x_atol": 1e-10,

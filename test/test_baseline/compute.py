@@ -66,7 +66,7 @@ METHODS = {"gfn1": GFN1_XTB, "gfn2": GFN2_XTB}
 DRIVERS = ("libcint", "pytorch")
 
 SCF_OPTIONS: dict[str, Any] = {
-    "strategy": "anderson",
+    "mixer": "anderson",
     "differentiation": "unrolled",
     "maxiter": 300,
     "x_atol": 1e-10,

@@ -46,7 +46,8 @@ DEVICE = torch.device("cpu")
 _SETTINGS = {
     "int_driver": labels.INTDRIVER_PYTORCH,
     "int_level": labels.INTLEVEL_QUADRUPOLE,
-    "strategy": "linear",
+    "differentiation": "unrolled",
+    "mixer": "linear",
     "maxiter": 12,
     "damp": 0.3,
     "fermi_etemp": 0.0,
@@ -79,16 +80,9 @@ def _geometry(numbers: tuple[int, ...], variant: int = 0) -> torch.Tensor:
     return torch.tensor(coordinates[numbers][variant], dtype=DTYPE)
 
 
-def _gfn2_fock_anderson() -> scf.SCFStrategy:
-    """Build the single-stage Fock strategy supported by packed GFN2."""
-    return scf.SCFStrategy(
-        (
-            scf.SCFStage(
-                scf.AndersonConverger(scf.AndersonConvergerSettings()),
-                variable=scf.SCFVariable.FOCK,
-            ),
-        )
-    )
+def _gfn2_fock_anderson() -> dict[str, object]:
+    """Build the Fock Anderson options supported by packed GFN2."""
+    return {"mixer": "anderson", "variable": scf.SCFVariable.FOCK}
 
 
 def _pad_public_inputs(
@@ -193,8 +187,6 @@ def _assert_packed_serial_parity(
         if physical.converged is not None:
             assert public.converged is not None
             assert bool(public.converged[lane]) == bool(physical.converged)
-        if physical.status is not None:
-            assert public.status is not None
     for lane, (physical, system, composition) in enumerate(
         zip(serial, systems, compositions)
     ):
@@ -251,7 +243,6 @@ def _assert_packed_serial_parity(
             atol=2.0e-9,
             rtol=2.0e-9,
         )
-        assert physical.status is not None
 
 
 @pytest.mark.parametrize(
@@ -363,7 +354,7 @@ def test_public_gfn2_packed_fock_matches_serial() -> None:
     """The legacy GFN2 Fock policy preserves physical packed values."""
     compositions = ((1, 1), (8, 1, 1))
     source_positions = tuple(_geometry(numbers) for numbers in compositions)
-    settings = _SETTINGS | {"strategy": _gfn2_fock_anderson()}
+    settings = _SETTINGS | _gfn2_fock_anderson()
     param, systems, serial = _serial_references(
         labels.GFN2_XTB,
         compositions,
@@ -466,19 +457,13 @@ def test_packed_gfn2_rejects_nonfock_strategy_without_substitution(
     from dxtb._src.calculators.lane_evaluation import can_vmap_system
     from dxtb._src.calculators.packed_result import evaluate_packed_systems
 
-    strategy = scf.SCFStrategy(
-        (
-            scf.SCFStage(
-                scf.AndersonConverger(scf.AndersonConvergerSettings()),
-                variable=variable,
-            ),
-        )
-    )
     config = Config.create(
         method=labels.GFN2_XTB,
         int_driver=labels.INTDRIVER_PYTORCH,
         int_level=labels.INTLEVEL_QUADRUPOLE,
-        strategy=strategy,
+        differentiation="unrolled",
+        mixer="anderson",
+        variable=variable,
         maxiter=12,
         fermi_etemp=0.0,
     )
@@ -488,7 +473,7 @@ def test_packed_gfn2_rejects_nonfock_strategy_without_substitution(
     sys_h2o = model.setup(torch.tensor([8, 1, 1], dtype=torch.int64))
     assert can_vmap_system(sys_h2)
     assert can_vmap_system(sys_h2o)
-    assert sys_h2.config.scf.strategy.stages[0].variable is variable
+    assert sys_h2.config.scf.variable is variable
 
     pos_h2 = _geometry((1, 1), 0)
     pos_h2o = _geometry((8, 1, 1), 0)
@@ -519,7 +504,9 @@ def test_packed_gfn2_rejects_nonfock_strategy_without_substitution(
             "method": labels.GFN2_XTB,
             "int_driver": labels.INTDRIVER_PYTORCH,
             "int_level": labels.INTLEVEL_QUADRUPOLE,
-            "strategy": strategy,
+            "differentiation": "unrolled",
+            "mixer": "anderson",
+            "variable": variable,
             "maxiter": 12,
             "fermi_etemp": 0.0,
             "verbosity": 0,
@@ -547,7 +534,8 @@ def test_public_packed_gfn2_fock_route_has_no_nonfock_warning() -> None:
             "method": labels.GFN2_XTB,
             "int_driver": labels.INTDRIVER_LIBCINT,
             "int_level": labels.INTLEVEL_QUADRUPOLE,
-            "strategy": _gfn2_fock_anderson(),
+            "differentiation": "unrolled",
+            **_gfn2_fock_anderson(),
             "maxiter": 2,
             "verbosity": 0,
         },
@@ -584,7 +572,7 @@ try:
             "method": labels.GFN1_XTB,
             "int_driver": "libcint",
             "int_level": labels.INTLEVEL_QUADRUPOLE,
-            "strategy": "linear",
+            "mixer": "linear",
             "maxiter": 2,
             "verbosity": 0,
         },
@@ -645,9 +633,9 @@ def test_pack_system_results_and_evaluate_packed_systems_parity(
         dtype=DTYPE,
         requires_grad=True,
     )
-    extra_settings = {"maxiter": 100, "convergence": "tight"}
+    extra_settings: dict[str, object] = {"maxiter": 100, "convergence": "tight"}
     if method == labels.GFN2_XTB:
-        extra_settings["strategy"] = _gfn2_fock_anderson()
+        extra_settings.update(_gfn2_fock_anderson())
     param, systems, serial = _serial_references(
         method,
         compositions,
@@ -705,9 +693,6 @@ def test_pack_system_results_and_evaluate_packed_systems_parity(
     assert packed_functional.converged.shape == (3,)
     assert packed_functional.residual is not None
     assert packed_functional.residual.shape[0] == 3
-    assert packed_functional.status is not None
-    assert packed_functional.status.trajectory_failure.shape == (3,)
-    assert packed_functional.status.final_failure.shape == (3,)
 
     # Direct pack_system_results on serial results matches packed_functional
     repacked_serial = pack_system_results(serial)
@@ -758,7 +743,7 @@ def test_evaluate_packed_systems_mixed_methods_and_independent_routes() -> None:
     cfg_gfn1_mapped = Config.create(method=labels.GFN1_XTB, **_SETTINGS)
     cfg_gfn2_mapped = Config.create(
         method=labels.GFN2_XTB,
-        **(_SETTINGS | {"strategy": _gfn2_fock_anderson()}),
+        **(_SETTINGS | _gfn2_fock_anderson()),
     )
     cfg_gfn1_legacy = Config.create(
         method=labels.GFN1_XTB,
@@ -783,7 +768,7 @@ def test_evaluate_packed_systems_mixed_methods_and_independent_routes() -> None:
     ).setup(torch.tensor([1, 1, 1], dtype=torch.int64))
 
     assert can_vmap_system(sys0)
-    assert not can_vmap_system(sys1)
+    assert can_vmap_system(sys1)
     assert can_vmap_system(sys2)
 
     systems = (sys0, sys1, sys2)
@@ -810,15 +795,12 @@ def test_evaluate_packed_systems_mixed_methods_and_independent_routes() -> None:
     # Default S13 GFN2 strategy (Anderson/Potential) executes on MAPPED without Fock substitution
     cfg_gfn2_default = Config.create(
         method=labels.GFN2_XTB,
-        **(_SETTINGS | {"strategy": "anderson"}),
+        **(_SETTINGS | {"mixer": "anderson"}),
     )
     sys_gfn2_default = Model(
         par=param_gfn2, config=cfg_gfn2_default, auto_int_level=False
     ).setup(torch.tensor([1, 1], dtype=torch.int64))
-    assert (
-        sys_gfn2_default.config.scf.strategy.stages[0].variable
-        is scf.SCFVariable.POTENTIAL
-    )
+    assert sys_gfn2_default.config.scf.variable is scf.SCFVariable.POTENTIAL
     assert can_vmap_system(sys_gfn2_default)
     OutputHandler.clear_warnings()
     packed_gfn2_def = evaluate_packed_systems(
@@ -1104,14 +1086,13 @@ def test_packed_classical_multiplicity_and_gradients() -> None:
 def test_packed_options_charge_spin_and_unknown_kwargs_contract() -> None:
     """Verify unknown kwargs, charge/spin normalization, parity, and capacity rules."""
     from dxtb._src.calculators.packed_result import evaluate_packed_systems
-    from dxtb._src.scf.status import SCFFailureCode
 
     param_gfn1 = ParamModule(GFN1_XTB, device=DEVICE, dtype=DTYPE)
     param_gfn2 = ParamModule(GFN2_XTB, device=DEVICE, dtype=DTYPE)
     cfg1 = Config.create(method=labels.GFN1_XTB, **_SETTINGS)
     cfg2 = Config.create(
         method=labels.GFN2_XTB,
-        **(_SETTINGS | {"strategy": _gfn2_fock_anderson()}),
+        **(_SETTINGS | _gfn2_fock_anderson()),
     )
     sys_h2 = Model(par=param_gfn1, config=cfg1, auto_int_level=False).setup(
         torch.tensor([1, 1], dtype=torch.int64)
@@ -1207,7 +1188,7 @@ def test_packed_options_charge_spin_and_unknown_kwargs_contract() -> None:
             _SETTINGS
             | {
                 "fermi_etemp": 300.0,
-                "strategy": "anderson",
+                "mixer": "anderson",
                 "maxiter": 30,
             }
         ),
@@ -1222,21 +1203,9 @@ def test_packed_options_charge_spin_and_unknown_kwargs_contract() -> None:
         chrg=(0.0, -7.0),
         spin=(0.0, 1.0),
     )
-    assert res_too_many.status is not None
-    assert int(res_too_many.status.trajectory_failure[0].item()) == int(
-        SCFFailureCode.NONE
-    )
-    assert int(res_too_many.status.final_failure[0].item()) == int(
-        SCFFailureCode.NONE
-    )
-    assert int(res_too_many.status.trajectory_failure[1].item()) == int(
-        SCFFailureCode.TOO_MANY_ELECTRONS
-    )
-    assert int(res_too_many.status.final_failure[1].item()) == int(
-        SCFFailureCode.TOO_MANY_ELECTRONS
-    )
     assert res_too_many.converged is not None
     assert bool(res_too_many.converged[0])
+    assert not bool(res_too_many.converged[1])
 
     with pytest.raises(ValueError, match="exceeds the number of orbitals"):
         evaluate_packed_systems(
@@ -1265,7 +1234,7 @@ def test_complete_packed_result_adapter_all_fields_and_model_param_gradients() -
         **(
             _SETTINGS
             | {
-                "strategy": _gfn2_fock_anderson(),
+                **_gfn2_fock_anderson(),
                 "fermi_etemp": 300.0,
             }
         ),
@@ -1331,7 +1300,6 @@ def test_complete_packed_result_adapter_all_fields_and_model_param_gradients() -
         "quadrupole_integrals",
         "converged",
         "residual",
-        "status",
     }
     assert {f.name for f in fields(Result)} == expected_fields
     for fname in expected_fields:

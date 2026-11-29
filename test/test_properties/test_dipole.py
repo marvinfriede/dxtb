@@ -32,7 +32,7 @@ from dxtb._src.typing import DD, Tensor
 from dxtb.labels import INTLEVEL_DIPOLE
 
 from ..conftest import DEVICE
-from ..utils import get_param_module, scf_strategy
+from ..utils import get_param_module, scf_options
 from .samples import samples
 
 slist = ["LiH"]
@@ -42,7 +42,7 @@ slist_large = ["PbH4-BiH3", "MB16_43_01", "LYS_xao", "C60"]
 opts = {
     "int_level": INTLEVEL_DIPOLE,
     "maxiter": 100,
-    "strategy": scf_strategy("anderson"),
+    **scf_options("anderson"),
     "differentiation": "unrolled",
     "verbosity": 0,
     "x_atol": 1.0e-10,
@@ -251,7 +251,7 @@ def test_batch_settings(
     # required for autodiff of energy w.r.t. efield
     field_vector.requires_grad_(True)
 
-    options = dict(opts, strategy=scf_strategy(converger, variable))
+    options = dict(opts, **scf_options(converger, variable))
     calc = Calculator(
         numbers,
         get_param_module("gfn1", **dd),
@@ -301,7 +301,7 @@ def test_batch_unconverged(dtype: torch.dtype, name1: str, name2: str) -> None:
     field_vector.requires_grad_(True)
 
     # with 5 iterations, both do not converge, but pass the test
-    options = dict(opts, maxiter=5, strategy=scf_strategy("linear"))
+    options = dict(opts, maxiter=5, **scf_options("linear"))
 
     calc = Calculator(
         numbers,

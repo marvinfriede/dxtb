@@ -22,8 +22,8 @@ from dataclasses import replace
 
 import pytest
 import torch
-from tad_mctc.tree import child
 from tad_mctc.exceptions import DeviceError, DtypeError
+from tad_mctc.tree import child
 from torch.func import jacfwd, jacrev, jvp, vmap
 from torch.utils._python_dispatch import TorchDispatchMode
 
@@ -36,7 +36,7 @@ from dxtb._src.param import ParamModule
 from dxtb.config import Config
 
 from ..molecules import mols
-from ..utils import scf_strategy
+from ..utils import scf_options
 
 
 class _MapCloneCounter(TorchDispatchMode):
@@ -57,6 +57,7 @@ class _MapCloneCounter(TorchDispatchMode):
 def _model(dtype: torch.dtype = torch.float64) -> Model:
     config = Config.create(
         int_driver=labels.INTDRIVER_PYTORCH,
+        differentiation="unrolled",
         maxiter=6,
         fermi_etemp=0.0,
     )
@@ -223,9 +224,7 @@ def test_interaction_descriptors_feed_functional_preparation(
     method: str, method_label: int
 ) -> None:
     """Exact setup descriptors supply the existing functional entry schema."""
-    from dxtb._src.scf.interactions import (
-        prepare_scf_interactions,
-    )
+    from dxtb._src.scf.data import InteractionEntry
 
     numbers = torch.tensor([1, 1])
     positions = torch.tensor(
@@ -264,14 +263,12 @@ def test_interaction_descriptors_feed_functional_preparation(
     assert data.scf_kinds == {
         term.label: term.kind for term in core.interaction_terms
     }
-    prepared = prepare_scf_interactions(
-        system.interactions,
-        data,
-        numbers,
-        kind_by_label=data.scf_kinds,
+    entries = tuple(
+        InteractionEntry(component=comp, cache=data[comp.label])
+        for comp in system.interactions.components
     )
-    assert tuple(entry.kind for entry in prepared.entries) == tuple(
-        term.kind for term in core.interaction_terms
+    assert tuple(e.component.label for e in entries) == tuple(
+        term.label for term in core.interaction_terms
     )
 
 
@@ -795,7 +792,7 @@ def test_singlepoint_reuses_captured_scf_index(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Eligible System SCF inputs reuse the active core map Node."""
-    from dxtb._src.scf import eager
+    from dxtb._src.scf import iterator as scf_iterator
 
     system = _model().setup(torch.tensor([1, 1]))
     assert system.integral_setup is not None
@@ -803,7 +800,7 @@ def test_singlepoint_reuses_captured_scf_index(
     assert system.exact_core is not None
     expected_index = system.exact_core.index
     assert expected_index is system.ihelp
-    original = eager.setup_scf_inputs
+    original = scf_iterator.setup_scf_inputs
     index_type = IndexHelper
     constructions = 0
     prepared = []
@@ -819,7 +816,7 @@ def test_singlepoint_reuses_captured_scf_index(
         prepared.append(result)
         return result
 
-    monkeypatch.setattr(eager, "setup_scf_inputs", record)
+    monkeypatch.setattr(scf_iterator, "setup_scf_inputs", record)
     monkeypatch.setattr(index_type, "__init__", count_init)
     positions = torch.tensor(
         [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], dtype=torch.float64
@@ -841,14 +838,14 @@ def test_implicit_singlepoint_reuses_captured_scf_index(
     """The implicit physical-root route receives the same captured map."""
     from dataclasses import replace
 
-    from dxtb._src.scf import eager
+    from dxtb._src.scf import iterator as scf_iterator
     from dxtb.config import ConfigSCF
 
     system = _model().setup(torch.tensor([1, 1]))
     scf = ConfigSCF.create(
         method=system.config.scf.method,
         differentiation="implicit",
-        strategy=scf_strategy("linear"),
+        **scf_options("linear"),
         maxiter=100,
         x_atol=1.0e-12,
         x_atol_max=1.0e-12,
@@ -866,7 +863,7 @@ def test_implicit_singlepoint_reuses_captured_scf_index(
     assert system.exact_core is not None
     expected_index = system.exact_core.index
     assert expected_index is system.ihelp
-    original = eager.setup_scf_inputs
+    original = scf_iterator.setup_scf_inputs
     prepared = []
 
     def record(*args, **kwargs):
@@ -874,14 +871,13 @@ def test_implicit_singlepoint_reuses_captured_scf_index(
         prepared.append(result)
         return result
 
-    monkeypatch.setattr(eager, "setup_scf_inputs", record)
+    monkeypatch.setattr(scf_iterator, "setup_scf_inputs", record)
     positions = torch.tensor(
         [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], dtype=torch.float64
     )
     result = singlepoint(system, positions)
     assert result.converged is not None and bool(result.converged)
     assert result.residual is not None
-    assert result.status is not None
     assert len(prepared) == 1
     assert prepared[0].index is expected_index
 
@@ -969,7 +965,7 @@ def test_scf_orbital_mask_and_conditioning_keep_indexhelper_padding() -> None:
     """The captured reduction maps do not replace padding-aware mask setup."""
     from test.test_scf.test_map import _prepare_case
 
-    from dxtb._src.scf.data import _symmetric_inverse_sqrt
+    from dxtb._src.scf.data import symmetric_inverse_sqrt
 
     case = _prepare_case(GFN1_XTB, sample_name="SiH4")
     expected_mask = case.system.ihelp.spread_shell_to_orbital(
@@ -980,7 +976,7 @@ def test_scf_orbital_mask_and_conditioning_keep_indexhelper_padding() -> None:
     conditioned_overlap = case.integrals.overlap + torch.diag_embed(
         padding_diagonal
     )
-    expected_inverse = _symmetric_inverse_sqrt(conditioned_overlap)
+    expected_inverse = symmetric_inverse_sqrt(conditioned_overlap)
     torch.testing.assert_close(case.inputs.inverse_cholesky, expected_inverse)
 
 
@@ -1243,7 +1239,7 @@ def test_system_ihelp_replacement_and_structural_consistency(
     """Equivalent IndexHelper replacement preserves core reuse; incompatible replacements fail early."""
     from dxtb._src.calculators.lane_evaluation import can_vmap_system
     from dxtb._src.calculators.packed_result import evaluate_packed_systems
-    from dxtb._src.scf import eager as scf_eager
+    from dxtb._src.scf import iterator as scf_iterator
 
     model = _model()
     numbers = mols["H2O"]["numbers"].to(device="cpu")
@@ -1262,14 +1258,14 @@ def test_system_ihelp_replacement_and_structural_consistency(
     assert can_vmap_system(equiv_system) is True
 
     prepared_inputs = []
-    orig_setup_scf_inputs = scf_eager.setup_scf_inputs
+    orig_setup_scf_inputs = scf_iterator.setup_scf_inputs
 
     def record_scf_inputs(*args, **kwargs):
         res = orig_setup_scf_inputs(*args, **kwargs)
         prepared_inputs.append(res)
         return res
 
-    monkeypatch.setattr(scf_eager, "setup_scf_inputs", record_scf_inputs)
+    monkeypatch.setattr(scf_iterator, "setup_scf_inputs", record_scf_inputs)
 
     pos_orig = positions.clone().requires_grad_(True)
     pos_equiv = positions.clone().requires_grad_(True)
@@ -1396,7 +1392,11 @@ def test_system_numbers_replacement_and_in_place_mutation_detected() -> None:
 
     model = Model(
         par=ParamModule(GFN1_XTB, dtype=torch.float64),
-        config=Config.create(int_driver=labels.INTDRIVER_PYTORCH, maxiter=6),
+        config=Config.create(
+            int_driver=labels.INTDRIVER_PYTORCH,
+            differentiation="unrolled",
+            maxiter=6,
+        ),
     )
     n2_numbers = torch.tensor([7, 7])
     positions = torch.tensor(
@@ -1476,6 +1476,7 @@ def test_pair_plan_and_foreign_pytorch_backend_mutation_guards() -> None:
         config=Config.create(
             method=labels.GFN2_XTB,
             int_driver=labels.INTDRIVER_PYTORCH,
+            differentiation="unrolled",
             maxiter=6,
         ),
     )
@@ -1558,6 +1559,7 @@ def test_libcint_structural_safeguards_mutations_and_padded_unsorted() -> None:
         config=Config.create(
             method=labels.GFN2_XTB,
             int_driver=labels.INTDRIVER_LIBCINT,
+            differentiation="unrolled",
             maxiter=8,
         ),
     )
@@ -1730,7 +1732,12 @@ def test_exact_core_conversions_stacking_and_zero_sync_fast_path(
             numbers.clone(),
             GFN2_XTB,
             dtype=torch.float64,
-            opts={"verbosity": 0, "int_driver": driver, "maxiter": 8},
+            opts={
+                "verbosity": 0,
+                "int_driver": driver,
+                "differentiation": "unrolled",
+                "maxiter": 8,
+            },
         )
         system = calc.system
         assert system.exact_core is not None
@@ -1823,7 +1830,10 @@ def test_exact_core_conversions_stacking_and_zero_sync_fast_path(
         model = Model(
             par=ParamModule(GFN1_XTB, dtype=torch.float64),
             config=Config.create(
-                method=labels.GFN1_XTB, int_driver=driver, maxiter=6
+                method=labels.GFN1_XTB,
+                int_driver=driver,
+                differentiation="unrolled",
+                maxiter=6,
             ),
         )
         c2_core = model.setup(torch.tensor([6, 6])).exact_core
@@ -1867,9 +1877,6 @@ def test_reviewer_adversarial_tampering_compile_and_dtype_guards(
     """Verify tampering guards across eval dtype conversion, H0, PairPlan dtypes, and Dynamo."""
     from torch.utils._pytree import tree_flatten, tree_unflatten
 
-    from dxtb._src.calculators.batch_implicit import (
-        _validate_system_and_positions,
-    )
     from dxtb._src.calculators.types.base import (
         _convert_eval_system_dtype,
         _convert_system_dtype,
@@ -1884,6 +1891,7 @@ def test_reviewer_adversarial_tampering_compile_and_dtype_guards(
         config=Config.create(
             method=labels.GFN2_XTB,
             int_driver=labels.INTDRIVER_PYTORCH,
+            differentiation="unrolled",
             maxiter=8,
         ),
     )
@@ -1961,6 +1969,7 @@ def test_reviewer_adversarial_tampering_compile_and_dtype_guards(
         config=Config.create(
             method=labels.GFN1_XTB,
             int_driver=labels.INTDRIVER_PYTORCH,
+            differentiation="unrolled",
             maxiter=8,
         ),
     )
@@ -2068,16 +2077,7 @@ def test_reviewer_adversarial_tampering_compile_and_dtype_guards(
     assert ih_eq_calls == 1
     assert tensor_eq_calls == 1
 
-    # 5. [MAJOR-3] batch_implicit checks positions device before fallback ihelp ValueError.
-    with pytest.raises(DeviceError, match="Device mismatch"):
-        _validate_system_and_positions(
-            corrupted_ihelp,
-            positions.unsqueeze(0).to(device="meta"),
-            None,
-            None,
-        )
-
-    # 6. [BLOCKER-3] torch.compile preserves structural-tampering rejection & core deactivation.
+    # 5. [BLOCKER-3] torch.compile preserves structural-tampering rejection & core deactivation.
     if torch._dynamo.is_dynamo_supported():
         from dxtb._src.calculators.singlepoint import build_integral_matrices
 
@@ -2100,9 +2100,10 @@ def test_reviewer_adversarial_tampering_compile_and_dtype_guards(
 
         def eval_intact_compiled(p: Tensor) -> Tensor:
             """Validate System and evaluate overlap under torch.compile."""
-            _validate_system_and_positions(
-                compile_sys, p.unsqueeze(0), None, None
-            )
+            if not compile_sys._ihelp_compatible():
+                raise ValueError(
+                    "System IndexHelper is incompatible with the captured System setup."
+                )
             assert compile_sys._active_exact_core() is compile_sys.exact_core
             assert compile_sys.integral_setup is not None
             assert compile_sys.h0_setup is not None
@@ -2139,9 +2140,10 @@ def test_reviewer_adversarial_tampering_compile_and_dtype_guards(
 
         def eval_corrupted_ihelp(p: Tensor) -> Tensor:
             """Validate tampered System under torch.compile."""
-            _validate_system_and_positions(
-                corrupted_no_core, p.unsqueeze(0), None, None
-            )
+            if not corrupted_no_core._ihelp_compatible():
+                raise ValueError(
+                    "System IndexHelper is incompatible with the captured System setup."
+                )
             return p * 2.0
 
         compiled_bad = torch.compile(eval_corrupted_ihelp, backend="aot_eager")

@@ -20,38 +20,32 @@ from dxtb._src.scf.cdiis import (
     _solve_pulay_coefficients,
 )
 from dxtb._src.scf.converger import SCFConvergerContext
-from dxtb._src.scf.problem import (
-    SCFPhysicalState,
-    SCFProblem,
-    SCFVariable,
-)
+from dxtb._src.scf.data import SCFStep
+from dxtb._src.scf.map import fock_initial_guess
+from dxtb._src.scf.problem import SCFProblem, SCFVariable
 from dxtb._src.scf.solver import (
     SCFSolverSettings,
     _solve_map,
     solve_scf_problem,
 )
-from dxtb._src.scf.stationarity import (
-    ao_stationarity_matrix,
-    orthogonalized_stationarity_matrix,
-)
-from dxtb._src.scf.strategy import SCFStage, SCFStrategy
 
 
 def _physical_fock_case(
     *, dtype: torch.dtype = torch.float64
-) -> tuple[SCFProblem, SCFPhysicalState]:
+) -> tuple[SCFProblem, torch.Tensor, SCFStep]:
     """Construct an independent H2O/GFN2 Fock observation."""
     case = _prepare_case(GFN2_XTB, sample_name="H2O", dtype=dtype)
-    from dxtb._src.scf import fock_initial_guess, unpack_charges
+    from dxtb._src.scf import unpack_charges
 
     charges = unpack_charges(case.x, case.inputs.charge_layout)
     initial = fock_initial_guess(charges, case.inputs)
     problem = SCFProblem(case.inputs, SCFVariable.FOCK)
-    return problem, problem.evaluate(initial)
+    x = problem.project_state(initial)
+    return problem, x, problem.map(x)
 
 
 def _context(
-    physical: SCFPhysicalState,
+    x: torch.Tensor,
     proposal_x: torch.Tensor,
     *,
     active: bool = True,
@@ -60,8 +54,8 @@ def _context(
     """Create a single transition context for method-level tests."""
     return SCFConvergerContext(
         step=1,
-        transition_active=torch.tensor(active, device=physical.x.device),
-        damp=physical.x.new_tensor(damp),
+        transition_active=torch.tensor(active, device=x.device),
+        damp=x.new_tensor(damp),
         proposal_x=proposal_x,
     )
 
@@ -90,38 +84,39 @@ def _pulay_state(
 
 def test_cdiis_stores_fresh_mapped_fock_commutator() -> None:
     """CDIIS stores the projected fresh Fock and orthogonalized error."""
-    problem, physical = _physical_fock_case()
-    fresh = physical.map_result.mapped_x
-    rebuilt = problem.rebuild_hamiltonian(physical.map_result.spectral.charges)
+    problem, x, step = _physical_fock_case()
+    fresh = step.mapped_x
+    rebuilt = fock_initial_guess(step.charges, problem.inputs)
     torch.testing.assert_close(fresh, rebuilt, rtol=0.0, atol=2.0e-14)
 
     proposal = CDIISConverger().propose(
-        problem, physical, None, _context(physical, fresh)
+        problem, x, step, None, _context(x, fresh)
     )
     assert isinstance(proposal.state, CDIISState)
     state = proposal.state
-    expected_ao = ao_stationarity_matrix(
-        fresh,
-        physical.map_result.spectral.density,
-        problem.inputs.integrals.overlap,
-        problem.inputs.orbital_mask,
-    )
-    expected_error = orthogonalized_stationarity_matrix(
-        expected_ao,
-        problem.inputs.inverse_cholesky,
-        problem.inputs.orbital_mask,
-    )
+    density = step.density
+    overlap = problem.inputs.integrals.overlap
+    if density.ndim == overlap.ndim + 1:
+        density = density.sum(dim=-3)
+    expected_ao = fresh @ density @ overlap - overlap @ density @ fresh
+    inv_chol = problem.inputs.inverse_cholesky
+    expected_error = inv_chol.mT @ expected_ao @ inv_chol
+    if problem.inputs.orbital_mask is not None:
+        mask_2d = problem.inputs.orbital_mask.unsqueeze(
+            -1
+        ) & problem.inputs.orbital_mask.unsqueeze(-2)
+        expected_error = torch.where(
+            mask_2d, expected_error, torch.zeros_like(expected_error)
+        )
     torch.testing.assert_close(state.fock_history[0], fresh)
     torch.testing.assert_close(state.error_history[0], expected_error)
-    torch.testing.assert_close(
-        proposal.x, physical.x + 0.5 * (fresh - physical.x)
-    )
+    torch.testing.assert_close(proposal.x, x + 0.5 * (fresh - x))
     assert int(state.history_count) == 1
     assert not bool(state.last_solve_ok)
 
 
-def test_cdiis_reaches_an_s2_certified_fock_root() -> None:
-    """Standalone Fock CDIIS uses the shared physical convergence gate."""
+def test_cdiis_reaches_converged_fock_root() -> None:
+    """Standalone Fock CDIIS converges using standard residual tolerances."""
     case = _prepare_case(GFN2_XTB, sample_name="H2O")
     from dxtb._src.scf import fock_initial_guess, unpack_charges
 
@@ -138,19 +133,14 @@ def test_cdiis_reaches_an_s2_certified_fock_root() -> None:
             x_atol=1.0e-8,
             x_atol_max=1.0e-8,
         ),
-        SCFStrategy((SCFStage(CDIISConverger()),)),
+        CDIISConverger(),
     )
     assert bool(outcome.converged)
-    assert outcome.diagnostics is not None
-    assert outcome.diagnostics.certification is not None
-    assert bool(outcome.diagnostics.certification.result.certified)
 
 
-def test_cdiis_certified_root_enters_history_free_implicit_preparation() -> (
-    None
-):
-    """The implicit boundary receives only the certified physical root."""
-    from dxtb._src.scf.implicit import _prepare_scf_root
+def test_cdiis_converged_root_attaches_potential_implicit_root() -> None:
+    """The implicit boundary projects the converged Fock root to potential space."""
+    from dxtb._src.scf.implicit import attach_potential_root
 
     case = _prepare_case(GFN2_XTB, sample_name="H2O")
     from dxtb._src.scf import fock_initial_guess, unpack_charges
@@ -163,38 +153,33 @@ def test_cdiis_certified_root_enters_history_free_implicit_preparation() -> (
         initial,
         SCFSolverSettings(100, True, 1.0, 1.0e-8, 1.0e-8),
         problem.map,
-        eager=True,
         problem=problem,
-        strategy=SCFStrategy((SCFStage(CDIISConverger()),)),
+        method=CDIISConverger(),
     )
     assert bool(outcome.converged)
-    assert outcome.certification is not None
-    assert bool(outcome.certification.certified)
 
-    def raw_map(root: torch.Tensor) -> torch.Tensor:
-        return problem.map(root).mapped_x
-
-    prepared = _prepare_scf_root(
-        outcome,
+    _, spectral = attach_potential_root(
+        outcome.step.charges,
+        case.inputs,
+        rtol=1.0e-10,
+        atol=1.0e-12,
         maxiter=100,
-        x_atol=1.0e-8,
-        x_atol_max=1.0e-8,
-        final_valid=torch.tensor(True),
-        raw_map=raw_map,
-        parameters=(),
     )
-    attached = prepared.attach()
-    torch.testing.assert_close(attached, outcome.root_x)
-    assert "converger_state" not in prepared.__dataclass_fields__
+    torch.testing.assert_close(
+        fock_initial_guess(spectral.charges, problem.inputs),
+        outcome.root_x,
+        atol=1.0e-7,
+        rtol=1.0e-7,
+    )
 
 
 def test_cdiis_rejects_non_fock_variables() -> None:
     """CDIIS refuses charge and potential working variables."""
-    problem, physical = _physical_fock_case()
+    problem, x, step = _physical_fock_case()
     charge_problem = SCFProblem(problem.inputs, SCFVariable.CHARGE)
     from dxtb._src.scf import potential_initial_guess
 
-    charges = physical.map_result.spectral.charges
+    charges = step.charges
     _, layout = potential_initial_guess(charges, problem.inputs)
     potential_problem = SCFProblem(
         problem.inputs, SCFVariable.POTENTIAL, layout
@@ -204,9 +189,10 @@ def test_cdiis_rejects_non_fock_variables() -> None:
         with pytest.raises(ValueError, match="Fock working variable"):
             method.propose(
                 invalid_problem,
-                physical,
+                x,
+                step,
                 None,
-                _context(physical, physical.map_result.mapped_x),
+                _context(x, step.mapped_x),
             )
 
 
@@ -299,17 +285,11 @@ def test_cdiis_orthogonal_error_gram_is_invariant_under_basis_rescaling() -> (
             transformed_fock @ transformed_density @ transformed_overlap
             - transformed_overlap @ transformed_density @ transformed_fock
         )
-        errors.append(
-            orthogonalized_stationarity_matrix(
-                ao_error, inverse_sqrt, torch.ones(3, dtype=torch.bool)
-            )
-        )
+        errors.append(inverse_sqrt.mT @ ao_error @ inverse_sqrt)
         transformed_errors.append(
-            orthogonalized_stationarity_matrix(
-                transformed_ao,
-                transformed_inverse_sqrt,
-                torch.ones(3, dtype=torch.bool),
-            )
+            transformed_inverse_sqrt.mT
+            @ transformed_ao
+            @ transformed_inverse_sqrt
         )
         transformed_focks.append(transformed_fock)
         raw_errors.append(ao_error)
@@ -472,25 +452,24 @@ def test_cdiis_rejects_zero_and_nonfinite_observations() -> None:
 
 def test_cdiis_inactive_transition_freezes_every_state_leaf() -> None:
     """An inactive CDIIS lane preserves history and diagnostics exactly."""
-    problem, physical = _physical_fock_case()
+    problem, x, step = _physical_fock_case()
     method = CDIISConverger()
-    fresh = physical.map_result.mapped_x
-    first = method.propose(problem, physical, None, _context(physical, fresh))
+    fresh = step.mapped_x
+    first = method.propose(problem, x, step, None, _context(x, fresh))
     assert isinstance(first.state, CDIISState)
     second = method.propose(
         problem,
-        physical,
+        x,
+        step,
         first.state,
-        _context(
-            physical, fresh + 0.1 * torch.eye(fresh.shape[-1]), active=False
-        ),
+        _context(x, fresh + 0.1 * torch.eye(fresh.shape[-1]), active=False),
     )
     assert isinstance(second.state, CDIISState)
     for field in fields(CDIISState):
         assert torch.equal(
             getattr(first.state, field.name), getattr(second.state, field.name)
         )
-    torch.testing.assert_close(second.x, physical.x)
+    torch.testing.assert_close(second.x, x)
 
 
 def test_cdiis_pulay_solver_supports_vmap_and_forward_derivatives() -> None:
@@ -544,16 +523,17 @@ def test_cdiis_pulay_solver_supports_vmap_and_forward_derivatives() -> None:
 
 def test_cdiis_state_history_is_fixed_size_and_tensor_only() -> None:
     """The method state stores bounded tensors rather than Python histories."""
-    problem, physical = _physical_fock_case()
+    problem, x, step = _physical_fock_case()
     proposal = CDIISConverger(CDIISConvergerSettings(max_history=6)).propose(
         problem,
-        physical,
+        x,
+        step,
         None,
-        _context(physical, physical.map_result.mapped_x),
+        _context(x, step.mapped_x),
     )
     assert isinstance(proposal.state, CDIISState)
-    assert proposal.state.fock_history.shape == (6, *physical.x.shape)
-    assert proposal.state.error_history.shape == (6, *physical.x.shape)
+    assert proposal.state.fock_history.shape == (6, *x.shape)
+    assert proposal.state.error_history.shape == (6, *x.shape)
     assert all(
         isinstance(getattr(proposal.state, field.name), torch.Tensor)
         for field in fields(CDIISState)
@@ -575,7 +555,7 @@ def test_cdiis_fixed_trip_fock_controller_supports_vmap_and_jvp() -> None:
         x_atol=0.0,
         x_atol_max=0.0,
     )
-    strategy = SCFStrategy((SCFStage(CDIISConverger()),))
+    converger = CDIISConverger()
 
     def solve(fock: torch.Tensor) -> torch.Tensor:
         return _solve_map(
@@ -583,7 +563,7 @@ def test_cdiis_fixed_trip_fock_controller_supports_vmap_and_jvp() -> None:
             settings,
             problem.map,
             problem=problem,
-            strategy=strategy,
+            method=converger,
         ).root_x
 
     guesses = torch.stack(
@@ -612,28 +592,12 @@ def test_cdiis_trace_and_zero_budget_keep_shared_controller_contract() -> None:
         unpack_charges(case.x, case.inputs.charge_layout), case.inputs
     )
     problem = SCFProblem(case.inputs, SCFVariable.FOCK)
-    strategy = SCFStrategy((SCFStage(CDIISConverger()),))
-    traced = _solve_map(
-        initial,
-        SCFSolverSettings(3, True, 0.5, 0.0, 0.0),
-        problem.map,
-        problem=problem,
-        strategy=strategy,
-        record_trace=True,
-    )
-    assert traced.trace is not None
-    assert len(traced.trace.converger_state) == len(fields(CDIISState))
-    assert traced.trace.converger_state[0].shape == (4, 8, *initial.shape)
-
     zero_budget = _solve_map(
         initial,
         SCFSolverSettings(0, True, 0.5, 0.0, 0.0),
         problem.map,
         problem=problem,
-        eager=False,
-        strategy=strategy,
+        method=CDIISConverger(),
     )
     assert int(zero_budget.iterations) == 1
     assert not bool(zero_budget.converged)
-    assert zero_budget.trajectory_status is None
-    assert zero_budget.certification is None

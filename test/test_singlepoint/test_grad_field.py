@@ -32,14 +32,14 @@ from dxtb._src.exlibs.available import has_libcint
 from dxtb._src.typing import DD, Callable, Tensor
 
 from ..conftest import DEVICE
-from ..utils import get_param_module, scf_strategy
+from ..utils import get_param_module, scf_options
 from .samples import samples
 
 opts = {
     "int_level": labels.INTLEVEL_DIPOLE,
     "x_atol": 1.0e-8,
     "maxiter": 100,
-    "strategy": scf_strategy("anderson", "potential"),
+    **scf_options("anderson", "potential"),
     "verbosity": 0,
 }
 
@@ -62,7 +62,7 @@ batch_name2_list = ["H2", pytest.param("H2O", marks=pytest.mark.slow)]
 def _strategy(differentiation: str):
     """Anderson for unrolled, Broyden for implicit SCF differentiation."""
     converger = "anderson" if differentiation == "unrolled" else "broyden"
-    return scf_strategy(converger, "potential")
+    return scf_options(converger, "potential")
 
 
 def gradchecker(
@@ -85,7 +85,7 @@ def gradchecker(
         opts,
         **{
             "differentiation": differentiation,
-            "strategy": _strategy(differentiation),
+            **_strategy(differentiation),
         },
     )
 
@@ -183,7 +183,7 @@ def gradchecker_batch(
         opts,
         **{
             "differentiation": differentiation,
-            "strategy": _strategy(differentiation),
+            **_strategy(differentiation),
         },
     )
 

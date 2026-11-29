@@ -14,18 +14,16 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Anderson SCF converger and its immutable converger-local history."""
+"""Anderson SCF converger and its immutable history ``Node``."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import ClassVar, cast
+from typing import cast
 
 import torch
 from tad_mctc.tree import Node, child
 
-from dxtb._src.calculators.config.scf import ConfigSCF
-from dxtb._src.constants import labels
 from dxtb._src.typing import Tensor
 
 from .converger import (
@@ -33,53 +31,56 @@ from .converger import (
     SCFConvergerProposal,
     SCFConvergerState,
 )
-from .problem import SCFPhysicalState, SCFProblem
+from .data import SCFStep
+from .problem import SCFProblem
 
 __all__ = [
     "AndersonConverger",
     "AndersonConvergerSettings",
     "AndersonState",
     "anderson_mix",
-    "setup_anderson_converger_settings",
 ]
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True)
 class AndersonConvergerSettings:
-    """Static numerical policy owned specifically by the Anderson method."""
+    """Hyperparameters for Anderson subspace acceleration."""
 
     damp_init: float = 0.1
     generations: int = 5
     soft_start: bool = True
     diagonal_offset: float | None = 0.01
 
+    def __post_init__(self) -> None:
+        if self.generations < 1:
+            raise ValueError("Anderson generations must be at least 1.")
+
 
 class AndersonState(Node):
-    """Immutable, fixed-size PyTree history for one SCF transition."""
+    """Immutable iterate and residual ring buffers for Anderson mixing."""
 
     x_hist: Tensor = child()
     f_hist: Tensor = child()
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True)
 class AndersonConverger:
-    """Anderson proposal rule with explicit immutable history."""
+    """Anderson (type-I Pulay) fixed-point accelerator."""
 
-    supports_fixed_trip: ClassVar[bool] = True
-
-    settings: AndersonConvergerSettings
+    settings: AndersonConvergerSettings = AndersonConvergerSettings()
 
     def propose(
         self,
-        problem: SCFProblem,
-        physical_state: SCFPhysicalState,
+        problem: SCFProblem | None,
+        x: Tensor,
+        step: SCFStep,
         converger_state: SCFConvergerState | None,
         context: SCFConvergerContext,
     ) -> SCFConvergerProposal:
-        """Propose one Anderson transition from the paired physical state."""
-        del problem
+        """Propose the next iterate using Anderson least-squares extrapolation."""
+        del problem, step
         mixed, next_state = anderson_mix(
-            physical_state.x,
+            x,
             context.proposal_x,
             cast(AndersonState | None, converger_state),
             self.settings,
@@ -88,29 +89,6 @@ class AndersonConverger:
             damp=context.damp,
         )
         return SCFConvergerProposal(x=mixed, state=next_state)
-
-
-def setup_anderson_converger_settings(
-    config: ConfigSCF,
-) -> AndersonConvergerSettings:
-    """Resolve and validate only the effective Anderson method options."""
-    if not isinstance(config.strategy.stages[0].converger, AndersonConverger):
-        raise NotImplementedError(
-            "Anderson settings require an Anderson strategy stage."
-        )
-    settings = config.strategy.stages[0].converger.settings
-    if settings.generations < 1:
-        raise ValueError("Anderson generations must be at least 1.")
-    return settings
-
-
-def _select_state(
-    active: Tensor, new: AndersonState, old: AndersonState
-) -> AndersonState:
-    return AndersonState(
-        x_hist=torch.where(active, new.x_hist, old.x_hist),
-        f_hist=torch.where(active, new.f_hist, old.f_hist),
-    )
 
 
 def anderson_mix(
@@ -123,66 +101,59 @@ def anderson_mix(
     *,
     damp: Tensor | float,
 ) -> tuple[Tensor, AndersonState]:
-    """Apply one out-of-place Anderson transition."""
-    flat_old = old.reshape(-1)
-    flat_mapped = mapped.reshape(-1)
+    """Perform one Anderson extrapolation step and return updated history."""
+    flat_old, flat_map = old.reshape(-1), mapped.reshape(-1)
     if state is None:
-        x_hist = torch.cat(
+        x_h = torch.cat(
             (
                 flat_old.unsqueeze(0),
                 flat_old.new_zeros((settings.generations, flat_old.numel())),
             ),
             dim=0,
         )
-        f_hist = flat_old.new_zeros(
-            (settings.generations + 1, flat_old.numel())
+        prev = AndersonState(
+            x_hist=x_h,
+            f_hist=flat_old.new_zeros(
+                (settings.generations + 1, flat_old.numel())
+            ),
         )
-        previous = AndersonState(x_hist=x_hist, f_hist=f_hist)
     else:
-        previous = state
+        prev = state
 
-    raw = flat_mapped - flat_old
-    f_current = torch.cat((raw.unsqueeze(0), previous.f_hist[1:]), dim=0)
-    x_current = torch.cat((flat_old.unsqueeze(0), previous.x_hist[1:]), dim=0)
+    raw = flat_map - flat_old
+    f_cur = torch.cat((raw.unsqueeze(0), prev.f_hist[1:]), dim=0)
+    x_cur = torch.cat((flat_old.unsqueeze(0), prev.x_hist[1:]), dim=0)
 
-    accelerate = step > settings.generations or (
-        step > 1 and not settings.soft_start
-    )
-    if accelerate:
+    if step > settings.generations or (step > 1 and not settings.soft_start):
         n = min(step - 1, settings.generations)
-        df = f_current[0] - f_current[1 : n + 1]
+        df = f_cur[0] - f_cur[1 : n + 1]
         a = torch.einsum("iv,jv->ij", df, df)
-        b = torch.einsum("hv,v->h", df, f_current[0])
+        b = torch.einsum("hv,v->h", df, f_cur[0])
+        eye = torch.eye(a.shape[-1], device=a.device, dtype=a.dtype)
         if settings.diagonal_offset is not None:
-            eye = torch.eye(a.shape[-1], device=a.device, dtype=a.dtype)
-            one = a.new_tensor(1.0)
-            scale = torch.where(
-                eye != 0,
-                eye + settings.diagonal_offset**2,
-                one,
+            a = a * torch.where(
+                eye != 0, eye + settings.diagonal_offset**2, 1.0
             )
-            a = a * scale
-
         if transition_active is not None:
-            eye = torch.eye(a.shape[-1], device=a.device, dtype=a.dtype)
             a = torch.where(transition_active, a, eye)
-            b = torch.where(transition_active, b, torch.zeros_like(b))
+            b = torch.where(transition_active, b, 0.0)
         theta = torch.linalg.solve(a, b.unsqueeze(-1)).squeeze(-1)
-        x_bar = torch.einsum(
-            "h,hv->v", theta, x_current[1 : n + 1] - x_current[0]
+        x_bar = x_cur[0] + torch.einsum(
+            "h,hv->v", theta, x_cur[1 : n + 1] - x_cur[0]
         )
-        f_bar = torch.einsum("h,hv->v", theta, -df)
-        x_bar = x_bar + x_current[0]
-        f_bar = f_bar + f_current[0]
+        f_bar = f_cur[0] + torch.einsum("h,hv->v", theta, -df)
         mixed = x_bar + damp * f_bar
     else:
-        mixed = x_current[0] + f_current[0] * settings.damp_init
+        mixed = x_cur[0] + f_cur[0] * settings.damp_init
 
-    rolled_x = torch.roll(x_current, 1, 0)
-    next_state = AndersonState(
+    rolled_x = torch.roll(x_cur, 1, 0)
+    nxt = AndersonState(
         x_hist=torch.cat((mixed.unsqueeze(0), rolled_x[1:]), dim=0),
-        f_hist=torch.roll(f_current, 1, 0),
+        f_hist=torch.roll(f_cur, 1, 0),
     )
     if transition_active is not None:
-        next_state = _select_state(transition_active, next_state, previous)
-    return mixed.reshape_as(mapped), next_state
+        nxt = AndersonState(
+            x_hist=torch.where(transition_active, nxt.x_hist, prev.x_hist),
+            f_hist=torch.where(transition_active, nxt.f_hist, prev.f_hist),
+        )
+    return mixed.reshape_as(mapped), nxt

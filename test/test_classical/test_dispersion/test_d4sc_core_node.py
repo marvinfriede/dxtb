@@ -22,7 +22,7 @@ from dataclasses import FrozenInstanceError, fields
 
 import pytest
 import torch
-from tad_mctc.tree import child, Node, stack
+from tad_mctc.tree import Node, child, stack
 from torch.utils import _pytree
 
 from dxtb import GFN2_XTB, ParamModule
@@ -40,7 +40,7 @@ from dxtb._src.components.interactions.dispersion.d4sc import (
 from dxtb._src.typing import Tensor
 from dxtb.config import Config
 
-from ...utils import scf_strategy
+from ...utils import scf_options
 from .samples import samples
 
 DEVICE = torch.device("cpu")
@@ -217,7 +217,7 @@ def test_implicit_d4sc_uses_system_setup_and_preserves_gradients() -> None:
         config=Config.create(
             exclude=("es2", "es3", "aes2", "d4sc"),
             differentiation="implicit",
-            strategy=scf_strategy("linear", "charge"),
+            **scf_options("linear", "charge"),
             maxiter=80,
             x_atol=1.0e-11,
             x_atol_max=1.0e-11,

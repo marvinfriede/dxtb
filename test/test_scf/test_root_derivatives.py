@@ -36,12 +36,11 @@ from dxtb._src.components.interactions.field.efield import ElectricField
 from dxtb._src.scf import (
     BroydenConverger,
     BroydenConvergerSettings,
-    SCFCharges,
-    SCFMapResult,
+    Charges,
     SCFProblem,
-    SCFStage,
-    SCFStrategy,
+    SCFStep,
     SCFVariable,
+    build_scf_result,
     fock_initial_guess,
     fock_map,
 )
@@ -57,13 +56,7 @@ from dxtb._src.scf import (
 from dxtb._src.scf import solver as solver_module
 from dxtb._src.scf.guess import get_guess
 from dxtb._src.scf.iterator import get_refocc
-from dxtb._src.scf.solver import (
-    _project_potential_padding,
-    _solve_map,
-    finalize_scf,
-    finalize_scf_fock,
-    finalize_scf_potential,
-)
+from dxtb._src.scf.solver import _solve_map
 from dxtb._src.typing import Tensor
 from dxtb._src.typing.exceptions import SCFConvergenceError
 from dxtb.scf import (
@@ -93,7 +86,7 @@ class _RootRecord:
     solver_map_evaluations: int
     diagnostic_map_evaluations: int
     last_map_input: Tensor
-    last_map_result: SCFMapResult
+    last_map_result: SCFStep
     converged: bool
     electronic_energy: Tensor
     finalized_energy: Tensor
@@ -125,14 +118,13 @@ _CONVERGERS = {
 }
 
 
-def _method(converger: type | str) -> object:
-    """Build a default-settings SCF method from its class or preset name."""
+def _mixer_name(converger: type | str) -> str:
     if isinstance(converger, str):
-        converger = _CONVERGERS[converger]
+        return converger
     return {
-        LinearConverger: LinearConverger(),
-        AndersonConverger: AndersonConverger(AndersonConvergerSettings()),
-        BroydenConverger: BroydenConverger(BroydenConvergerSettings()),
+        LinearConverger: "linear",
+        AndersonConverger: "anderson",
+        BroydenConverger: "broyden",
     }[converger]
 
 
@@ -170,16 +162,9 @@ def _case(
         )
     if positions_override is not None:
         positions = positions_override
-    strategy = SCFStrategy(
-        (
-            SCFStage(
-                _method(converger),
-                variable=SCFVariable(variable),
-            ),
-        )
-    )
     options = {
-        "strategy": strategy,
+        "mixer": _mixer_name(converger),
+        "variable": SCFVariable(variable),
         "differentiation": "unrolled",
         "maxiter": maxiter,
         "x_atol": tolerance,
@@ -281,7 +266,7 @@ def _inputs_at_field(case, field_parameter: Tensor):
 
 def _initial_state(case, inputs) -> tuple[Tensor, object | None]:
     layout = inputs.charge_layout
-    initial = SCFCharges(
+    initial = Charges(
         mono=case.initial_charges,
         dipole=(
             None
@@ -294,7 +279,7 @@ def _initial_state(case, inputs) -> tuple[Tensor, object | None]:
             else case.initial_charges.new_zeros(layout.quadrupole_shape)
         ),
     )
-    variable = case.system.config.scf.initial_variable
+    variable = case.system.config.scf.variable
     if variable is SCFVariable.CHARGE:
         return pack_charges(initial, layout), None
     if variable is SCFVariable.POTENTIAL:
@@ -305,7 +290,7 @@ def _initial_state(case, inputs) -> tuple[Tensor, object | None]:
 
 
 def _map_fn(case, inputs, layout):
-    variable = case.system.config.scf.initial_variable
+    variable = case.system.config.scf.variable
     if variable is SCFVariable.CHARGE:
         return lambda x: scf_map(x, inputs)
     if variable is SCFVariable.POTENTIAL:
@@ -316,109 +301,43 @@ def _map_fn(case, inputs, layout):
     raise ValueError(f"Unknown SCF variable: {variable}")
 
 
-def _finalize_map_result(
-    case,
-    map_result,
-    inputs,
-    iterations,
-    converged,
-    residual,
-    trajectory_status=None,
-    damping_state=None,
-    *,
-    root_x: Tensor,
-):
-    """Apply the configured variable's ordinary finalization."""
-    variable = case.system.config.scf.initial_variable
-    if variable is SCFVariable.CHARGE:
-        return finalize_scf(
-            map_result,
-            inputs,
-            iterations,
-            converged,
-            residual,
-            trajectory_status,
-            damping_state,
-            root_x=root_x,
-        )
-    if variable is SCFVariable.POTENTIAL:
-        _, layout = _initial_state(case, inputs)
-        assert layout is not None
-        return finalize_scf_potential(
-            map_result,
-            inputs,
-            layout,
-            iterations,
-            converged,
-            residual,
-            trajectory_status,
-            damping_state,
-            root_x=root_x,
-        )
-    if variable is SCFVariable.FOCK:
-        return finalize_scf_fock(
-            map_result,
-            inputs,
-            iterations,
-            converged,
-            residual,
-            trajectory_status,
-            damping_state,
-            root_x=root_x,
-        )
-    raise ValueError(f"Unknown SCF variable: {variable}")
-
-
 def _run_root(
     case,
     inputs,
     *,
     tolerance: float,
     maxiter: int,
-    eager: bool,
+    eager: bool = False,
     converger: type | str | None = None,
 ) -> _RootRecord:
+    del eager
     if converger is None:
-        converger = type(case.system.config.scf.strategy.stages[0].converger)
+        converger = type(case.system.config.scf.converger)
     config = replace(
         case.system.config.scf,
-        strategy=SCFStrategy(
-            (
-                replace(
-                    case.system.config.scf.strategy.stages[0],
-                    converger=_method(converger),
-                ),
-            )
-        ),
+        mixer=_mixer_name(converger),
         maxiter=maxiter,
         x_atol=tolerance,
         x_atol_max=tolerance,
     )
     initial, layout = _initial_state(case, inputs)
     map_fn = _map_fn(case, inputs, layout)
-    map_evaluations: list[tuple[Tensor, SCFMapResult]] = []
+    map_evaluations: list[tuple[Tensor, SCFStep]] = []
 
-    def observed_map(value: Tensor) -> SCFMapResult:
+    def observed_map(value: Tensor) -> SCFStep:
         result = map_fn(value)
         map_evaluations.append((value, result))
         return result
 
-    projection = (
-        (lambda value: _project_potential_padding(value, layout))
-        if config.initial_variable is SCFVariable.POTENTIAL
-        else None
-    )
-    variable = case.system.config.scf.initial_variable
+    variable = case.system.config.scf.variable
     problem = SCFProblem(inputs, variable, layout)
-    method_type = type(config.strategy.stages[0].converger)
+    method_type = type(config.converger)
     if method_type is AndersonConverger:
         settings = setup_anderson_solver_settings(config, initial.dtype)
         outcome = solve_common(
             initial,
             settings,
             observed_map,
-            state_projection=projection,
-            eager=eager,
             problem=problem,
         )
     elif method_type is LinearConverger:
@@ -427,40 +346,31 @@ def _run_root(
             initial,
             settings,
             observed_map,
-            state_projection=projection,
-            eager=eager,
             problem=problem,
         )
     elif method_type is BroydenConverger:
         settings = setup_solver_settings(config, initial.dtype)
-        strategy = SCFStrategy(
-            (SCFStage(BroydenConverger(BroydenConvergerSettings())),)
-        )
         outcome = _solve_map(
             initial,
             settings,
             observed_map,
-            state_projection=projection,
-            eager=eager,
             problem=problem,
-            strategy=strategy,
+            method=BroydenConverger(BroydenConvergerSettings()),
         )
     else:
         raise ValueError(f"Unsupported reference method: {method_type}")
 
-    finalized = _finalize_map_result(
-        case,
-        outcome.map_result,
+    final_step, pot = problem.finalize_step(outcome.step)
+    finalized = build_scf_result(
+        final_step,
+        pot,
         inputs,
-        outcome.iterations,
-        outcome.converged,
-        outcome.residual,
-        outcome.trajectory_status,
-        outcome.damping_state,
-        root_x=outcome.root_x,
+        iterations=outcome.iterations,
+        converged=outcome.converged,
+        residual=outcome.residual[0],
     )
     root = outcome.root_x
-    raw_residual = outcome.map_result.mapped_x - root
+    raw_residual = outcome.step.mapped_x - root
     assert map_evaluations
     last_map_input, last_map_result = map_evaluations[-1]
     return _RootRecord(
@@ -492,11 +402,7 @@ def test_raw_fixed_point_residual_uses_only_each_variable_map() -> None:
         residual = mapped.mapped_x - initial
         assert residual.shape == initial.shape
         assert torch.isfinite(residual).all()
-        assert set(mapped.__dataclass_fields__) == {
-            "mapped_x",
-            "spectral",
-            "driving_potential",
-        }
+        assert isinstance(mapped, SCFStep)
         assert not hasattr(mapped, "converger_state")
         assert not hasattr(mapped, "iterations")
 
@@ -527,28 +433,21 @@ def test_solver_outcome_retains_the_convergence_tested_input(
         record.root, record.last_map_input, rtol=0, atol=0
     )
     torch.testing.assert_close(
-        record.outcome.map_result.mapped_x,
+        record.outcome.step.mapped_x,
         record.last_map_result.mapped_x,
         rtol=0,
         atol=0,
     )
-    for name in ("hamiltonian", "density"):
+    for name in ("hamiltonian", "density", "emo", "occupation"):
         torch.testing.assert_close(
-            getattr(record.outcome.map_result, name),
+            getattr(record.outcome.step, name),
             getattr(record.last_map_result, name),
-            rtol=0,
-            atol=0,
-        )
-    for name in ("emo", "occupation"):
-        torch.testing.assert_close(
-            getattr(record.outcome.map_result.spectral, name),
-            getattr(record.last_map_result.spectral, name),
             rtol=0,
             atol=0,
         )
     torch.testing.assert_close(
         record.residual,
-        record.outcome.map_result.mapped_x - record.root,
+        record.outcome.step.mapped_x - record.root,
         rtol=0,
         atol=0,
     )
@@ -662,29 +561,28 @@ def test_fixed_trip_outcome_retains_accepted_map_input(
     assert static_long.outcome.executed_trips == 45
     torch.testing.assert_close(short.root, static_long.root, rtol=0, atol=0)
     torch.testing.assert_close(
-        short.outcome.map_result.mapped_x,
-        static_long.outcome.map_result.mapped_x,
+        short.outcome.step.mapped_x,
+        static_long.outcome.step.mapped_x,
         rtol=0,
         atol=0,
     )
     torch.testing.assert_close(short.root, long.root, rtol=0, atol=0)
     torch.testing.assert_close(
-        short.outcome.map_result.mapped_x,
-        long.outcome.map_result.mapped_x,
+        short.outcome.step.mapped_x,
+        long.outcome.step.mapped_x,
         rtol=0,
         atol=0,
     )
-    for name in ("hamiltonian", "density", "orbital_energy"):
+    for name in (
+        "hamiltonian",
+        "density",
+        "emo",
+        "occupation",
+        "orbital_energy",
+    ):
         torch.testing.assert_close(
-            getattr(short.outcome.map_result, name),
-            getattr(long.outcome.map_result, name),
-            rtol=0,
-            atol=0,
-        )
-    for name in ("emo", "occupation", "orbital_energy"):
-        torch.testing.assert_close(
-            getattr(short.outcome.map_result.spectral, name),
-            getattr(long.outcome.map_result.spectral, name),
+            getattr(short.outcome.step, name),
+            getattr(long.outcome.step, name),
             rtol=0,
             atol=0,
         )
@@ -699,25 +597,24 @@ def test_fixed_trip_outcome_retains_accepted_map_input(
     _, layout = _initial_state(case, case.inputs)
     expected = _map_fn(case, case.inputs, layout)(long.root)
     torch.testing.assert_close(
-        long.outcome.map_result.mapped_x, expected.mapped_x, rtol=0, atol=0
+        long.outcome.step.mapped_x, expected.mapped_x, rtol=0, atol=0
     )
-    for name in ("hamiltonian", "density", "orbital_energy"):
+    for name in (
+        "hamiltonian",
+        "density",
+        "emo",
+        "occupation",
+        "orbital_energy",
+    ):
         torch.testing.assert_close(
-            getattr(long.outcome.map_result, name),
+            getattr(long.outcome.step, name),
             getattr(expected, name),
-            rtol=0,
-            atol=0,
-        )
-    for name in ("emo", "occupation", "orbital_energy"):
-        torch.testing.assert_close(
-            getattr(long.outcome.map_result.spectral, name),
-            getattr(expected.spectral, name),
             rtol=0,
             atol=0,
         )
     torch.testing.assert_close(
         long.residual,
-        long.outcome.map_result.mapped_x - long.root,
+        long.outcome.step.mapped_x - long.root,
         rtol=0,
         atol=0,
     )
@@ -776,7 +673,7 @@ def test_fixed_trip_exhaustion_retains_last_selected_map_input(
         record.root, record.last_map_input, rtol=0, atol=0
     )
     torch.testing.assert_close(
-        record.outcome.map_result.mapped_x,
+        record.outcome.step.mapped_x,
         record.last_map_result.mapped_x,
         rtol=0,
         atol=0,
@@ -784,11 +681,11 @@ def test_fixed_trip_exhaustion_retains_last_selected_map_input(
     _, layout = _initial_state(case, case.inputs)
     expected = _map_fn(case, case.inputs, layout)(record.root)
     torch.testing.assert_close(
-        record.outcome.map_result.mapped_x, expected.mapped_x, rtol=0, atol=0
+        record.outcome.step.mapped_x, expected.mapped_x, rtol=0, atol=0
     )
     torch.testing.assert_close(
         record.residual,
-        record.outcome.map_result.mapped_x - record.root,
+        record.outcome.step.mapped_x - record.root,
         rtol=0,
         atol=0,
     )
@@ -1089,9 +986,9 @@ def test_simple_and_anderson_reach_the_same_h2_root_and_response(
     )
     for name in ("density", "occupation", "emo"):
         torch.testing.assert_close(
-            getattr(records[LinearConverger].outcome.map_result.spectral, name),
+            getattr(records[LinearConverger].outcome.step, name),
             getattr(
-                records[AndersonConverger].outcome.map_result.spectral,
+                records[AndersonConverger].outcome.step,
                 name,
             ),
             rtol=0.0,
@@ -1186,8 +1083,8 @@ def test_jacobian_root_reference_matches_unrolled_and_finite_difference(
         temperature=temperature,
         field=torch.zeros(3, **_DD),
     )
-    assert "dispersion_d3" not in {
-        item.kind for item in case.inputs.interactions.entries
+    assert "DispersionD3" not in {
+        item.component.label for item in case.inputs.interactions
     }
     root_record = _run_root(
         case,
@@ -1230,10 +1127,17 @@ def test_jacobian_root_reference_matches_unrolled_and_finite_difference(
     def energy_at_state(state: Tensor, parameter: Tensor) -> Tensor:
         inputs = _inputs_at_field(case, parameter)
         map_result = _map_fn(case, inputs, layout)(state)
+        problem = SCFProblem(inputs, case.system.config.scf.variable, layout)
+        final_step, pot = problem.finalize_step(map_result)
         zero = state.new_zeros(())
         yes = torch.ones((), dtype=torch.bool, device=state.device)
-        finalized = _finalize_map_result(
-            case, map_result, inputs, zero, yes, zero, root_x=state
+        finalized = build_scf_result(
+            final_step,
+            pot,
+            inputs,
+            iterations=torch.zeros((), dtype=torch.int64, device=state.device),
+            converged=yes,
+            residual=zero,
         )
         return (finalized.energy + finalized.fenergy).sum()
 

@@ -36,13 +36,13 @@ from ..conftest import DEVICE
 from ..test_classical.test_dispersion.samples import samples as samples_disp
 from ..test_classical.test_halogen.samples import samples as samples_hal
 from ..test_classical.test_repulsion.samples import samples as samples_rep
-from ..utils import scf_strategy
+from ..utils import scf_options
 
 opts = {
     "x_atol": 1.0e-10,
     "maxiter": 50,
     "differentiation": "unrolled",
-    "strategy": scf_strategy("anderson", "potential"),
+    **scf_options("anderson", "potential"),
     "verbosity": 0,
 }
 

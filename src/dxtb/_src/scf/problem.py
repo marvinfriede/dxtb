@@ -14,7 +14,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Physical problem and input-bound physical state for SCF."""
+"""Physical problem definition and iterate projections for SCF."""
 
 from __future__ import annotations
 
@@ -23,27 +23,31 @@ from enum import Enum
 
 import torch
 
+from dxtb._src.components.interactions import Potential
 from dxtb._src.typing import Tensor
 
-from .data import PotentialLayout, SCFCharges, SCFInputs, SCFMapResult
+from .data import (
+    PotentialLayout,
+    SCFInputs,
+    SCFStep,
+    mask_packed_rows,
+    restore_layout_padding,
+    unpack_potential,
+)
 from .map import (
+    evaluate_hamiltonian,
+    evaluate_potential,
     fock_map,
     potential_from_charges,
     potential_map,
-    potential_to_hamiltonian,
     scf_map,
 )
 
-__all__ = [
-    "convert_physical_state_to_fock",
-    "SCFPhysicalState",
-    "SCFProblem",
-    "SCFVariable",
-]
+__all__ = ["SCFProblem", "SCFVariable"]
 
 
-class SCFVariable(Enum):
-    """Working variable used by an existing physical SCF map."""
+class SCFVariable(str, Enum):
+    """Working fixed-point iterate variable of an SCF solve."""
 
     CHARGE = "charge"
     POTENTIAL = "potential"
@@ -51,176 +55,88 @@ class SCFVariable(Enum):
 
 
 @dataclass(frozen=True, eq=False)
-class SCFPhysicalState:
-    """Pair one raw-map input with its physical evaluation."""
-
-    x: Tensor
-    map_result: SCFMapResult
-
-    @property
-    def delta(self) -> Tensor:
-        """Return the raw fixed-point residual ``G(x) - x``."""
-        return self.map_result.mapped_x - self.x
-
-
-@dataclass(frozen=True, eq=False)
 class SCFProblem:
-    """Fixed physical inputs and variable-specific map structure."""
+    """Stateless fixed-point map and padding projectors for one ``SCFVariable``."""
 
     inputs: SCFInputs
     variable: SCFVariable
     potential_layout: PotentialLayout | None = None
+    primal: bool = False
 
     def __post_init__(self) -> None:
-        if self.variable is SCFVariable.POTENTIAL:
-            if self.potential_layout is None:
-                raise ValueError("Potential SCF requires a PotentialLayout.")
-        elif self.potential_layout is not None:
+        if (
+            self.variable is SCFVariable.POTENTIAL
+            and self.potential_layout is None
+        ):
+            raise ValueError("Potential SCF requires a PotentialLayout.")
+        if (
+            self.variable is not SCFVariable.POTENTIAL
+            and self.potential_layout is not None
+        ):
             raise ValueError(
                 "PotentialLayout is only valid for potential variable."
             )
 
-    def map(self, x: Tensor) -> SCFMapResult:
-        """Evaluate the authoritative raw map for this variable."""
+    def map(self, x: Tensor) -> SCFStep:
+        """Evaluate one SCF fixed-point map step at iterate ``x``."""
+        kw = {"primal": True} if self.primal else {}
         if self.variable is SCFVariable.CHARGE:
-            return scf_map(x, self.inputs)
+            return scf_map(x, self.inputs, **kw)
         if self.variable is SCFVariable.POTENTIAL:
             assert self.potential_layout is not None
-            return potential_map(x, self.inputs, self.potential_layout)
+            return potential_map(x, self.inputs, self.potential_layout, **kw)
         if self.variable is SCFVariable.FOCK:
-            return fock_map(x, self.inputs)
-        raise ValueError(
-            f"Unsupported SCF variable {self.variable!r}."
-        )
+            return fock_map(x, self.inputs, **kw)
+        raise ValueError(f"Unsupported SCF variable {self.variable!r}.")
 
-    def evaluate(self, x: Tensor) -> SCFPhysicalState:
-        """Evaluate and bind ``x`` to its corresponding physical map result."""
-        return SCFPhysicalState(x=x, map_result=self.map(x))
-
-    def rebuild_hamiltonian(self, charges: SCFCharges) -> Tensor:
-        """Rebuild the physical Hamiltonian corresponding to explicit charges."""
-        potential = potential_from_charges(charges, self.inputs)
-        integrals = self.inputs.integrals
-        return potential_to_hamiltonian(
-            integrals.hcore,
-            integrals.overlap,
-            integrals.dipole,
-            integrals.quadrupole,
-            self.inputs.index,
-            potential,
+    def project_state(self, x: Tensor) -> Tensor:
+        """Restore canonical padding values on a working iterate ``x``."""
+        if self.variable is SCFVariable.CHARGE:
+            return restore_layout_padding(
+                x, self.inputs.charge_layout.shapes, "charge"
+            )
+        if self.variable is SCFVariable.POTENTIAL:
+            assert self.potential_layout is not None
+            return restore_layout_padding(
+                x, self.potential_layout.shapes, "potential"
+            )
+        om = self.inputs.orbital_mask
+        return torch.where(
+            om[..., :, None] & om[..., None, :], x, self.inputs.integrals.hcore
         )
 
     def project_residual(self, delta: Tensor) -> Tensor:
-        """Remove structural padding from a variable residual."""
-        inputs = self.inputs
-        orbital_mask = inputs.orbital_mask
-        atom_mask = inputs.numbers != 0
-
+        """Zero inactive orbital/atom padding entries of a raw residual ``delta``."""
+        om = self.inputs.orbital_mask
         if self.variable is SCFVariable.FOCK:
-            pair_mask = orbital_mask[..., :, None] & orbital_mask[..., None, :]
-            return torch.where(pair_mask, delta, 0.0)
-
-        if self.variable is SCFVariable.CHARGE:
-            return _mask_packed_rows(
-                delta,
-                inputs.charge_layout.shapes,
-                orbital_mask=orbital_mask,
-                atom_mask=atom_mask,
-                kind="charge",
-                pad_value=0.0,
-            )
-
-        assert self.potential_layout is not None
-        return _mask_packed_rows(
+            return torch.where(om[..., :, None] & om[..., None, :], delta, 0.0)
+        shapes = (
+            self.inputs.charge_layout.shapes
+            if self.variable is SCFVariable.CHARGE
+            else self.potential_layout.shapes  # type: ignore[union-attr]
+        )
+        kind = "charge" if self.variable is SCFVariable.CHARGE else "potential"
+        return mask_packed_rows(
             delta,
-            self.potential_layout.shapes,
-            orbital_mask=orbital_mask,
-            atom_mask=atom_mask,
-            kind="potential",
-            pad_value=0.0,
+            shapes,
+            orbital_mask=om,
+            atom_mask=self.inputs.numbers != 0,
+            kind=kind,
         )
 
-
-def convert_physical_state_to_fock(
-    problem: SCFProblem, state: SCFPhysicalState
-) -> tuple[SCFProblem, SCFPhysicalState]:
-    """Convert one compact observation to its exactly paired Fock state.
-
-    The Fock input is the Hamiltonian that generated the observation's
-    density. Its mapped output is rebuilt from that density's charges. The
-    conversion performs no spectrum evaluation or physical map.
-    """
-    if problem.variable is SCFVariable.FOCK:
-        return problem, state
-    if problem.variable not in (
-        SCFVariable.CHARGE,
-        SCFVariable.POTENTIAL,
-    ):
-        raise NotImplementedError(
-            f"Cannot convert {problem.variable.value} to Fock."
-        )
-
-    fock_problem = SCFProblem(problem.inputs, SCFVariable.FOCK)
-    spectral = state.map_result.spectral
-    paired_input = spectral.hamiltonian
-    fresh_fock = fock_problem.rebuild_hamiltonian(spectral.charges)
-    fock_result = SCFMapResult(
-        mapped_x=fresh_fock,
-        spectral=spectral,
-        driving_potential=None,
-    )
-    return fock_problem, SCFPhysicalState(paired_input, fock_result)
-
-
-def _mask_packed_rows(
-    value: Tensor,
-    shapes: tuple[tuple[int, ...], ...],
-    *,
-    orbital_mask: Tensor,
-    atom_mask: Tensor,
-    kind: str,
-    pad_value: float,
-) -> Tensor:
-    """Mask Padding orbitals/atoms and row tails without rescaling multipoles."""
-    lengths = tuple(_shape_numel(shape) for shape in shapes)
-    expected_width = max(lengths)
-    if value.ndim != 2 or value.shape[0] != len(shapes):
-        if kind == "charge":
-            raise ValueError(
-                "Packed charge iterate does not match the configured charge layout."
+    def finalize_step(self, step: SCFStep) -> tuple[SCFStep, Potential]:
+        """Evaluate the final electronic state and potential from ``step``."""
+        if self.variable is SCFVariable.POTENTIAL:
+            assert self.potential_layout is not None
+            final = evaluate_potential(
+                unpack_potential(step.mapped_x, self.potential_layout),
+                self.inputs,
+                primal=self.primal,
             )
-        raise ValueError(
-            "Packed potential iterate does not match the configured layout."
-        )
-    if value.shape[-1] != expected_width:
-        raise ValueError(
-            f"Packed {kind} width {value.shape[-1]} does not match "
-            f"{expected_width}."
-        )
-    rows: list[Tensor] = []
-    for index, (length, shape) in enumerate(zip(lengths, shapes)):
-        active = value[index, :length].reshape(shape)
-        if index == 0:
-            masked = torch.where(orbital_mask, active, 0.0)
+        elif self.variable is SCFVariable.FOCK:
+            final = evaluate_hamiltonian(
+                step.mapped_x, self.inputs, primal=self.primal
+            )
         else:
-            mask_shape = (
-                *atom_mask.shape,
-                *((1,) * (active.ndim - atom_mask.ndim)),
-            )
-            masked = torch.where(atom_mask.reshape(mask_shape), active, 0.0)
-        rows.append(
-            torch.cat(
-                (
-                    masked.reshape(-1),
-                    value.new_full((expected_width - length,), pad_value),
-                )
-            )
-        )
-    return torch.stack(rows)
-
-
-def _shape_numel(shape: tuple[int, ...]) -> int:
-    size = 1
-    for dimension in shape:
-        size *= dimension
-    return size
+            final = step
+        return final, potential_from_charges(final.charges, self.inputs)

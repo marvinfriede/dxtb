@@ -38,10 +38,6 @@ from dxtb import (
     ParamModule,
     labels,
 )
-from dxtb._src.calculators.batch_implicit import (
-    evaluate_converged_root_batch,
-    prepare_converged_root_batch,
-)
 from dxtb._src.calculators.lane_evaluation import (
     LaneGroup,
     can_vmap_system,
@@ -53,19 +49,11 @@ from dxtb._src.calculators.packed_result import (
     build_calculator_lane_systems,
     evaluate_packed_systems,
 )
-from dxtb._src.components.custom import (
-    CustomClassicalCoreSetup,
-    prepare_custom_interaction_entry,
-)
+from dxtb._src.components.custom import CustomClassicalCoreSetup
 from dxtb._src.components.interactions import (
+    Charges,
     InteractionList,
     InteractionListCache,
-)
-from dxtb._src.scf.data import SCFCharges
-from dxtb._src.scf.interactions import (
-    interaction_energy_from_charges,
-    potential_from_charges,
-    prepare_scf_interactions,
 )
 from dxtb.components.base import (
     Classical,
@@ -76,7 +64,7 @@ from dxtb.components.base import (
 from dxtb.config import Config
 from dxtb.typing import DD, Tensor, override
 
-from ..utils import scf_strategy
+from ..utils import scf_options
 
 DTYPE = torch.float64
 DEVICE = torch.device("cpu")
@@ -459,7 +447,7 @@ def test_custom_multipole_hooks_implicit_matches_unrolled_and_fd(
         cfg = Config.create(
             int_driver="pytorch",
             differentiation=differentiation,
-            strategy=scf_strategy("anderson", variable),
+            **scf_options("anderson", variable),
             x_atol=1.0e-9,
             x_atol_max=1.0e-9,
             maxiter=60,
@@ -506,7 +494,7 @@ def test_custom_multipole_hooks_implicit_matches_unrolled_and_fd(
                 par=par,
                 config=Config.create(
                     int_driver="pytorch",
-                    strategy=scf_strategy("anderson", variable),
+                    **scf_options("anderson", variable),
                     x_atol=1.0e-10,
                     x_atol_max=1.0e-10,
                     maxiter=60,
@@ -521,10 +509,9 @@ def test_custom_multipole_hooks_implicit_matches_unrolled_and_fd(
         )
 
 
-def test_functional_setup_and_batch_implicit_with_custom_components() -> None:
-    """setup_functional and batch_implicit preserve exact parameter and geometry gradients."""
+def test_functional_setup_with_custom_components() -> None:
+    """setup_functional preserves exact parameter and geometry gradients."""
     numbers, pos_a = _lih_inputs()
-    pos_b = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 3.25]], **DD64)
     par = ParamModule(GFN1_XTB, **DD64)
     lgam_key = "parameter_tree.element.H.lgam.param"
 
@@ -569,49 +556,6 @@ def test_functional_setup_and_batch_implicit_with_custom_components() -> None:
     for gi, gu in zip(eval_functional("implicit"), eval_functional("unrolled")):
         torch.testing.assert_close(gi, gu, rtol=1e-6, atol=1e-7)
 
-    # Batch implicit conformer evaluation vs unrolled reference
-    def eval_conformer_batch(
-        differentiation: str,
-    ) -> tuple[Tensor, tuple[Tensor, ...]]:
-        pos_batch = torch.stack([pos_a, pos_b], dim=0).requires_grad_(True)
-        cls_k = torch.tensor(0.05, **DD64, requires_grad=True)
-        shift_s = torch.tensor(0.02, **DD64, requires_grad=True)
-        hard_h = torch.tensor(0.12, **DD64, requires_grad=True)
-        cfg = Config.create(
-            int_driver="pytorch",
-            differentiation=differentiation,
-            x_atol=1.0e-10,
-            x_atol_max=1.0e-10,
-            maxiter=80,
-        )
-        restraint = HarmonicRestraint(force_constant=cls_k).to(**DD64)
-        shift = OnsiteShift(scale=shift_s, hardness=hard_h)
-        sys_0 = Model(
-            par=par, config=cfg, classical=(restraint,), interaction=(shift,)
-        ).setup(numbers)
-        if differentiation == "implicit":
-            prepared = prepare_converged_root_batch(sys_0, pos_batch)
-            result = evaluate_converged_root_batch(prepared)
-            energies = result.energy.sum(-1)
-        else:
-            energies = torch.stack(
-                [
-                    sys_0.singlepoint(pos_batch[0]).energy.sum(-1),
-                    sys_0.singlepoint(pos_batch[1]).energy.sum(-1),
-                ]
-            )
-        weighted = (energies * torch.tensor([1.0, 1.7], **DD64)).sum()
-        grads = torch.autograd.grad(
-            weighted, (pos_batch, cls_k, shift_s, hard_h)
-        )
-        return energies.detach(), grads
-
-    e_bi, g_bi = eval_conformer_batch("implicit")
-    e_bu, g_bu = eval_conformer_batch("unrolled")
-    torch.testing.assert_close(e_bi, e_bu, rtol=1e-9, atol=1e-10)
-    for gi, gu in zip(g_bi, g_bu):
-        torch.testing.assert_close(gi, gu, rtol=1e-6, atol=1e-7)
-
 
 def _system_total_energy(system: System, positions: Tensor) -> Tensor:
     """Return scalar total energy of ``system`` at ``positions``."""
@@ -639,6 +583,7 @@ def test_system_vmap_forces_and_hessian_with_custom_components() -> None:
         par=ParamModule(GFN1_XTB, **DD64),
         config=Config.create(
             int_driver="pytorch",
+            differentiation="unrolled",
             x_atol=1.0e-10,
             x_atol_max=1.0e-10,
             maxiter=14,
@@ -683,6 +628,7 @@ def test_system_electric_and_vibrational_transforms_with_custom_components() -> 
         par=ParamModule(GFN1_XTB, **DD64),
         config=Config.create(
             int_driver="pytorch",
+            differentiation="unrolled",
             int_level=labels.INTLEVEL_DIPOLE,
             x_atol=1.0e-10,
             x_atol_max=1.0e-10,
@@ -741,7 +687,7 @@ def test_vmap_runtime_fallback_for_data_dependent_custom_component() -> None:
     scale = torch.tensor(0.03, **DD64, requires_grad=True)
     comp = DataDependentClassical(scale=scale)
     par = ParamModule(GFN1_XTB, **DD64)
-    cfg = Config.create(int_driver="pytorch")
+    cfg = Config.create(int_driver="pytorch", differentiation="unrolled")
     sys_a = Model(par=par, config=cfg, classical=(comp,)).setup(numbers)
     assert can_vmap_system(sys_a)
 
@@ -978,48 +924,6 @@ def test_exact_core_tree_stack_and_duplicate_label_non_tensor_classicals() -> (
     )
     res_2d = calc_dup_2d.singlepoint(pos.unsqueeze(0))
     torch.testing.assert_close(res_2d.energy.sum(), expected)
-
-
-def test_batch_implicit_second_order_derivatives_with_custom_interaction() -> (
-    None
-):
-    """evaluate_converged_root_batch supports create_graph=True 2nd-order derivatives with custom Interaction."""
-    numbers, pos_a = _lih_inputs()
-    pos_b = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 3.2]], **DD64)
-    par = ParamModule(GFN1_XTB, **DD64)
-
-    def second_deriv(diff_mode: str) -> tuple[Tensor, Tensor]:
-        s_param = torch.tensor(0.025, **DD64, requires_grad=True)
-        h_param = torch.tensor(0.09, **DD64, requires_grad=True)
-        pos_batch = torch.stack([pos_a, pos_b], dim=0)
-        cfg = Config.create(
-            int_driver="pytorch",
-            differentiation=diff_mode,
-            x_atol=1.0e-11,
-            x_atol_max=1.0e-11,
-            maxiter=80,
-        )
-        sys_b = Model(
-            par=par,
-            config=cfg,
-            interaction=(OnsiteShift(scale=s_param, hardness=h_param),),
-        ).setup(numbers)
-        if diff_mode == "implicit":
-            prepared = prepare_converged_root_batch(sys_b, pos_batch)
-            loss = evaluate_converged_root_batch(prepared).energy.sum()
-        else:
-            loss = (
-                sys_b.singlepoint(pos_batch[0]).energy.sum()
-                + sys_b.singlepoint(pos_batch[1]).energy.sum()
-            )
-        (g1,) = torch.autograd.grad(loss, s_param, create_graph=True)
-        (g2,) = torch.autograd.grad(g1, s_param)
-        return g1.detach(), g2.detach()
-
-    g1_i, g2_i = second_deriv("implicit")
-    g1_u, g2_u = second_deriv("unrolled")
-    torch.testing.assert_close(g1_i, g1_u, rtol=1e-6, atol=1e-7)
-    torch.testing.assert_close(g2_i, g2_u, rtol=1e-4, atol=1e-5)
 
 
 def test_duplicate_interaction_labels_rejected_across_setup_and_eval_modes() -> (
@@ -1314,10 +1218,9 @@ def test_nonlinear_multipole_interaction_variational_and_second_derivatives() ->
         numbers=numbers, positions=pos_a, ihelp=ihelp
     )
     ilist = InteractionList(base_inter)
-    scf_iset = prepare_scf_interactions(ilist, idata, numbers)
-    charges = SCFCharges(mono=q_mono, dipole=q_dip, quad=q_quad)
-    pot = potential_from_charges(charges, scf_iset, ihelp)
-    e_int = interaction_energy_from_charges(charges, scf_iset, ihelp).sum()
+    charges = Charges(mono=q_mono, dipole=q_dip, quad=q_quad)
+    pot = ilist.get_potential(idata, charges, ihelp)
+    e_int = ilist.get_energy(charges, idata, ihelp).sum()
     d_mono, d_dip, d_quad = torch.autograd.grad(e_int, (q_mono, q_dip, q_quad))
     assert (
         pot.mono is not None and pot.dipole is not None and pot.quad is not None
@@ -1360,14 +1263,14 @@ def test_nonlinear_multipole_interaction_variational_and_second_derivatives() ->
             ),
             interaction=(inter,),
         ).setup(numbers)
-        if batched and diff_mode == "implicit":
-            prep = prepare_converged_root_batch(sys_nl, p_in)
-            total_e = evaluate_converged_root_batch(prep).energy.sum()
-        elif batched:
-            total_e = (
-                sys_nl.singlepoint(p_in[0]).energy.sum()
-                + sys_nl.singlepoint(p_in[1]).energy.sum()
+        if batched:
+            from dxtb._src.calculators.packed_result import (
+                evaluate_packed_systems,
             )
+
+            total_e = evaluate_packed_systems(
+                (sys_nl, sys_nl), (p_in[0], p_in[1])
+            ).energy.sum()
         else:
             total_e = sys_nl.singlepoint(p_in).energy.sum()
         first_grads = torch.autograd.grad(
@@ -1576,7 +1479,12 @@ def test_duplicate_custom_classical_labels_preserve_label_in_get_cache() -> (
             LabelDependentClassical(weight=torch.tensor(0.03, **DD64)),
             LabelDependentClassical(weight=torch.tensor(0.07, **DD64)),
         ),
-        opts={"verbosity": 0, "int_driver": "pytorch", "batch_mode": 1},
+        opts={
+            "verbosity": 0,
+            "int_driver": "pytorch",
+            "differentiation": "unrolled",
+            "batch_mode": 1,
+        },
         **DD64,
     )
     lanes_bm1 = build_calculator_lane_systems(calc_bm1)
@@ -1617,7 +1525,7 @@ def test_vmap_fallback_source_id_and_user_errors() -> None:
     numbers, pos_a = _lih_inputs()
     pos_b = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 3.3]], **DD64)
     par = ParamModule(GFN1_XTB, **DD64)
-    cfg = Config.create(int_driver="pytorch")
+    cfg = Config.create(int_driver="pytorch", differentiation="unrolled")
 
     class ThresholdItemClassical(Classical):
         k: Tensor = child()

@@ -40,7 +40,7 @@ from dxtb._src.typing import DD
 from dxtb._src.typing.exceptions import SCFConvergenceError
 
 from ..conftest import DEVICE
-from ..utils import scf_strategy
+from ..utils import scf_options
 from .element_sets import ALL_DOUBLE_REPS_FLOAT, reps_both_dtypes
 from .samples import samples
 from .uhf_table import uhf, uhf_anion, uhf_cation
@@ -326,7 +326,7 @@ opts = {
     "fermi_maxiter": 500,
     "differentiation": "implicit",
     # better convergence for atoms
-    "strategy": scf_strategy("anderson", "potential"),
+    **scf_options("anderson", "potential"),
     "verbosity": 0,
 }
 
@@ -427,20 +427,22 @@ def test_element_anion(dtype: torch.dtype, number: int) -> None:
 @pytest.mark.parametrize(
     "dtype, number",
     [
-        pytest.param(
-            dtype,
-            number,
-            marks=pytest.mark.xfail(
-                raises=SCFConvergenceError,
-                strict=True,
-                reason=(
-                    "Neutral Mn (Z=25) does not converge with default "
-                    "potential mixing."
+        (
+            pytest.param(
+                dtype,
+                number,
+                marks=pytest.mark.xfail(
+                    raises=SCFConvergenceError,
+                    strict=True,
+                    reason=(
+                        "Neutral Mn (Z=25) does not converge with default "
+                        "potential mixing."
+                    ),
                 ),
-            ),
+            )
+            if number == 25
+            else (dtype, number)
         )
-        if number == 25
-        else (dtype, number)
         for dtype in (torch.float, torch.double)
         for number in (1, 2, 10, 25, 26, 50, 86)
     ],

@@ -34,14 +34,14 @@ from dxtb._src.exlibs.available import has_libcint
 from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
-from ..utils import get_param_module, scf_strategy
+from ..utils import get_param_module, scf_options
 from .samples import samples
 
 opts = {
     "verbosity": 0,
     "maxiter": 50,
     "differentiation": "implicit",
-    "strategy": scf_strategy("anderson", "potential"),
+    **scf_options("anderson", "potential"),
 }
 
 ##############################################################################
@@ -109,7 +109,7 @@ def single_medium(
             "damp": 0.05 if converger == "linear" else 0.4,
             "fermi_partition": "atomic",
             "maxiter": 300,
-            "strategy": scf_strategy(converger, "potential"),
+            **scf_options(converger, "potential"),
             "x_atol": tol,
         },
     )
@@ -477,9 +477,7 @@ def test_batch_special(dtype: torch.dtype, converger: str) -> None:
     chrg = torch.tensor([0.0, 0.0], **dd)
     ref = torch.tensor([-2.8629311088577, -4.1663539440167], **dd)
 
-    options = dict(
-        opts, **{"strategy": scf_strategy(converger, "potential")}
-    )
+    options = dict(opts, **{**scf_options(converger, "potential")})
     calc = Calculator(
         numbers, get_param_module("gfn1", **dd), opts=options, **dd
     )

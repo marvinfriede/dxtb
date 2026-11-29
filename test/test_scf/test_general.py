@@ -29,21 +29,25 @@ from dxtb._src.integral.container import IntegralMatrices
 from dxtb._src.scf.iterator import solve
 from dxtb.config import ConfigSCF
 
-from ..utils import scf_strategy
+from ..utils import scf_options
 
 
-def test_invalid_public_strategy_and_differentiation_are_rejected() -> None:
-    """The public API validates named strategy and derivative policy values."""
-    with pytest.raises(ValueError, match="Unknown SCF strategy"):
-        ConfigSCF.create(strategy="fail")
-    with pytest.raises(ValueError, match="unrolled.*implicit"):
+def test_invalid_public_mixer_and_differentiation_are_rejected() -> None:
+    """The public API validates named mixer and derivative policy values."""
+    with pytest.raises(ValueError, match="Unknown SCF mixer"):
+        ConfigSCF.create(mixer="fail")
+    with pytest.raises(TypeError):
+        ConfigSCF.create(strategy="fail")  # type: ignore[call-arg]
+    with pytest.raises(
+        ValueError, match="implicit.*unrolled|unrolled.*implicit"
+    ):
         ConfigSCF.create(differentiation="single-shot")
 
 
-def test_legacy_mixer_constructor_is_not_part_of_core_config() -> None:
-    """Mixer labels do not remain fields of immutable ConfigSCF."""
+def test_legacy_mixer_constructor_validates_mixer_type() -> None:
+    """Arbitrary non-converger objects are rejected by ConfigSCF."""
     with pytest.raises(TypeError):
-        ConfigSCF(mixer=object())  # type: ignore[call-arg]
+        ConfigSCF(mixer=object())  # type: ignore[arg-type]
 
 
 def test_scf_solve_rejects_batched_input_and_runs_single_system() -> None:
@@ -64,7 +68,7 @@ def test_scf_solve_rejects_batched_input_and_runs_single_system() -> None:
         dtype=torch.float64,
         opts={
             "verbosity": 0,
-            "strategy": scf_strategy("linear"),
+            **scf_options("linear"),
             "maxiter": 5,
         },
         batch_mode=2,
@@ -107,7 +111,7 @@ def test_scf_solve_rejects_batched_input_and_runs_single_system() -> None:
         dtype=torch.float64,
         opts={
             "verbosity": 0,
-            "strategy": scf_strategy("anderson", "charge"),
+            **scf_options("anderson", "charge"),
             "maxiter": 30,
         },
     )

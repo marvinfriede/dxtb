@@ -11,28 +11,20 @@ from torch.func import jacfwd, jvp, vmap
 
 from dxtb import GFN1_XTB, GFN2_XTB
 from dxtb._src.scf import (
-    SCFCharges,
-    SCFMapResult,
-    SCFPotential,
+    Charges,
+    Potential,
     SCFSolverSettings,
-    SCFSpectralResult,
-    SCFStage,
-    SCFStrategy,
+    SCFStep,
 )
 from dxtb._src.scf.broyden import (
     BroydenConverger,
     BroydenConvergerSettings,
     BroydenState,
-    _apply_inverse,
+    _apply,
     _update_inverse,
 )
 from dxtb._src.scf.converger import SCFConvergerContext
-from dxtb._src.scf.problem import (
-    SCFMapResult,
-    SCFPhysicalState,
-    SCFProblem,
-    SCFVariable,
-)
+from dxtb._src.scf.problem import SCFProblem, SCFVariable
 from dxtb._src.scf.solver import _solve_map
 
 
@@ -54,17 +46,12 @@ def _propose(
         damp=x.new_tensor(damp),
         proposal_x=mapped,
     )
-    physical_state = SCFPhysicalState(
-        x=x,
-        map_result=cast(
-            SCFMapResult,
-            SimpleNamespace(
-                mapped_x=mapped if raw_mapped is None else raw_mapped
-            ),
-        ),
+    step_obj = cast(
+        SCFStep,
+        SimpleNamespace(mapped_x=mapped if raw_mapped is None else raw_mapped),
     )
     proposal = method.propose(
-        cast(SCFProblem, None), physical_state, state, context
+        cast(SCFProblem, None), x, step_obj, state, context
     )
     assert isinstance(proposal.state, BroydenState)
     return proposal.x, proposal.state
@@ -156,7 +143,13 @@ def test_broyden_low_rank_update_matches_dense_first_method_reference() -> None:
         inverse = inverse + torch.outer(c, d)
         vector = torch.tensor([0.7, -0.4, 0.2], dtype=x.dtype)
         expected_inverse_action = inverse @ vector
-        actual_inverse_action = _apply_inverse(next_state, vector, 0.5)
+        actual_inverse_action = _apply(
+            next_state.c_history,
+            next_state.d_history,
+            next_state.valid_history,
+            vector,
+            0.5,
+        )
         torch.testing.assert_close(
             actual_inverse_action,
             expected_inverse_action,
@@ -204,7 +197,9 @@ def test_broyden_capacity_restarts_and_inserts_current_secant() -> None:
 
 def test_broyden_rejects_degenerate_secant_without_nan_history() -> None:
     """A zero secant denominator restarts instead of storing NaN corrections."""
-    method = BroydenConverger(BroydenConvergerSettings(secant_quality_tolerance=0.0))
+    method = BroydenConverger(
+        BroydenConvergerSettings(secant_quality_tolerance=0.0)
+    )
     x0 = torch.tensor([0.0, 1.0], dtype=torch.float64)
     mapped0 = torch.tensor([0.4, 0.7], dtype=x0.dtype)
     x1, state = _propose(method, x0, mapped0, None, step=1)
@@ -279,19 +274,17 @@ def test_broyden_history_has_fixed_bounded_shapes(rank: int) -> None:
     assert state.d_history.numel() == rank * x.numel()
 
 
-def _synthetic_map(mapped: torch.Tensor) -> SCFMapResult:
-    return SCFMapResult(
+def _synthetic_map(mapped: torch.Tensor) -> SCFStep:
+    return SCFStep(
         mapped_x=mapped,
-        driving_potential=SCFPotential(mono=mapped),
-        spectral=SCFSpectralResult(
-            charges=SCFCharges(mono=mapped),
-            hamiltonian=mapped,
-            density=mapped,
-            emo=mapped,
-            coefficients=mapped,
-            occupation=mapped,
-            orbital_energy=mapped,
-        ),
+        driving_potential=Potential(mono=mapped),
+        charges=Charges(mono=mapped),
+        hamiltonian=mapped,
+        density=mapped,
+        emo=mapped,
+        coefficients=mapped,
+        occupation=mapped,
+        orbital_energy=mapped,
     )
 
 
@@ -302,7 +295,6 @@ def _affine_outcome(
     tolerance: float = 0.0,
     maxiter: int = 5,
     mix_guess: bool = True,
-    record_trace: bool = False,
 ):
     settings = SCFSolverSettings(
         maxiter=10 if tolerance > 0.0 else maxiter,
@@ -313,7 +305,7 @@ def _affine_outcome(
     )
     method = BroydenConverger(BroydenConvergerSettings(max_rank=3))
 
-    def map_fn(x: torch.Tensor) -> SCFMapResult:
+    def map_fn(x: torch.Tensor) -> SCFStep:
         return _synthetic_map(slope * x + 0.7)
 
     outcome = _solve_map(
@@ -321,14 +313,13 @@ def _affine_outcome(
         settings,
         map_fn,
         problem=None,
-        strategy=SCFStrategy((SCFStage(method),)),
-        record_trace=record_trace,
+        method=method,
     )
     return outcome
 
 
 def _solve_affine(initial: torch.Tensor, slope: torch.Tensor) -> torch.Tensor:
-    return _affine_outcome(initial, slope).map_result.mapped_x.sum()
+    return _affine_outcome(initial, slope).step.mapped_x.sum()
 
 
 def test_broyden_shared_controller_supports_transforms_and_trace() -> None:
@@ -366,7 +357,7 @@ def test_broyden_shared_controller_supports_transforms_and_trace() -> None:
     def mixed_solve(x: torch.Tensor) -> tuple[torch.Tensor, ...]:
         outcome = _affine_outcome(x, slope, tolerance=0.05)
         return (
-            outcome.map_result.mapped_x.sum(),
+            outcome.step.mapped_x.sum(),
             outcome.iterations,
             outcome.converged,
         )
@@ -375,16 +366,6 @@ def test_broyden_shared_controller_supports_transforms_and_trace() -> None:
     assert mixed[1].unique().numel() > 1
     assert torch.equal(mixed[2], torch.ones_like(mixed[2], dtype=torch.bool))
 
-    traced = _affine_outcome(initial, slope, mix_guess=False, record_trace=True)
-    assert traced.trace is not None
-    assert len(traced.trace.converger_state) == 8
-    assert traced.trace.converger_state[0].shape[0] == 6
-    assert torch.equal(
-        traced.trace.converger_state[0][0],
-        torch.zeros_like(traced.trace.converger_state[0][0]),
-    )
-    assert traced.trace.converger_state[0][0].shape == (2,)
-
 
 def test_full_broyden_keeps_position_parameter_and_field_gradients() -> None:
     """Unrolled single-System Broyden keeps physical input graphs connected."""
@@ -392,7 +373,7 @@ def test_full_broyden_keeps_position_parameter_and_field_gradients() -> None:
 
     from dxtb import GFN1_XTB
     from dxtb._src.param import ParamModule
-    from dxtb._src.scf.eager import run_eager_scf
+    from dxtb._src.scf.iterator import solve
 
     dtype = torch.float64
     positions = torch.tensor(
@@ -418,7 +399,11 @@ def test_full_broyden_keeps_position_parameter_and_field_gradients() -> None:
         parameter_module=parameter_module,
         dtype=dtype,
     )
-    result = run_eager_scf(
+    from dataclasses import replace
+
+    from dxtb.scf import SCFDifferentiation
+
+    result = solve(
         case.system.numbers,
         positions,
         case.charge,
@@ -426,12 +411,13 @@ def test_full_broyden_keeps_position_parameter_and_field_gradients() -> None:
         case.interactions,
         case.interaction_data,
         case.system.ihelp,
-        case.system.config.scf,
+        replace(
+            case.system.config.scf, differentiation=SCFDifferentiation.UNROLLED
+        ),
         case.integrals,
         case.refocc,
     )
-    assert result.scf is not None
-    energy = result.scf.energy.sum() + result.scf.fenergy.sum()
+    energy = result.energy.sum() + result.fenergy.sum()
     gradients = torch.autograd.grad(energy, (positions, parameter, field))
     for gradient in gradients:
         assert torch.isfinite(gradient).all()

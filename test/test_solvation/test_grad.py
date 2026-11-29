@@ -28,13 +28,13 @@ from dxtb._src.components.interactions.solvation import alpb
 from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
-from ..utils import scf_strategy
+from ..utils import scf_options
 from .samples import samples
 
 opts = {
     "x_atol": 1e-10,
     "differentiation": "implicit",
-    "strategy": scf_strategy("anderson", "potential"),
+    **scf_options("anderson", "potential"),
     "verbosity": 0,
 }
 

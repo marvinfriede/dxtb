@@ -30,27 +30,23 @@ from torch.func import jacfwd, jacrev, jvp, vmap
 from dxtb import GFN1_XTB, GFN2_XTB, labels
 from dxtb._src.param import ParamModule
 from dxtb._src.scf import (
-    SCFCharges,
-    SCFPotential,
-)
-from dxtb._src.scf import anderson as functional_anderson
-from dxtb._src.scf import (
+    Charges,
+    Potential,
     fock_initial_guess,
     fock_map,
-    scf_subsolves_ok,
 )
 from dxtb._src.scf import map as functional_map
 from dxtb._src.scf import potential_to_hamiltonian
 from dxtb._src.scf import problem as functional_problem
 from dxtb._src.scf import (
     setup_solver_settings,
-    solve_scf_fock_simple,
+    solve_scf_problem,
+    validate_fock_state,
 )
-from dxtb._src.scf import solver as functional_solver
-from dxtb._src.scf import validate_fock_state
+from dxtb._src.scf.solver import _solve_map, _solve_scf_with_meta
 from dxtb.scf import LinearConverger
 
-from ..utils import scf_strategy
+from ..utils import scf_options
 from ._anderson_helpers import from_config as setup_anderson_solver_settings
 from ._anderson_helpers import solve_fock as solve_scf_fock_anderson
 from .test_map import (
@@ -60,9 +56,21 @@ from .test_map import (
 )
 
 
+def solve_scf_fock_simple(guess, inputs, settings):
+    """Test helper solving Fock mode with linear mixing."""
+    return solve_scf_problem(
+        guess,
+        functional_problem.SCFProblem(
+            inputs, functional_problem.SCFVariable.FOCK
+        ),
+        settings,
+        LinearConverger(),
+    )
+
+
 def _fock_guess(case: SimpleNamespace) -> torch.Tensor:
     layout = case.inputs.charge_layout
-    initial = SCFCharges(
+    initial = Charges(
         mono=case.initial_charges,
         dipole=(
             None
@@ -86,14 +94,14 @@ def _run_functional(
     **anderson: object,
 ) -> tuple[SimpleNamespace, torch.Tensor, object]:
     options = {
-        "strategy": scf_strategy(converger, "fock", **anderson),
+        **scf_options(converger, "fock", **anderson),
         **options,
     }
     functional = _prepare_case(method, scf_options=options)
     guess = _fock_guess(functional)
     _assert_tensor_equal(guess, functional.x)
     config = functional.system.config.scf
-    if isinstance(config.strategy.stages[0].converger, LinearConverger):
+    if isinstance(config.converger, LinearConverger):
         settings = setup_solver_settings(config, guess.dtype)
         result = solve_scf_fock_simple(guess, functional.inputs, settings)
     else:
@@ -109,7 +117,7 @@ def test_fock_initial_guess_without_spectrum(
     """Initial Fock guess is a charge-to-potential-to-H conversion only."""
     case = _prepare_case(
         method,
-        scf_options={"strategy": scf_strategy("anderson", "fock")},
+        scf_options={**scf_options("anderson", "fock")},
     )
     functional_guess = _fock_guess(case)
     _assert_tensor_equal(functional_guess, case.x)
@@ -137,7 +145,7 @@ def test_fock_initial_guess_call_local_parity(
     """Fock guess conversion preserves explicit count and field inputs."""
     case = _prepare_case(
         GFN1_XTB,
-        scf_options={"strategy": scf_strategy("anderson", "fock")},
+        scf_options={**scf_options("anderson", "fock")},
         **kwargs,
     )
     _assert_tensor_equal(_fock_guess(case), case.x)
@@ -146,7 +154,7 @@ def test_fock_initial_guess_call_local_parity(
 def test_fock_state_requires_single_structural_matrix() -> None:
     """Fock validation checks rank and static shape without values."""
     case = _prepare_case(
-        GFN1_XTB, scf_options={"strategy": scf_strategy("anderson", "fock")}
+        GFN1_XTB, scf_options={**scf_options("anderson", "fock")}
     )
     guess = _fock_guess(case)
     validate_fock_state(guess, case.inputs)
@@ -178,7 +186,7 @@ def test_fock_raw_map_invariants(
     functional = _prepare_case(
         method,
         scf_options={
-            "strategy": scf_strategy("anderson", "fock"),
+            **scf_options("anderson", "fock"),
             "fermi_etemp": temperature,
         },
     )
@@ -188,7 +196,7 @@ def test_fock_raw_map_invariants(
         delta = delta + delta.mT
         x = x + delta
     actual = fock_map(x, functional.inputs)
-    _assert_tensor_equal(actual.spectral.hamiltonian, x)
+    _assert_tensor_equal(actual.hamiltonian, x)
     actual_projector = (
         actual.coefficients
         @ torch.diag_embed(actual.occupation.sum(-2))
@@ -218,7 +226,7 @@ def test_fock_raw_map_charged_spin_and_field(kwargs: dict[str, object]) -> None:
     """Fock raw maps retain explicit count and call-local field inputs."""
     functional = _prepare_case(
         GFN1_XTB,
-        scf_options={"strategy": scf_strategy("anderson", "fock")},
+        scf_options={**scf_options("anderson", "fock")},
         **kwargs,
     )
     x = _fock_guess(functional)
@@ -230,9 +238,7 @@ def test_fock_raw_map_charged_spin_and_field(kwargs: dict[str, object]) -> None:
 
 @pytest.mark.parametrize("maxiter", [0, 1, 2])
 @pytest.mark.parametrize("mix_guess", [False, True])
-def test_fock_simple_finite_budget(
-    maxiter: int, mix_guess: bool
-) -> None:
+def test_fock_simple_finite_budget(maxiter: int, mix_guess: bool) -> None:
     """Fock Simple preserves finite-budget result phases and counts."""
     _, _, result = _run_functional(
         {
@@ -244,16 +250,8 @@ def test_fock_simple_finite_budget(
         converger="linear",
     )
     assert int(result.iterations) == maxiter + 1
-    _assert_tensor_equal(result.hamiltonian, result.map_result.mapped_x)
-    _assert_tensor_equal(
-        result.final_evaluation.hamiltonian, result.map_result.mapped_x
-    )
-    assert result.final_evaluation is not result.map_result.spectral
     assert not bool(result.converged)
-    if maxiter == 0:
-        assert not torch.equal(
-            result.final_charges.mono, result.map_result.charges.mono
-        )
+    assert torch.isfinite(result.hamiltonian).all()
 
 
 @pytest.mark.parametrize(
@@ -278,26 +276,33 @@ def test_fock_normal_convergence(converger: str) -> None:
 
 
 def test_fock_anderson_early_convergence_matches_selected_map() -> None:
-    """Raw convergence alone cannot stop before Fock certification passes."""
-    case, _, result = _run_functional(
-        {
+    """Residual convergence retains the selected physical map result."""
+    case = _prepare_case(
+        GFN1_XTB,
+        scf_options={
+            **scf_options("anderson", "fock", generations=2, soft_start=False),
             "maxiter": 8,
             "mix_guess": True,
             "x_atol": 1.0e6,
             "x_atol_max": 1.0e6,
         },
-        generations=2,
-        soft_start=False,
     )
+    guess = _fock_guess(case)
+    settings = setup_anderson_solver_settings(
+        case.system.config.scf, guess.dtype
+    )
+    problem = functional_problem.SCFProblem(
+        case.inputs, functional_problem.SCFVariable.FOCK
+    )
+    from ._anderson_helpers import solve_common
+
+    outcome = solve_common(guess, settings, problem.map, problem=problem)
+    result = solve_scf_fock_anderson(guess, case.inputs, settings)
     assert bool(result.converged)
-    assert int(result.iterations) > 2
-    assert result.diagnostics.certification is not None
-    assert bool(result.diagnostics.certification.result.certified)
-    expected = functional_problem.fock_map(result.root_x, case.inputs)
-    _assert_tensor_equal(result.map_result.mapped_x, expected.mapped_x)
-    _assert_tensor_equal(
-        result.map_result.spectral.density, expected.spectral.density
-    )
+    assert int(result.iterations) == 2
+    expected = functional_problem.fock_map(outcome.root_x, case.inputs)
+    _assert_tensor_equal(outcome.step.mapped_x, expected.mapped_x)
+    _assert_tensor_equal(outcome.step.density, expected.density)
 
 
 @pytest.mark.parametrize(
@@ -321,7 +326,7 @@ def test_fock_final_free_energy(
         GFN1_XTB,
         charge=charge,
         scf_options={
-            "strategy": scf_strategy("linear", "fock"),
+            **scf_options("linear", "fock"),
             "maxiter": 0,
             "fermi_etemp": temperature,
             "fermi_partition": partition,
@@ -334,7 +339,9 @@ def test_fock_final_free_energy(
     result = solve_scf_fock_simple(guess, functional_case.inputs, settings)
     assert torch.isfinite(result.fenergy).all()
     assert torch.isfinite(result.energy).all()
-    if temperature > 0.0 and (temperature >= 3.0e-7 / KELVIN2AU or charge != 0.0):
+    if temperature > 0.0 and (
+        temperature >= 3.0e-7 / KELVIN2AU or charge != 0.0
+    ):
         assert torch.count_nonzero(result.fenergy) > 0
 
 
@@ -345,9 +352,7 @@ def test_fock_anderson_intermediate_matrices_remain_symmetric(
     case = _prepare_case(
         GFN1_XTB,
         scf_options={
-            "strategy": scf_strategy(
-                "anderson", "fock", generations=1, soft_start=False
-            ),
+            **scf_options("anderson", "fock", generations=1, soft_start=False),
             "maxiter": 5,
             "mix_guess": True,
             "x_atol": 0.0,
@@ -372,7 +377,6 @@ def test_fock_anderson_intermediate_matrices_remain_symmetric(
     assert len(states) > 2
     for value in (
         guess,
-        result.map_result.mapped_x,
         result.hamiltonian,
         *states,
     ):
@@ -387,7 +391,7 @@ def test_fock_maxiter_zero_uses_one_raw_and_one_final_spectrum(
     case = _prepare_case(
         GFN1_XTB,
         scf_options={
-            "strategy": scf_strategy(converger, "fock"),
+            **scf_options(converger, "fock"),
             "maxiter": 0,
             "fermi_etemp": 300.0,
         },
@@ -414,10 +418,7 @@ def test_fock_maxiter_zero_uses_one_raw_and_one_final_spectrum(
     assert calls == 2
     assert int(result.iterations) == 1
     assert not bool(result.converged)
-    assert result.trajectory_status is None
-    assert result.map_result.fermi_status is not None
-    assert result.final_evaluation.fermi_status is not None
-    assert bool(scf_subsolves_ok(result))
+    assert torch.isfinite(result.fenergy).all()
 
 
 @pytest.mark.parametrize("temperature", [0.0, 300.0])
@@ -439,12 +440,6 @@ def test_fock_anderson_accelerates_and_preserves_symmetry(
     assert int(result.iterations) == 9
     assert torch.allclose(guess, guess.mT, atol=2e-13, rtol=0)
     assert torch.allclose(
-        result.map_result.mapped_x,
-        result.map_result.mapped_x.mT,
-        atol=2e-13,
-        rtol=0,
-    )
-    assert torch.allclose(
         result.hamiltonian, result.hamiltonian.mT, atol=2e-13, rtol=0
     )
 
@@ -462,16 +457,16 @@ def test_fock_gfn2_multipole_solver() -> None:
         converger="linear",
         method=GFN2_XTB,
     )
-    assert result.final_charges.dipole is not None
-    assert result.final_charges.quad is not None
-    assert result.final_potential.dipole is not None
-    assert result.final_potential.quad is not None
+    assert result.charges.dipole is not None
+    assert result.charges.quad is not None
+    assert result.potential.dipole is not None
+    assert result.potential.quad is not None
 
 
 def test_fock_position_derivatives_match_physical_fd() -> None:
     """Fock density response matches physical finite differences."""
     options: dict[str, object] = {
-        "strategy": scf_strategy("linear", "fock"),
+        **scf_options("linear", "fock"),
         "maxiter": 1,
         "mix_guess": False,
         "x_atol": 0.0,
@@ -510,7 +505,7 @@ def test_fock_position_derivatives_match_physical_fd() -> None:
 def test_fock_parameter_and_field_gradients() -> None:
     """Fock finalization preserves parameter and explicit-field graphs."""
     options: dict[str, object] = {
-        "strategy": scf_strategy("linear", "fock"),
+        **scf_options("linear", "fock"),
         "maxiter": 0,
         "fermi_etemp": 300.0,
     }
@@ -559,15 +554,13 @@ def test_fock_fractional_charge_gradient_matches_physical_fd() -> None:
     """Finite-temperature Fock finalization preserves charge/electron AD."""
     charge = torch.tensor([0.25], dtype=torch.float64, requires_grad=True)
     options: dict[str, object] = {
-        "strategy": scf_strategy("linear", "fock"),
+        **scf_options("linear", "fock"),
         "maxiter": 0,
         "fermi_etemp": 300.0,
     }
     functional = _prepare_case(GFN1_XTB, charge=charge, scf_options=options)
     guess = _fock_guess(functional)
-    settings = setup_solver_settings(
-        functional.system.config.scf, guess.dtype
-    )
+    settings = setup_solver_settings(functional.system.config.scf, guess.dtype)
     result = solve_scf_fock_simple(guess, functional.inputs, settings)
     actual = torch.autograd.grad(
         (result.energy + result.fenergy).sum(), charge
@@ -591,7 +584,7 @@ def test_fock_fractional_charge_gradient_matches_physical_fd() -> None:
 def test_fock_map_reverse_jvp_jacfwd_are_finite() -> None:
     """Fock map transforms remain finite for symmetric matrix directions."""
     case = _prepare_case(
-        GFN1_XTB, scf_options={"strategy": scf_strategy("anderson", "fock")}
+        GFN1_XTB, scf_options={**scf_options("anderson", "fock")}
     )
     x = _fock_guess(case)
     direction = torch.arange(x.numel(), dtype=x.dtype).reshape_as(x) / 1000
@@ -609,7 +602,7 @@ def test_fock_map_reverse_jvp_jacfwd_are_finite() -> None:
 def test_potential_to_hamiltonian_transform_ladder_is_consistent() -> None:
     """The smooth potential assembly subpath agrees across AD modes."""
     case = _prepare_case(
-        GFN2_XTB, scf_options={"strategy": scf_strategy("anderson", "fock")}
+        GFN2_XTB, scf_options={**scf_options("anderson", "fock")}
     )
     point = case.integrals.hcore.new_zeros(
         case.inputs.charge_layout.mono_shape
@@ -622,7 +615,7 @@ def test_potential_to_hamiltonian_transform_ladder_is_consistent() -> None:
             case.integrals.dipole,
             case.integrals.quadrupole,
             case.inputs.index,
-            SCFPotential(mono=mono),
+            Potential(mono=mono),
         )
         return hamiltonian.square().sum()
 
@@ -650,7 +643,7 @@ def test_fock_solver_vmap_matches_loop() -> None:
     case = _prepare_case(
         GFN1_XTB,
         scf_options={
-            "strategy": scf_strategy("linear", "fock"),
+            **scf_options("linear", "fock"),
             "maxiter": 1,
             "mix_guess": False,
             "x_atol": 0.0,
@@ -665,19 +658,26 @@ def test_fock_solver_vmap_matches_loop() -> None:
     settings = setup_solver_settings(case.system.config.scf, guess.dtype)
 
     def run(x: torch.Tensor):
-        result = solve_scf_fock_simple(x, case.inputs, settings)
+        result, final_step, first_ff, _ = _solve_scf_with_meta(
+            x,
+            functional_problem.SCFProblem(
+                case.inputs, functional_problem.SCFVariable.FOCK
+            ),
+            settings,
+            LinearConverger(),
+        )
+        assert final_step.fermi_status is not None
         return (
             result.energy,
             result.fenergy,
             result.iterations,
             result.converged,
-            result.trajectory_status.fermi_converged,
-            result.trajectory_status.electron_count_ok,
-            result.final_evaluation.fermi_status.converged,
+            first_ff,
+            final_step.fermi_status.converged,
         )
 
     mapped = vmap(run)(guesses)
-    looped = tuple(torch.stack([run(x)[i] for x in guesses]) for i in range(7))
+    looped = tuple(torch.stack([run(x)[i] for x in guesses]) for i in range(6))
     for actual, expected in zip(mapped, looped):
         torch.testing.assert_close(actual, expected, rtol=0.0, atol=2e-13)
 
@@ -689,7 +689,7 @@ def test_fock_raw_failure_survives_valid_later_and_final_spectra(
     case = _prepare_case(
         GFN1_XTB,
         scf_options={
-            "strategy": scf_strategy("linear", "fock"),
+            **scf_options("linear", "fock"),
             "maxiter": 1,
             "mix_guess": False,
             "fermi_etemp": 300.0,
@@ -711,26 +711,23 @@ def test_fock_raw_failure_survives_valid_later_and_final_spectra(
                 result.fermi_status,
                 converged=torch.zeros_like(result.fermi_status.converged),
             )
-            result = replace(
-                result,
-                spectral=replace(result.spectral, fermi_status=status),
-            )
+            result = replace(result, fermi_status=status)
         return result
 
     monkeypatch.setattr(functional_problem, "fock_map", fail_initial)
     settings = setup_solver_settings(case.system.config.scf, guess.dtype)
-    result = solve_scf_fock_simple(guess, case.inputs, settings)
+    result, final_step, _, _ = _solve_scf_with_meta(
+        guess,
+        functional_problem.SCFProblem(
+            case.inputs, functional_problem.SCFVariable.FOCK
+        ),
+        settings,
+        LinearConverger(),
+    )
     assert calls == 2
+    assert final_step.fermi_status is not None
+    assert bool(final_step.fermi_status.converged.all())
     assert not bool(result.converged)
-    assert result.diagnostics.certification is not None
-    assert not bool(result.diagnostics.certification.result.stationarity_ok)
-    assert result.trajectory_status is not None
-    assert not bool(result.trajectory_status.fermi_converged.all())
-    assert result.map_result.fermi_status is not None
-    assert bool(result.map_result.fermi_status.converged.all())
-    assert result.final_evaluation.fermi_status is not None
-    assert bool(result.final_evaluation.fermi_status.converged.all())
-    assert not bool(scf_subsolves_ok(result))
 
 
 def test_fock_zero_budget_uses_final_status_only(
@@ -740,17 +737,17 @@ def test_fock_zero_budget_uses_final_status_only(
     case = _prepare_case(
         GFN1_XTB,
         scf_options={
-            "strategy": scf_strategy("linear", "fock"),
+            **scf_options("linear", "fock"),
             "maxiter": 0,
             "fermi_etemp": 300.0,
         },
     )
     guess = _fock_guess(case)
     settings = setup_solver_settings(case.system.config.scf, guess.dtype)
-    original = functional_solver.evaluate_hamiltonian
+    original = functional_problem.evaluate_hamiltonian
 
-    def fail_final(hamiltonian: torch.Tensor, inputs: object):
-        result = original(hamiltonian, inputs)
+    def fail_final(hamiltonian: torch.Tensor, inputs: object, **kwargs):
+        result = original(hamiltonian, inputs, **kwargs)
         assert result.fermi_status is not None
         status = replace(
             result.fermi_status,
@@ -758,14 +755,18 @@ def test_fock_zero_budget_uses_final_status_only(
         )
         return replace(result, fermi_status=status)
 
-    monkeypatch.setattr(functional_solver, "evaluate_hamiltonian", fail_final)
-    result = solve_scf_fock_simple(guess, case.inputs, settings)
-    assert result.trajectory_status is None
-    assert result.map_result.fermi_status is not None
-    assert bool(result.map_result.fermi_status.converged.all())
-    assert result.final_evaluation.fermi_status is not None
-    assert not bool(result.final_evaluation.fermi_status.converged.all())
-    assert not bool(scf_subsolves_ok(result))
+    monkeypatch.setattr(functional_problem, "evaluate_hamiltonian", fail_final)
+    result, final_step, _, _ = _solve_scf_with_meta(
+        guess,
+        functional_problem.SCFProblem(
+            case.inputs, functional_problem.SCFVariable.FOCK
+        ),
+        settings,
+        LinearConverger(),
+    )
+    assert final_step.fermi_status is not None
+    assert not bool(final_step.fermi_status.converged.all())
+    assert not bool(result.converged)
 
 
 def test_fock_path_has_no_value_based_padding_cleanup() -> None:

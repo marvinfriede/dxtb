@@ -15,13 +15,10 @@ from dxtb._src.scf.anderson import (
     AndersonState,
     anderson_mix,
 )
-from dxtb._src.scf.data import SCFMapResult
 from dxtb._src.scf.converger import SCFConvergerContext
 from dxtb._src.scf.problem import SCFProblem, SCFVariable
-from dxtb._src.scf.strategy import SCFStrategy
-from dxtb.scf import strategy_preset
 
-from ..utils import scf_strategy
+from ..utils import scf_options
 from ._anderson_helpers import AndersonTestSettings, solve_common
 from .test_map import _prepare_case
 
@@ -41,16 +38,16 @@ def test_anderson_proposal_uses_controller_projected_value() -> None:
     """Anderson consumes context.proposal_x after controller projection."""
     case = _prepare_case(GFN1_XTB)
     problem = SCFProblem(case.inputs, SCFVariable.CHARGE)
-    physical_state = problem.evaluate(case.x)
-    projected = physical_state.map_result.mapped_x + 0.125
-    assert not torch.equal(projected, physical_state.map_result.mapped_x)
+    step = problem.map(case.x)
+    projected = step.mapped_x + 0.125
+    assert not torch.equal(projected, step.mapped_x)
     active = torch.ones((), dtype=torch.bool, device=case.x.device)
     damping = case.x.new_tensor(0.4)
     context = SCFConvergerContext(1, active, damping, projected)
 
-    proposal = _method().propose(problem, physical_state, None, context)
+    proposal = _method().propose(problem, case.x, step, None, context)
     expected, expected_state = anderson_mix(
-        physical_state.x,
+        case.x,
         projected,
         None,
         _method().settings,
@@ -72,13 +69,13 @@ def test_anderson_inactive_transition_freezes_fixed_size_history() -> None:
     """Inactive method proposals leave every history tensor unchanged."""
     case = _prepare_case(GFN1_XTB)
     problem = SCFProblem(case.inputs, SCFVariable.CHARGE)
-    state = problem.evaluate(case.x)
+    step = problem.map(case.x)
     method = _method()
     active = torch.ones((), dtype=torch.bool, device=case.x.device)
     context = SCFConvergerContext(
-        1, active, case.x.new_tensor(0.4), state.map_result.mapped_x
+        1, active, case.x.new_tensor(0.4), step.mapped_x
     )
-    initialized = method.propose(problem, state, None, context).state
+    initialized = method.propose(problem, case.x, step, None, context).state
     assert isinstance(initialized, AndersonState)
     expected_shape = (method.settings.generations + 1, case.x.numel())
     assert initialized.x_hist.shape == expected_shape
@@ -86,9 +83,11 @@ def test_anderson_inactive_transition_freezes_fixed_size_history() -> None:
 
     inactive = torch.zeros_like(active)
     frozen_context = SCFConvergerContext(
-        2, inactive, case.x.new_tensor(0.4), state.map_result.mapped_x + 0.25
+        2, inactive, case.x.new_tensor(0.4), step.mapped_x + 0.25
     )
-    frozen = method.propose(problem, state, initialized, frozen_context).state
+    frozen = method.propose(
+        problem, case.x, step, initialized, frozen_context
+    ).state
     assert isinstance(frozen, AndersonState)
     torch.testing.assert_close(
         frozen.x_hist, initialized.x_hist, rtol=0.0, atol=0.0
@@ -98,24 +97,16 @@ def test_anderson_inactive_transition_freezes_fixed_size_history() -> None:
     )
 
 
-def test_effective_configuration_builds_a_single_method_strategy() -> None:
-    """Configuration chooses a method before the shared solver starts."""
-    from dxtb._src.scf.eager import _prepare_solver
+def test_effective_configuration_builds_converger_directly() -> None:
+    """Configuration chooses a converger before the shared solver starts."""
+    from dxtb.scf import LinearConverger
 
     case = _prepare_case(GFN1_XTB)
     config = case.system.config.scf
-    _, linear_strategy = _prepare_solver(
-        replace(config, strategy=strategy_preset("linear")),
-        case.positions.dtype,
-    )
-    _, anderson_strategy = _prepare_solver(
-        replace(config, strategy=strategy_preset("anderson")),
-        case.positions.dtype,
-    )
-    assert isinstance(linear_strategy, SCFStrategy)
-    assert isinstance(anderson_strategy, SCFStrategy)
-    assert len(linear_strategy.stages) == len(anderson_strategy.stages) == 1
-    assert isinstance(anderson_strategy.single_stage().converger, AndersonConverger)
+    linear_converger = replace(config, mixer="linear").converger
+    anderson_converger = replace(config, mixer="anderson").converger
+    assert isinstance(linear_converger, LinearConverger)
+    assert isinstance(anderson_converger, AndersonConverger)
 
 
 def test_anderson_module_has_no_solver_lifecycle() -> None:
@@ -134,14 +125,12 @@ def test_anderson_module_has_no_solver_lifecycle() -> None:
     assert "mix_fn" not in solver_source
 
 
-def test_terminal_map_does_not_advance_anderson_history(
-    monkeypatch,
-) -> None:
+def test_terminal_map_does_not_advance_anderson_history(monkeypatch) -> None:
     """A terminal non-finite observation cannot contaminate method history."""
     case = _prepare_case(
         GFN1_XTB,
         scf_options={
-            "strategy": scf_strategy("anderson", "charge"),
+            **scf_options("anderson", "charge"),
             "maxiter": 2,
             "mix_guess": False,
             "x_atol": 0.0,
@@ -161,10 +150,7 @@ def test_terminal_map_does_not_advance_anderson_history(
             return replace(
                 mapped,
                 mapped_x=torch.full_like(mapped.mapped_x, torch.nan),
-                spectral=replace(
-                    mapped.spectral,
-                    density=torch.full_like(mapped.spectral.density, torch.nan),
-                ),
+                density=torch.full_like(mapped.density, torch.nan),
             )
         return mapped
 

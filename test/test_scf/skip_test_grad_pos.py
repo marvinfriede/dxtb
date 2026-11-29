@@ -27,7 +27,7 @@ from tad_mctc.autograd import dgradcheck, dgradgradcheck
 from dxtb import GFN1_XTB, Calculator
 from dxtb._src.typing import DD, Callable, Tensor
 
-from ..utils import scf_strategy
+from ..utils import scf_options
 from .samples import samples
 
 sample_list = ["H2", "LiH", "H2O", "CH4", "SiH4"]
@@ -38,7 +38,7 @@ opts = {
     "exclude": ["rep", "disp", "hal"],
     "maxiter": 50,
     "differentiation": "implicit",
-    "strategy": scf_strategy("anderson", "potential"),
+    **scf_options("anderson", "potential"),
     "verbosity": 0,
 }
 

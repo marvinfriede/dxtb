@@ -39,7 +39,7 @@ from ..tblite import (
     get_tblite_version,
     tblite_singlepoint,
 )
-from ..utils import scf_strategy
+from ..utils import scf_options
 from .refdata import Deviation, Tolerance, compare
 
 __all__ = [
@@ -289,7 +289,7 @@ def evaluate_dxtb_reference(
     param = _DXTB_METHODS[method]
     opts: dict[str, Any] = {
         "int_driver": int_driver,
-        "strategy": scf_strategy(converger, variable),
+        **scf_options(converger, variable),
         "differentiation": "unrolled",
         "x_atol": x_atol,
         "x_atol_max": x_atol * 0.1,

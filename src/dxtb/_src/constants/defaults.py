@@ -219,12 +219,12 @@ Convergence threshold for the number of electrons in Fermi smearing.
 i.e., about 2.2e-11 in double and 1e-4 in single precision.
 """
 
-FERMI_DIFF_ORDER = 3
+FERMI_DIFF_ORDER = 4
 """
 Highest order of the derivatives of the Fermi occupations that is exact
-(3: forces, Hessians, polarizabilities and first hyperpolarizabilities).
-Order ``n`` needs ``ceil(log2(n + 1))`` differentiable Newton steps of the
-Fermi energy per SCF iteration, e.g., one for forces only.
+(4: forces, Hessians, VPT2 cubic/quartic force constants, polarizabilities
+and hyperpolarizabilities). Order ``n`` needs ``ceil(log2(n + 1))``
+differentiable Newton steps of the Fermi energy per evaluation.
 """
 
 FERMI_PARTITION = labels.FERMI_PARTITION_EQUAL
