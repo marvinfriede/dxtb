@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import torch
 from tad_mctc.exceptions import DeviceError, DtypeError
-from tad_mctc.math import einsum
 from tad_mctc.tree import child
 
 from dxtb import IndexHelper
@@ -53,8 +52,8 @@ def build_electric_field_grad_data(
     eye = torch.eye(3, device=field_grad.device, dtype=field_grad.dtype)
     grad_tl = field_grad - torch.diagonal(field_grad).sum() / 3.0 * eye
     grad_sym = 0.5 * (grad_tl + grad_tl.mT)
-    vat = -0.5 * einsum("...ai,ij,...aj->...a", positions, grad_sym, positions)
-    vdp = -einsum("ij,...aj->...ai", grad_sym, positions)
+    vdp = -(positions @ grad_sym.mT)
+    vat = 0.5 * (positions * vdp).sum(dim=-1)
     rows, cols = torch.tril_indices(3, 3, device=field_grad.device).unbind()
     off = (rows != cols).to(field_grad.dtype)
     efg = field_grad[rows, cols] + off * field_grad[cols, rows]
@@ -166,7 +165,7 @@ class ElectricFieldGrad(Interaction):
         qqp: Tensor | None = None,
     ) -> Tensor:
         assert qdp is not None
-        return einsum("...ax,...ax->...a", cache.vdp, qdp)
+        return (cache.vdp * qdp).sum(dim=-1)
 
     @override
     def get_quadrupole_atom_energy(
@@ -177,7 +176,7 @@ class ElectricFieldGrad(Interaction):
         qqp: Tensor | None = None,
     ) -> Tensor:
         assert qqp is not None
-        return einsum("...ax,...ax->...a", cache.vqp, qqp)
+        return (cache.vqp * qqp).sum(dim=-1)
 
     @override
     def get_monopole_atom_potential(

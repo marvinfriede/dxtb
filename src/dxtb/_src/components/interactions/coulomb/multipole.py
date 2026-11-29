@@ -28,7 +28,6 @@ import torch
 from tad_mctc import storch
 from tad_mctc.batch import real_pairs
 from tad_mctc.exceptions import DeviceError
-from tad_mctc.math import einsum
 from tad_mctc.tree import Node, child
 
 from dxtb import IndexHelper
@@ -114,6 +113,12 @@ def build_aes2_cache(setup: AES2Setup, positions: Tensor) -> AES2Cache:
         setup.dmp5,
         setup.pair_mask,
     )
+    nat = amat_dd.shape[-3]
+    amat_dd_2d = (
+        amat_dd.movedim(-2, -3)
+        .contiguous()
+        .reshape(*amat_dd.shape[:-4], nat * 3, nat * 3)
+    )
     return AES2Cache(
         mrad=mrad,
         dkernel=setup.dkernel.unsqueeze(-1),
@@ -121,6 +126,7 @@ def build_aes2_cache(setup: AES2Setup, positions: Tensor) -> AES2Cache:
         amat_sd=amat_sd,
         amat_dd=amat_dd,
         amat_sq=amat_sq,
+        amat_dd_2d=amat_dd_2d,
     )
 
 
@@ -155,6 +161,8 @@ class AES2Cache(InteractionCache):
     Interation matrix for charges and quadrupoles
     (shape: ``(..., nat, nat, 6)``).
     """
+
+    amat_dd_2d: Tensor | None = child(default=None)
 
 
 class AES2(Interaction):
@@ -289,15 +297,27 @@ class AES2(Interaction):
             )
 
         # tblite: coulomb/multipole.f90::get_energy
-        vdp_sd = einsum("...ijx,...i->...jx", cache.amat_sd, qat)
-        vdp_dd = 0.5 * einsum("...ijxy,...ix->...jy", cache.amat_dd, qdp)
+        lead, nat = qat.shape[:-1], qat.shape[-1]
+        vdp_sd = (
+            qat.unsqueeze(-2) @ cache.amat_sd.reshape(*lead, nat, nat * 3)
+        ).reshape(*lead, nat, 3)
+        dd_2d = (
+            cache.amat_dd_2d
+            if cache.amat_dd_2d is not None
+            else cache.amat_dd.movedim(-2, -3)
+            .contiguous()
+            .reshape(*lead, nat * 3, nat * 3)
+        )
+        vdp_dd = 0.5 * (qdp.reshape(*lead, 1, nat * 3) @ dd_2d).reshape(
+            *lead, nat, 3
+        )
 
         # tblite: coulomb/multipole.f90::get_kernel_energy
         # (ke = dk * dot(qdp, qdp))
         # Remember: cache.dkernel was unsqueezed in `get_cache`!
-        ke = einsum("...ix,...ix,...ix->...i", cache.dkernel, qdp, qdp)
+        ke = (cache.dkernel * qdp * qdp).sum(dim=-1)
 
-        return ke + einsum("...ix,...ix->...i", vdp_sd + vdp_dd, qdp)
+        return ke + ((vdp_sd + vdp_dd) * qdp).sum(dim=-1)
 
     @override
     def get_quadrupole_atom_energy(
@@ -329,15 +349,18 @@ class AES2(Interaction):
         assert qqp is not None
 
         # tblite: coulomb/multipole.f90::get_energy
-        vqp = einsum("...ijx,...i->...jx", cache.amat_sq, qat)
+        lead, nat = qat.shape[:-1], qat.shape[-1]
+        vqp = (
+            qat.unsqueeze(-2) @ cache.amat_sq.reshape(*lead, nat, nat * 6)
+        ).reshape(*lead, nat, 6)
 
         # tblite: coulomb/multipole.f90::get_kernel_energy
         # (ke = dk * dot(qdp * scale, qdp))
         # Remember: cache.dkernel was unsqueezed in `get_cache`!
         scale = qqp.new_tensor([1, 2, 1, 2, 2, 1])
-        ke = einsum("...ix,...ix,x,...ix->...i", cache.qkernel, qqp, scale, qqp)
+        ke = (cache.qkernel * qqp * scale * qqp).sum(dim=-1)
 
-        return ke + einsum("...ix,...ix->...i", vqp, qqp)
+        return ke + (vqp * qqp).sum(dim=-1)
 
     @override
     def get_monopole_atom_potential(
@@ -369,8 +392,15 @@ class AES2(Interaction):
         assert qdp is not None
         assert qqp is not None
 
-        vat_sd = einsum("...ijx,...jx->...i", cache.amat_sd, qdp)
-        vat_sq = einsum("...ijx,...jx->...i", cache.amat_sq, qqp)
+        lead, nat = qat.shape[:-1], qat.shape[-1]
+        vat_sd = (
+            cache.amat_sd.reshape(*lead, nat, nat * 3)
+            @ qdp.reshape(*lead, nat * 3, 1)
+        ).squeeze(-1)
+        vat_sq = (
+            cache.amat_sq.reshape(*lead, nat, nat * 6)
+            @ qqp.reshape(*lead, nat * 6, 1)
+        ).squeeze(-1)
 
         return vat_sd + vat_sq
 
@@ -403,8 +433,18 @@ class AES2(Interaction):
         """
         assert qdp is not None
 
-        vdp_sd = einsum("...ijx,...i->...jx", cache.amat_sd, qat)
-        vdp_dd = einsum("...ijxy,...ix->...jy", cache.amat_dd, qdp)
+        lead, nat = qat.shape[:-1], qat.shape[-1]
+        vdp_sd = (
+            qat.unsqueeze(-2) @ cache.amat_sd.reshape(*lead, nat, nat * 3)
+        ).reshape(*lead, nat, 3)
+        dd_2d = (
+            cache.amat_dd_2d
+            if cache.amat_dd_2d is not None
+            else cache.amat_dd.movedim(-2, -3)
+            .contiguous()
+            .reshape(*lead, nat * 3, nat * 3)
+        )
+        vdp_dd = (qdp.reshape(*lead, 1, nat * 3) @ dd_2d).reshape(*lead, nat, 3)
 
         # tblite: coulomb/multipole.f90::get_kernel_potential
         kernel_pot_dp = 2 * cache.dkernel * qdp
@@ -440,7 +480,10 @@ class AES2(Interaction):
         """
         assert qqp is not None
 
-        vqp = einsum("...ijx,...i->...jx", cache.amat_sq, qat)
+        lead, nat = qat.shape[:-1], qat.shape[-1]
+        vqp = (
+            qat.unsqueeze(-2) @ cache.amat_sq.reshape(*lead, nat, nat * 6)
+        ).reshape(*lead, nat, 6)
 
         # tblite: coulomb/multipole.f90::get_kernel_potential
         scale = qqp.new_tensor([1, 2, 1, 2, 2, 1])

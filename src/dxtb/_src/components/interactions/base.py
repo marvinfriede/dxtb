@@ -24,9 +24,9 @@ The `Interaction` class is not purely abstract as its methods return zero.
 
 from __future__ import annotations
 
-import functools
 import inspect
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import torch
 
@@ -39,29 +39,46 @@ from .container import Charges, Potential
 __all__ = [
     "Interaction",
     "InteractionCache",
+    "InteractionPotentialPlan",
+    "accumulate_interaction_potentials",
+    "build_interaction_potential_plan",
     "call_monopole_hook",
+    "interactions_multipole_flags",
     "validate_unique_interaction_labels",
 ]
 
 
-@functools.lru_cache(maxsize=None)
+def _hook_overridden(bound_method: Any, base_func: Any) -> bool:
+    """Return whether ``bound_method`` overrides ``base_func``."""
+    return getattr(bound_method, "__func__", bound_method) is not base_func
+
+
+_MONOPOLE_MULTIPOLE_FLAGS: dict[Any, tuple[bool, bool]] = {}
+
+
 def _monopole_multipole_flags(func: Any) -> tuple[bool, bool]:
     """Return ``(accepts_qdp, accepts_qqp)`` for an Interaction monopole hook."""
+    cached = _MONOPOLE_MULTIPOLE_FLAGS.get(func)
+    if cached is not None:
+        return cached
     try:
         params = inspect.signature(func).parameters
     except (TypeError, ValueError):
-        return (True, True)
-    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
-        return (True, True)
-    accepts_qdp = (
-        "qdp" in params
-        and params["qdp"].kind != inspect.Parameter.POSITIONAL_ONLY
-    )
-    accepts_qqp = (
-        "qqp" in params
-        and params["qqp"].kind != inspect.Parameter.POSITIONAL_ONLY
-    )
-    return (accepts_qdp, accepts_qqp)
+        res = (True, True)
+    else:
+        if any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        ):
+            res = (True, True)
+        else:
+            res = (
+                "qdp" in params
+                and params["qdp"].kind != inspect.Parameter.POSITIONAL_ONLY,
+                "qqp" in params
+                and params["qqp"].kind != inspect.Parameter.POSITIONAL_ONLY,
+            )
+    _MONOPOLE_MULTIPOLE_FLAGS[func] = res
+    return res
 
 
 def call_monopole_hook(
@@ -176,43 +193,17 @@ class Interaction(Component):
             Orbital- and multipole-resolved potentials.
         """
 
-        # monopole potential: shell-resolved
-        qsh = ihelp.reduce_orbital_to_shell(charges.mono)
-        vsh = call_monopole_hook(
-            self.get_monopole_shell_potential,
-            cache,
-            qsh,
+        assert charges.mono is not None
+        plan = _build_pair_potential_plan(((self, cache),), (self.label,))
+        vm, vd, vq = plan._eval_items(
+            ((self, cache),),
+            charges.mono,
             charges.dipole,
             charges.quad,
+            ihelp,
+            is_pairs=True,
         )
-
-        # monopole potential: atom-resolved
-        qat = ihelp.reduce_shell_to_atom(qsh)
-        vat = call_monopole_hook(
-            self.get_monopole_atom_potential,
-            cache,
-            qat,
-            charges.dipole,
-            charges.quad,
-        )
-
-        # spread to orbital-resolution
-        vsh = vsh + ihelp.spread_atom_to_shell(vat)
-        vmono = ihelp.spread_shell_to_orbital(vsh)
-
-        # multipole potentials
-        vdipole = self.get_dipole_atom_potential(
-            cache, qat, charges.dipole, charges.quad
-        )
-        vquad = self.get_quadrupole_atom_potential(
-            cache, qat, charges.dipole, charges.quad
-        )
-        if vquad is not None and vdipole is None:
-            vdipole = qat.new_zeros((*qat.shape, 3))
-
-        return Potential(
-            mono=vmono, dipole=vdipole, quad=vquad, label=self.label
-        )
+        return Potential(mono=vm, dipole=vd, quad=vq, label=plan.labels_out)
 
     def get_monopole_shell_potential(
         self,
@@ -371,39 +362,56 @@ class Interaction(Component):
                 "charges are required."
             )
 
-        qsh = ihelp.reduce_orbital_to_shell(charges.mono)
-        esh = call_monopole_hook(
+        has_sh = _hook_overridden(
             self.get_monopole_shell_energy,
-            cache,
-            qsh,
-            charges.dipole,
-            charges.quad,
+            Interaction.get_monopole_shell_energy,
         )
-
-        qat = ihelp.reduce_shell_to_atom(qsh)
-        eat = call_monopole_hook(
+        has_at = _hook_overridden(
             self.get_monopole_atom_energy,
-            cache,
-            qat,
-            charges.dipole,
-            charges.quad,
+            Interaction.get_monopole_atom_energy,
+        )
+        has_dp = charges.dipole is not None and _hook_overridden(
+            self.get_dipole_atom_energy,
+            Interaction.get_dipole_atom_energy,
+        )
+        has_qp = charges.quad is not None and _hook_overridden(
+            self.get_quadrupole_atom_energy,
+            Interaction.get_quadrupole_atom_energy,
         )
 
-        e = eat + ihelp.reduce_shell_to_atom(esh)
-
-        if charges.dipole is not None:
+        qsh = ihelp.reduce_orbital_to_shell(charges.mono)
+        qat = ihelp.reduce_shell_to_atom(qsh)
+        e: Tensor | None = None
+        if has_at:
+            e = call_monopole_hook(
+                self.get_monopole_atom_energy,
+                cache,
+                qat,
+                charges.dipole,
+                charges.quad,
+            )
+        if has_sh:
+            esh = call_monopole_hook(
+                self.get_monopole_shell_energy,
+                cache,
+                qsh,
+                charges.dipole,
+                charges.quad,
+            )
+            esh_at = ihelp.reduce_shell_to_atom(esh)
+            e = esh_at if e is None else (e + esh_at)
+        if has_dp:
             edp = self.get_dipole_atom_energy(
                 cache, qat=qat, qdp=charges.dipole, qqp=charges.quad
             )
-            e = e + edp
-
-        if charges.quad is not None:
+            e = edp if e is None else (e + edp)
+        if has_qp:
             eqp = self.get_quadrupole_atom_energy(
                 cache, qat=qat, qdp=charges.dipole, qqp=charges.quad
             )
-            e = e + eqp
+            e = eqp if e is None else (e + eqp)
 
-        return e
+        return torch.zeros_like(qat) if e is None else e
 
     def get_monopole_atom_energy(
         self,
@@ -663,3 +671,269 @@ def validate_unique_interaction_labels(
                 f"label '{interaction.label}'."
             )
         seen_by_label[interaction.label] = interaction
+
+
+def _call_raw_monopole(
+    fn: Any,
+    comp: Any,
+    cache: Any,
+    q: Tensor,
+    ad: bool,
+    aq: bool,
+    qdp: Tensor | None,
+    qqp: Tensor | None,
+) -> Tensor:
+    if not ad and not aq:
+        return fn(comp, cache, q)
+    if ad and aq:
+        return fn(comp, cache, q, qdp=qdp, qqp=qqp)
+    if ad:
+        return fn(comp, cache, q, qdp=qdp)
+    return fn(comp, cache, q, qqp=qqp)
+
+
+@dataclass(frozen=True)
+class InteractionPotentialPlan:
+    """Pre-resolved hook dispatch plan for ``InteractionEntry`` sequences."""
+
+    labels_out: tuple[str, ...]
+    needs_dipole: bool
+    needs_quad: bool
+    need_sh: bool
+    need_at: bool
+    has_custom_get_pot: bool
+    sh_ops: tuple[tuple[int, Any, bool, bool], ...]
+    at_ops: tuple[tuple[int, Any, bool, bool], ...]
+    dp_ops: tuple[tuple[int, Any], ...]
+    qp_ops: tuple[tuple[int, Any], ...]
+
+    def _eval_items(
+        self,
+        items: Sequence[Any],
+        mono: Tensor,
+        dipole: Tensor | None,
+        quad: Tensor | None,
+        ihelp: IndexHelper,
+        *,
+        is_pairs: bool,
+    ) -> tuple[Tensor, Tensor | None, Tensor | None]:
+        qsh = (
+            ihelp.reduce_orbital_to_shell(mono)
+            if (self.need_sh or self.need_at)
+            else None
+        )
+        qat = (
+            ihelp.reduce_shell_to_atom(qsh)
+            if (self.need_at and qsh is not None)
+            else None
+        )
+        vsh: Tensor | None = None
+        vat: Tensor | None = None
+        vdip: Tensor | None = None
+        vquad: Tensor | None = None
+        for idx, fn, ad, aq in self.sh_ops:
+            assert qsh is not None
+            it = items[idx]
+            comp, cache = it if is_pairs else (it.component, it.cache)
+            cur = _call_raw_monopole(fn, comp, cache, qsh, ad, aq, dipole, quad)
+            vsh = cur if vsh is None else (vsh + cur)
+        for idx, fn, ad, aq in self.at_ops:
+            assert qat is not None
+            it = items[idx]
+            comp, cache = it if is_pairs else (it.component, it.cache)
+            cur = _call_raw_monopole(fn, comp, cache, qat, ad, aq, dipole, quad)
+            vat = cur if vat is None else (vat + cur)
+        for idx, fn in self.dp_ops:
+            assert qat is not None
+            it = items[idx]
+            comp, cache = it if is_pairs else (it.component, it.cache)
+            cur = fn(comp, cache, qat, dipole, quad)
+            if cur is not None:
+                vdip = cur if vdip is None else (vdip + cur)
+        for idx, fn in self.qp_ops:
+            assert qat is not None
+            it = items[idx]
+            comp, cache = it if is_pairs else (it.component, it.cache)
+            cur = fn(comp, cache, qat, dipole, quad)
+            if cur is not None:
+                vquad = cur if vquad is None else (vquad + cur)
+
+        if vat is not None:
+            vat_sh = ihelp.spread_atom_to_shell(vat)
+            vsh = vat_sh if vsh is None else (vsh + vat_sh)
+        vmono = (
+            torch.zeros_like(mono)
+            if vsh is None
+            else ihelp.spread_shell_to_orbital(vsh)
+        )
+        if vquad is not None and vdip is None:
+            assert qat is not None
+            vdip = qat.new_zeros((*qat.shape, 3))
+        return vmono, vdip, vquad
+
+    def eval_tensors(
+        self,
+        entries: Sequence[Any],
+        mono: Tensor,
+        dipole: Tensor | None,
+        quad: Tensor | None,
+        ihelp: IndexHelper,
+    ) -> tuple[Tensor, Tensor | None, Tensor | None]:
+        """Evaluate raw ``(vmono, vdip, vquad)`` across ``InteractionEntry`` items."""
+        if not entries:
+            return torch.zeros_like(mono), None, None
+        if self.has_custom_get_pot:
+            pot = self.eval_potential(
+                entries, Charges(mono=mono, dipole=dipole, quad=quad), ihelp
+            )
+            assert pot.mono is not None
+            return pot.mono, pot.dipole, pot.quad
+        return self._eval_items(
+            entries, mono, dipole, quad, ihelp, is_pairs=False
+        )
+
+    def eval_potential(
+        self,
+        entries: Sequence[Any],
+        charges: Charges,
+        ihelp: IndexHelper,
+    ) -> Potential:
+        """Evaluate and sum ``Potential`` across ``entries`` using pre-resolved hooks."""
+        assert charges.mono is not None
+        if not entries:
+            return Potential(mono=torch.zeros_like(charges.mono))
+        if self.has_custom_get_pot:
+            pot = Potential(mono=torch.zeros_like(charges.mono))
+            for ent in entries:
+                pot = pot + ent.component.get_potential(
+                    ent.cache, charges, ihelp
+                )
+            return pot
+        vm, vd, vq = self.eval_tensors(
+            entries,
+            charges.mono,
+            charges.dipole,
+            charges.quad,
+            ihelp,
+        )
+        return Potential(mono=vm, dipole=vd, quad=vq, label=self.labels_out)
+
+
+def _build_pair_potential_plan(
+    pairs: Sequence[tuple[Any, Any]], labels_out: tuple[str, ...]
+) -> InteractionPotentialPlan:
+    need_dip = False
+    need_quad = False
+    has_custom = False
+    sh_ops: list[tuple[int, Any, bool, bool]] = []
+    at_ops: list[tuple[int, Any, bool, bool]] = []
+    dp_ops: list[tuple[int, Any]] = []
+    qp_ops: list[tuple[int, Any]] = []
+
+    for idx, (comp, cache) in enumerate(pairs):
+        cls = type(comp)
+        inst_dict = getattr(comp, "__dict__", {})
+        if (
+            not isinstance(comp, Interaction)
+            or cls.get_potential is not Interaction.get_potential
+            or "get_potential" in inst_dict
+            or "get_monopole_shell_potential" in inst_dict
+            or "get_monopole_atom_potential" in inst_dict
+            or "get_dipole_atom_potential" in inst_dict
+            or "get_quadrupole_atom_potential" in inst_dict
+        ):
+            has_custom = True
+            need_dip = True
+            need_quad = True
+            continue
+        sh_res = getattr(cache, "shell_resolved", None)
+        if (
+            sh_res is not False
+            and cls.get_monopole_shell_potential
+            is not Interaction.get_monopole_shell_potential
+        ):
+            fn = cls.get_monopole_shell_potential
+            ad, aq = _monopole_multipole_flags(fn)
+            need_dip = need_dip or ad
+            need_quad = need_quad or aq
+            sh_ops.append((idx, fn, ad, aq))
+        if (
+            sh_res is not True
+            and cls.get_monopole_atom_potential
+            is not Interaction.get_monopole_atom_potential
+        ):
+            fn = cls.get_monopole_atom_potential
+            ad, aq = _monopole_multipole_flags(fn)
+            need_dip = need_dip or ad
+            need_quad = need_quad or aq
+            at_ops.append((idx, fn, ad, aq))
+        if (
+            cls.get_dipole_atom_potential
+            is not Interaction.get_dipole_atom_potential
+        ):
+            need_dip = True
+            need_quad = True
+            dp_ops.append((idx, cls.get_dipole_atom_potential))
+        if (
+            cls.get_quadrupole_atom_potential
+            is not Interaction.get_quadrupole_atom_potential
+        ):
+            need_dip = True
+            need_quad = True
+            qp_ops.append((idx, cls.get_quadrupole_atom_potential))
+
+    return InteractionPotentialPlan(
+        labels_out=labels_out,
+        needs_dipole=need_dip,
+        needs_quad=need_quad,
+        need_sh=bool(sh_ops),
+        need_at=bool(at_ops or dp_ops or qp_ops),
+        has_custom_get_pot=has_custom,
+        sh_ops=tuple(sh_ops),
+        at_ops=tuple(at_ops),
+        dp_ops=tuple(dp_ops),
+        qp_ops=tuple(qp_ops),
+    )
+
+
+def build_interaction_potential_plan(
+    entries: Sequence[Any],
+) -> InteractionPotentialPlan:
+    """Validate labels and build a reusable ``InteractionPotentialPlan``."""
+    labels_out: list[str] = []
+    seen_labels: set[str] = set()
+    pairs: list[tuple[Any, Any]] = []
+    for ent in entries:
+        lbl = ent.component.label
+        if lbl:
+            if lbl in seen_labels:
+                raise ValueError(
+                    f"A property with label in {(lbl,)!r} already exists in "
+                    "the Container."
+                )
+            seen_labels.add(lbl)
+            labels_out.append(lbl)
+        pairs.append((ent.component, ent.cache))
+    return _build_pair_potential_plan(pairs, tuple(labels_out))
+
+
+def interactions_multipole_flags(entries: Sequence[Any]) -> tuple[bool, bool]:
+    """Return ``(needs_dipole, needs_quad)`` for potential evaluation on ``entries``."""
+    plan = _build_pair_potential_plan(
+        tuple((e.component, e.cache) for e in entries), ()
+    )
+    return plan.needs_dipole, plan.needs_quad
+
+
+def accumulate_interaction_potentials(
+    entries: Sequence[Any],
+    charges: Charges,
+    ihelp: IndexHelper,
+) -> Potential:
+    """Sum multipole potentials across ``entries`` with a single index reduction/spread."""
+    assert charges.mono is not None
+    if not entries:
+        return Potential(mono=torch.zeros_like(charges.mono))
+    return build_interaction_potential_plan(entries).eval_potential(
+        entries, charges, ihelp
+    )

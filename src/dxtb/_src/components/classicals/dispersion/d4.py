@@ -23,6 +23,7 @@ DFT-D4 dispersion model.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 import torch
@@ -779,12 +780,8 @@ class _FastATMEnergy(torch.autograd.Function):
                 )
                 return g_pos, None, None, None, None, None
 
-            def _eval_d4_pos(pos: Tensor) -> Tensor:
-                return _eval_d4_general(
-                    ctx.setup, pos, pos.new_tensor(0.0), None
-                )
-
-            _, vjp_fn = torch.func.vjp(_eval_d4_pos, positions)
+            fn = partial(_eval_d4_atm_pos, setup=ctx.setup)
+            _, vjp_fn = torch.func.vjp(fn, positions)
             (g_pos,) = vjp_fn(grad_atom)
             return g_pos, None, None, None, None, None
 
@@ -826,6 +823,22 @@ class _FastATMEnergy(torch.autograd.Function):
             )
             return out, None
         raise NotImplementedError("Batched positions use pure-ATen D4.")
+
+
+def _eval_d4_atm_pos(pos: Tensor, *, setup: DispersionD4Setup) -> Tensor:
+    """Evaluate ATM-only D4 atom energies at ``pos`` for VJP fallback."""
+    return _eval_d4_general(setup, pos, pos.new_tensor(0.0), None)
+
+
+def _eval_d4_total_energy(
+    pos: Tensor,
+    *,
+    setup: DispersionD4Setup,
+    charge_tensor: Tensor,
+    q: Tensor | None,
+) -> Tensor:
+    """Evaluate scalar total D4 energy at ``pos`` for generic Hessian AD."""
+    return _eval_d4_general(setup, pos, charge_tensor, q).sum()
 
 
 def dispersion_d4_energy(
@@ -902,11 +915,13 @@ def dispersion_d4_hessian(
     charge_tensor = any_to_tensor(
         charge, device=positions.device, dtype=positions.dtype
     )
-
-    def _total_energy(pos: Tensor) -> Tensor:
-        return _eval_d4_general(setup, pos, charge_tensor, q).sum()
-
-    return torch.func.jacrev(torch.func.grad(_total_energy))(positions)
+    total_fn = partial(
+        _eval_d4_total_energy,
+        setup=setup,
+        charge_tensor=charge_tensor,
+        q=q,
+    )
+    return torch.func.jacrev(torch.func.grad(total_fn))(positions)
 
 
 class DispersionD4(Dispersion):

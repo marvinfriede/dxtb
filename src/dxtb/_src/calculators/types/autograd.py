@@ -138,6 +138,7 @@ class AutogradCalculator(EnergyCalculator):
         matrix: bool = False,
         field: Tensor | None = None,
         field_grad: Tensor | None = None,
+        create_graph: bool = False,
         **kwargs: Any,
     ) -> Tensor:
         """Calculate nuclear Hessian ``d^2E/dR^2`` of shape ``(..., nat, 3, nat, 3)``."""
@@ -150,6 +151,7 @@ class AutogradCalculator(EnergyCalculator):
             field,
             field_grad,
             axes=(0, 2),
+            graph=bool(create_graph),
             kw=kwargs,
         )
         dof = 3 * self._plan.max_nat
@@ -223,6 +225,8 @@ class AutogradCalculator(EnergyCalculator):
         spin: Scalar | None = defaults.SPIN,
         field: Tensor | None = None,
         field_grad: Tensor | None = None,
+        *,
+        create_graph: bool = True,
         **kwargs: Any,
     ) -> Tensor:
         """Calculate Cartesian dipole derivative ``d(mu)/dR`` of shape ``(..., 3, nat, 3)``."""
@@ -235,6 +239,7 @@ class AutogradCalculator(EnergyCalculator):
             self._f0(field),
             field_grad,
             axes=(1,),
+            graph=bool(create_graph),
             kw=kwargs,
         )
 
@@ -337,7 +342,13 @@ class AutogradCalculator(EnergyCalculator):
             **kwargs,
         )
         dmu = self.dipole_deriv(
-            positions, chrg, spin, self._f0(field), field_grad, **kwargs
+            positions,
+            chrg,
+            spin,
+            self._f0(field),
+            field_grad,
+            create_graph=False,
+            **kwargs,
         )
         return _fn.batch_ir_from_tensors(self._plan, vr, dmu)
 

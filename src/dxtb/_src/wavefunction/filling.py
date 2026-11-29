@@ -39,6 +39,7 @@ References
 
 from __future__ import annotations
 
+import math
 import warnings
 from dataclasses import dataclass
 from numbers import Integral
@@ -46,7 +47,6 @@ from numbers import Integral
 import torch
 from tad_mctc.convert import any_to_tensor
 from tad_mctc.tree import Node, child
-from torch.utils._python_dispatch import _get_current_dispatch_mode
 
 from dxtb._src.constants import defaults
 from dxtb._src.typing import Tensor
@@ -62,6 +62,7 @@ __all__ = [
     "get_fermi_entropy_finite",
     "get_fermi_occupation",
     "get_fermi_occupation_core",
+    "primal_fermi_occupation",
     "spin_electron_violations",
 ]
 
@@ -884,14 +885,27 @@ def _get_fermi_occupation_core_state(
         if _fermi_search_stops_early(emo)
         else _fermi_energy_search_fixed
     )
-    emo_raw = _unwrap_gradtracking_tensor(emo)
+    collapse_s = _can_collapse_primal_spin_search(target, emo, mask)
+    emo_s = emo[..., :1, :] if collapse_s else emo
+    target_s = target[..., :1, :] if collapse_s else target
+    active_s = active[..., :1, :] if collapse_s else active
+    too_many_s = too_many[..., :1, :] if collapse_s else too_many
+    valid_s = (
+        None if valid is None else (valid[..., :1, :] if collapse_s else valid)
+    )
+    mask_s = (
+        None if mask is None else (mask[..., :1, :] if collapse_s else mask)
+    )
+    emo_raw = _unwrap_gradtracking_tensor(emo_s)
     kt_raw = _unwrap_gradtracking_tensor(safe_kt)
-    target_raw = _unwrap_gradtracking_tensor(target)
-    active_raw = _unwrap_gradtracking_tensor(active)
+    target_raw = _unwrap_gradtracking_tensor(target_s)
+    active_raw = _unwrap_gradtracking_tensor(active_s)
     thresh_raw = _unwrap_gradtracking_tensor(thresh)
-    too_many_raw = _unwrap_gradtracking_tensor(too_many)
-    valid_raw = None if valid is None else _unwrap_gradtracking_tensor(valid)
-    mask_raw = None if mask is None else _unwrap_gradtracking_tensor(mask)
+    too_many_raw = _unwrap_gradtracking_tensor(too_many_s)
+    valid_raw = (
+        None if valid_s is None else _unwrap_gradtracking_tensor(valid_s)
+    )
+    mask_raw = None if mask_s is None else _unwrap_gradtracking_tensor(mask_s)
     if (
         emo_raw is not None
         and kt_raw is not None
@@ -899,8 +913,8 @@ def _get_fermi_occupation_core_state(
         and active_raw is not None
         and thresh_raw is not None
         and too_many_raw is not None
-        and (valid is None or valid_raw is not None)
-        and (mask is None or mask_raw is not None)
+        and (valid_s is None or valid_raw is not None)
+        and (mask_s is None or mask_raw is not None)
     ):
         with disable_functorch(), torch.no_grad():
             n0, below, above = _partition(target_raw, emo_raw, valid_raw)
@@ -928,9 +942,13 @@ def _get_fermi_occupation_core_state(
                 polish_mask,
             )
     else:
-        emo_d, kt_d, target_d = emo.detach(), safe_kt.detach(), target.detach()
-        n0, below, above = _partition(target_d, emo_d, valid)
-        e_fermi = _initial_fermi_energy(target_d, emo_d, mask)
+        emo_d, kt_d, target_d = (
+            emo_s.detach(),
+            safe_kt.detach(),
+            target_s.detach(),
+        )
+        n0, below, above = _partition(target_d, emo_d, valid_s)
+        e_fermi = _initial_fermi_energy(target_d, emo_d, mask_s)
         (ref, offset), resid, done, lo, hi = search(
             target_d - n0,
             below,
@@ -938,12 +956,12 @@ def _get_fermi_occupation_core_state(
             emo_d,
             kt_d,
             e_fermi,
-            active,
-            valid,
+            active_s,
+            valid_s,
             thresh,
             maxiter,
         )
-        polish_mask = active & done & ~too_many
+        polish_mask = active_s & done & ~too_many_s
         offset = _polish(
             emo_d - ref,
             offset,
@@ -953,6 +971,14 @@ def _get_fermi_occupation_core_state(
             above,
             polish_mask,
         )
+    if collapse_s:
+        n0 = n0.expand_as(target)
+        below = below.expand_as(emo)
+        above = above.expand_as(emo)
+        ref = ref.expand_as(target)
+        offset = offset.expand_as(target)
+        resid = resid.expand_as(target)
+        done = done.expand_as(target)
 
     delta = target - n0
     diff_kt = torch.where(kt_pos, kt, kt.new_tensor(1.0))
@@ -1027,6 +1053,138 @@ def get_fermi_occupation_core(
     ).result
 
 
+def primal_fermi_occupation(
+    emo: Tensor,
+    nel: Tensor,
+    kt: Tensor,
+    thr: float,
+    maxiter: int = 200,
+    *,
+    pre_unwrapped: bool = False,
+) -> Tensor | None:
+    """Solve 1D detached CPU Fermi occupations on sorted ``eigh`` eigenvalues.
+
+    Why slicing ``[:n_int]`` and ``[n_int:]`` avoids ``argsort`` and ``Node``s:
+    ``torch.linalg.eigh`` already returns ascending eigenvalues ``emo[0] <= ...``,
+    so splitting at ``n_int = round(nel_c)`` directly separates holes below
+    (``1 - f_i = sigmoid((emo_i - mu)/kT)``) from electrons above
+    (``f_i = sigmoid(-(emo_i - mu)/kT)``) with zero cancellation and zero sorting.
+    Closed-shell systems solve a single channel once; any ``vmap``/GPU/compile
+    wrapper, invalid input, or non-convergence returns ``None`` so ``_fermi_core``
+    handles full status diagnostics without behavioral drift.
+    """
+    if pre_unwrapped:
+        if emo.ndim != 1 or nel.shape != (2,):
+            return None
+        return _primal_fermi_unwrapped(emo, nel, kt, thr, maxiter)
+    if emo.device.type != "cpu" or emo.ndim != 1 or nel.shape != (2,):
+        return None
+    emo_raw = unwrap_functorch_tensor(emo, allow_vmap=False)
+    nel_raw = unwrap_functorch_tensor(nel, allow_vmap=False)
+    kt_raw = unwrap_functorch_tensor(kt, allow_vmap=False)
+    if emo_raw is None or nel_raw is None or kt_raw is None:
+        return None
+    with disable_functorch(), torch.no_grad():
+        return _primal_fermi_unwrapped(emo_raw, nel_raw, kt_raw, thr, maxiter)
+
+
+def _primal_fermi_unwrapped(
+    emo_raw: Tensor,
+    nel_raw: Tensor,
+    kt_raw: Tensor,
+    thr: float,
+    maxiter: int,
+) -> Tensor | None:
+    nao = int(emo_raw.shape[0])
+    if nao == 0 or maxiter < 0:
+        return None
+    kt_val = float(kt_raw.item())
+    tol = _integer_tol(emo_raw.dtype)
+    eps = torch.finfo(emo_raw.dtype).eps
+    n0_f = float(nel_raw[0].item())
+    n1_f = float(nel_raw[1].item())
+    if (
+        not math.isfinite(kt_val)
+        or kt_val <= 0.0
+        or n0_f < -tol
+        or n1_f < -tol
+        or n0_f > nao + tol
+        or n1_f > nao + tol
+    ):
+        return None
+
+    emo64 = emo_raw.to(torch.float64)
+    e_min = float(emo64[0].item())
+    e_max = float(emo64[-1].item())
+    inv_kt = 1.0 / kt_val
+    sq_tiny = _sqrttiny(emo_raw.dtype)
+    flush = torch.finfo(emo_raw.dtype).tiny / eps
+
+    def solve_channel(nel_c: float) -> Tensor | None:
+        if nel_c <= eps:
+            return torch.zeros_like(emo_raw)
+        if abs(nel_c - nao) <= tol:
+            return torch.ones_like(emo_raw)
+        n_int = min(max(int(round(nel_c)), 0), nao)
+        delta = nel_c - n_int
+        homo = min(max(int(math.ceil(nel_c - tol)) - 1, 0), nao - 1)
+        if abs(delta) <= tol:
+            mu = 0.5 * float(
+                (emo64[homo] + emo64[min(homo + 1, nao - 1)]).item()
+            )
+        else:
+            mu = float(emo64[homo].item())
+        lo = e_min - 60.0 * kt_val
+        hi = e_max + 60.0 * kt_val
+        mu = min(max(mu, lo), hi)
+        emo_b, emo_a = emo64[:n_int], emo64[n_int:]
+        converged = False
+        tb = emo_b
+        ta = emo_a
+        for step in range(maxiter + 1):
+            tb = torch.sigmoid((emo_b - mu) * inv_kt)
+            ta = torch.sigmoid(-(emo_a - mu) * inv_kt)
+            resid = delta + float(tb.sum().item()) - float(ta.sum().item())
+            collapsed = (hi - lo) <= 4.0 * eps * max(abs(mu), 1.0)
+            if abs(resid) <= thr or (
+                collapsed and abs(resid) <= min(32.0 * thr, 1.0e-6)
+            ):
+                converged = True
+                break
+            if step == maxiter:
+                break
+            if resid > 0.0:
+                lo = mu
+            elif resid < 0.0:
+                hi = mu
+            df = (
+                float((tb * (1.0 - tb)).sum().item())
+                + float((ta * (1.0 - ta)).sum().item())
+            ) * inv_kt
+            cand = (mu + resid / df) if df > sq_tiny else 0.5 * (lo + hi)
+            mu = cand if (lo < cand < hi) else 0.5 * (lo + hi)
+        if not converged:
+            return None
+        tb_dt = tb.to(emo_raw.dtype)
+        ta_dt = ta.to(emo_raw.dtype)
+        tb_dt = torch.where(tb_dt < flush, 0.0, tb_dt)
+        ta_dt = torch.where(ta_dt < flush, 0.0, ta_dt)
+        occ_c = torch.cat((1.0 - tb_dt, ta_dt), dim=0)
+        if abs(float(occ_c.sum().item()) - nel_c) > 1.0e-4:
+            return None
+        return occ_c
+
+    occ0 = solve_channel(n0_f)
+    if occ0 is None:
+        return None
+    if abs(n0_f - n1_f) <= 1.0e-14:
+        return torch.stack((occ0, occ0), dim=0)
+    occ1 = solve_channel(n1_f)
+    if occ1 is None:
+        return None
+    return torch.stack((occ0, occ1), dim=0)
+
+
 def _fermi_energy_search_fixed(
     delta: Tensor,
     below: Tensor,
@@ -1063,6 +1221,42 @@ def _fermi_energy_search_fixed(
     return (ref, e_fermi), resid, done, lo, hi
 
 
+def _can_collapse_primal_spin_search(
+    target: Tensor, emo: Tensor, mask: Tensor | None
+) -> bool:
+    """Return whether 2-channel detached Fermi root search reduces to 1 channel."""
+    if (
+        target.ndim < 2
+        or target.shape[-2] != 2
+        or emo.ndim < 2
+        or emo.shape[-2] != 2
+    ):
+        return False
+    if mask is not None and (mask.ndim != emo.ndim or mask.shape[-2] != 2):
+        return False
+    t_raw = unwrap_functorch_tensor(target, allow_vmap=True)
+    e_raw = unwrap_functorch_tensor(emo, allow_vmap=True)
+    m_raw = (
+        None if mask is None else unwrap_functorch_tensor(mask, allow_vmap=True)
+    )
+    if t_raw is None or e_raw is None or (mask is not None and m_raw is None):
+        return False
+    with disable_functorch():
+        t_eq = t_raw.stride(-2) == 0 or bool(
+            torch.equal(t_raw.select(-2, 0), t_raw.select(-2, 1))
+        )
+        if not t_eq:
+            return False
+        e_eq = e_raw.stride(-2) == 0 or bool(
+            torch.equal(e_raw.select(-2, 0), e_raw.select(-2, 1))
+        )
+        if not e_eq:
+            return False
+        if m_raw is None or m_raw.stride(-2) == 0:
+            return True
+        return bool(torch.equal(m_raw.select(-2, 0), m_raw.select(-2, 1)))
+
+
 def _unwrap_gradtracking_tensor(tensor: Tensor) -> Tensor | None:
     """Unwrap nested ``GradTrackingTensor`` layers when no ``vmap`` is active.
 
@@ -1077,21 +1271,31 @@ def _fermi_search_stops_early(emo: Tensor) -> bool:
     """
     Whether the fixed-trip search may stop on a host read of its flags.
 
-    Only in eager evaluation on the CPU: inside ``torch.func`` transforms,
-    ``torch.compile``, ``torch.jit.trace`` or a dispatch mode (e.g., fake
-    tensors or ``make_fx``), the search is part of a traced computation and
-    cannot stop on tensor values. On other devices, every read synchronizes
-    the device, and the cost has not been measured.
+    Enabled on CPU whenever ``emo`` can be peeled across ``torch.func`` AD and
+    ``vmap`` wrappers (disabled under ``torch.compile``, ``torch.jit.trace``,
+    ``FunctionalTensor``, dispatch modes, and non-CPU devices).
     """
-    ft = torch._C._functorch  # pyright: ignore[reportAttributeAccessIssue]
+    # ``_fermi_search_step`` freezes converged channels, so later iterations are
+    # exact no-ops. Peeling ``GradTrackingTensor`` (``grad``/``jacrev``/``jvp``)
+    # and ``BatchedTensor`` (``vmap``) with ``allow_vmap=True`` lets the detached
+    # Newton search stop after ~4-6 trips instead of running all ``maxiter + 1``
+    # (201) trips inside AD or conformer ``vmap`` batches. Note that ``BatchedTensor``
+    # is ONLY peeled for this host convergence flag read (never in the tensor arithmetic
+    # block above, where unwrapping ``target`` would drop the ``vmap`` wrapper and
+    # cause ``(B, C, 1) - BatchedTensor(C, 1)`` to broadcast to ``(B, B, C, 1)``).
     return (
         emo.device.type == "cpu"
-        and not torch.compiler.is_compiling()
-        and not torch.jit.is_tracing()
-        and ft.maybe_current_level() is None
-        and not ft.is_functorch_wrapped_tensor(emo)
-        and _get_current_dispatch_mode() is None
+        and unwrap_functorch_tensor(emo, allow_vmap=True) is not None
     )
+
+
+def _all_done_host(done: Tensor) -> bool:
+    """Return ``True`` on CPU when all unwrapped lanes and channels are done."""
+    raw = unwrap_functorch_tensor(done, allow_vmap=True)
+    if raw is None:
+        return False
+    with disable_functorch():
+        return bool(raw.all().item())
 
 
 def _fermi_energy_search_until_done(
@@ -1136,7 +1340,7 @@ def _fermi_energy_search_until_done(
         if step == maxiter:
             break
         e_fermi, lo, hi = next_e, next_lo, next_hi
-        if bool(torch.all(done).item()):
+        if _all_done_host(done):
             break
     return (ref, e_fermi), resid, done, lo, hi
 

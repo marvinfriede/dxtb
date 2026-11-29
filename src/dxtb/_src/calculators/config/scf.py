@@ -25,6 +25,7 @@ from operator import index
 from typing import TYPE_CHECKING, TypeVar
 
 from dxtb._src.constants import defaults, labels
+from dxtb._src.scf.problem import SCFDifferentiation
 from dxtb._src.typing import Any
 
 if TYPE_CHECKING:
@@ -57,13 +58,6 @@ class SCFConvergenceProfile(str, Enum):
     STANDARD = "standard"
     TIGHT = "tight"
     HIGHER_ORDER = "higher_order"
-
-
-class SCFDifferentiation(str, Enum):
-    """Derivative policy for SCF calculations."""
-
-    IMPLICIT = "implicit"
-    UNROLLED = "unrolled"
 
 
 def _label(

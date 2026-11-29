@@ -18,13 +18,15 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import partial
+from typing import TYPE_CHECKING, Any
 
 import torch
 from tad_mctc import storch
+from torch.utils import _pytree as pytree
 
 from dxtb import IndexHelper, OutputHandler
-from dxtb._src.calculators.config.scf import ConfigSCF, SCFDifferentiation
 from dxtb._src.components.interactions import (
     Charges,
     InteractionList,
@@ -44,6 +46,7 @@ from .data import (
     InteractionEntry,
     SCFInputs,
     SCFResult,
+    SCFStep,
     _build_entries,
     _validate_scf_preamble,
     pack_charges,
@@ -57,17 +60,24 @@ from .map import (
     build_scf_result,
     electronic_energy_from_spectral,
     evaluate_hamiltonian,
+    evaluate_potential,
     fock_initial_guess,
     free_energy_from_spectral,
+    potential_from_charges,
     potential_initial_guess,
 )
-from .problem import SCFProblem, SCFVariable
+from .problem import SCFDifferentiation, SCFProblem, SCFVariable
 from .solver import (
     FERMI_FAILURE_ELECTRON_COUNT,
     FERMI_FAILURE_INVALID_TEMPERATURE,
     FERMI_FAILURE_NONCONVERGENCE,
     FERMI_FAILURE_NONE,
     FERMI_FAILURE_TOO_MANY_ELECTRONS,
+    SCFConvergence,
+    SCFResidual,
+    SCFSolverSettings,
+    _fermi_ok,
+    _resolve_tolerance,
     _solve_map,
     _solve_scf_with_meta,
     fermi_failure_code,
@@ -81,11 +91,16 @@ from .spectral import (
     stop_gradient_tree,
 )
 
+if TYPE_CHECKING:
+    from dxtb.config import ConfigSCF
+
 __all__ = [
     "get_refocc",
     "reference_electron_count",
     "run_system_fixed_trip",
     "solve",
+    "solve_primal_fixed_point",
+    "solve_primal_scf",
     "solve_scf_core",
 ]
 
@@ -185,20 +200,87 @@ def _solve_noniterative(inputs: SCFInputs) -> SCFResult:
     )
 
 
-def _solve_implicit(
-    guess: Tensor, inputs: SCFInputs, config: ConfigSCF
-) -> SCFResult:
-    if config.maxiter == 0:
-        raise SCFConvergenceError(
-            "Implicit differentiation requires maxiter > 0."
+def _unwrap_tree_no_vmap(tree: Any) -> Any | None:
+    """Unwrap ``GradTrackingTensor`` leaves when no ``vmap``/compile wrapper is active."""
+    leaves, spec = pytree.tree_flatten(tree)
+    raw_leaves: list[Any] = []
+    for lf in leaves:
+        if isinstance(lf, Tensor):
+            raw = unwrap_functorch_tensor(lf, allow_vmap=False)
+            if raw is None:
+                return None
+            raw_leaves.append(raw)
+        else:
+            raw_leaves.append(lf)
+    return pytree.tree_unflatten(raw_leaves, spec)
+
+
+def solve_primal_fixed_point(
+    guess: Tensor,
+    inputs: SCFInputs,
+    config: ConfigSCF,
+    *,
+    target_atol: float | None = None,
+) -> tuple[Charges, Tensor, Tensor, Tensor, SCFSolverSettings]:
+    """Converge detached primal SCF and validate against user tolerances.
+
+    When ``target_atol`` is set (variational response), the solver tightens its
+    stopping target to ``min(user_x_atol, target_atol)`` while still accepting
+    runs that satisfy the caller's ``user_settings`` when ``maxiter`` is reached.
+    """
+    user_settings = setup_solver_settings(config, guess.dtype)
+    if target_atol is None:
+        run_settings = user_settings
+    else:
+        tgt = _resolve_tolerance(target_atol, guess.dtype)
+        run_settings = replace(
+            user_settings,
+            x_atol=min(user_settings.x_atol, tgt),
+            x_atol_max=min(user_settings.x_atol_max, tgt),
         )
-    settings = setup_solver_settings(config, guess.dtype)
-    x0, p_prob = _variable_problem(
-        stop_gradient(guess), stop_gradient_tree(inputs), config, primal=True
-    )
-    primal = _solve_map(
-        x0, settings, p_prob.map, problem=p_prob, method=config.converger
-    )
+
+    tracks = inputs_track_derivatives((guess, inputs))
+    p_guess = stop_gradient(guess) if tracks else guess
+    p_inputs = stop_gradient_tree(inputs) if tracks else inputs
+    unwrapped = _unwrap_tree_no_vmap((p_guess, p_inputs))
+    if unwrapped is not None:
+        u_guess, u_inputs = unwrapped
+        with disable_functorch(), torch.no_grad():
+            x0, p_prob = _variable_problem(
+                u_guess, u_inputs, config, primal=True
+            )
+            primal = _solve_map(
+                x0,
+                run_settings,
+                p_prob.map,
+                problem=p_prob,
+                method=config.converger,
+            )
+    else:
+        with torch.no_grad():
+            x0, p_prob = _variable_problem(
+                p_guess, p_inputs, config, primal=True
+            )
+            primal = _solve_map(
+                x0,
+                run_settings,
+                p_prob.map,
+                problem=p_prob,
+                method=config.converger,
+            )
+
+    if target_atol is None:
+        user_conv = primal.converged
+    else:
+        res_fin = SCFResidual(l2=primal.residual[0], max_abs=primal.residual[1])
+        user_pred = SCFConvergence(
+            user_settings.x_atol, user_settings.x_atol_max
+        )
+        f_ok = _fermi_ok(primal.step.fermi_status, like=primal.converged)
+        user_conv = primal.converged | (
+            user_pred.converged(res_fin) & ~primal.terminal_failed & f_ok
+        )
+
     p_st = primal.step.fermi_status
     codes = (
         (primal.first_fermi_failure,)
@@ -209,23 +291,26 @@ def _solve_implicit(
         )
     )
     _check_mask(
-        primal.converged,
+        user_conv,
         f"Implicit SCF did not converge after {config.maxiter} iterations "
         f"using mixer '{config.mixer_name}'.",
         *codes,
     )
-    final_pot, step = attach_potential_root(
+    return (
         primal.step.charges,
-        inputs,
-        rtol=config.response_rtol,
-        atol=config.response_atol,
-        maxiter=config.response_maxiter,
+        primal.iterations,
+        user_conv,
+        primal.residual[0],
+        user_settings,
     )
+
+
+def _validate_post_solve(
+    step: SCFStep, inputs: SCFInputs, x_atol: Tensor
+) -> tuple[Tensor, Tensor, Tensor]:
     energy = electronic_energy_from_spectral(step, inputs)
     fenergy = free_energy_from_spectral(step, inputs)
-    valid = post_solve_valid(
-        step, energy, fenergy, inputs, x_atol=settings.x_atol
-    )
+    valid = post_solve_valid(step, energy, fenergy, inputs, x_atol=x_atol)
     post = (
         ()
         if step.fermi_status is None
@@ -234,16 +319,73 @@ def _solve_implicit(
     _check_mask(
         valid, "Implicit SCF failed post-solve physical validation.", *post
     )
+    return energy, fenergy, valid
+
+
+def _solve_implicit(
+    guess: Tensor, inputs: SCFInputs, config: ConfigSCF
+) -> SCFResult:
+    if config.maxiter == 0:
+        raise SCFConvergenceError(
+            "Implicit differentiation requires maxiter > 0."
+        )
+    conv_charges, iters, p_conv, res_l2, settings = solve_primal_fixed_point(
+        guess, inputs, config
+    )
+    final_pot, step = attach_potential_root(
+        conv_charges,
+        inputs,
+        rtol=config.response_rtol,
+        atol=config.response_atol,
+        maxiter=config.response_maxiter,
+    )
+    energy, fenergy, valid = _validate_post_solve(step, inputs, settings.x_atol)
     return build_scf_result(
         step,
         final_pot,
         inputs,
-        iterations=primal.iterations,
-        converged=primal.converged & valid,
-        residual=primal.residual[0],
+        iterations=iters,
+        converged=p_conv & valid,
+        residual=res_l2,
         energy=energy,
         fenergy=fenergy,
     )
+
+
+def solve_primal_scf(
+    numbers: Tensor,
+    positions: Tensor,
+    chrg: Tensor,
+    spin: Tensor | None,
+    entries: tuple[InteractionEntry, ...],
+    ihelp: IndexHelper,
+    config: ConfigSCF,
+    integrals: IntegralMatrices,
+    refocc: Tensor,
+    *,
+    eager: bool,
+    target_atol: float,
+) -> tuple[SCFInputs, SCFStep, Potential]:
+    """Converge, polish, and validate a detached primal SCF fixed point."""
+    _check_scf_cfg(config)
+    n0, occ, nel = get_refocc(refocc, chrg, spin, ihelp, validate_spin=eager)
+    inputs = setup_scf_inputs_core(
+        numbers, integrals, n0, occ, nel, entries, ihelp, config
+    )
+    guess = get_guess(
+        numbers, positions, chrg, ihelp, config.guess, validate=eager
+    )
+    conv_charges, _, _, _, user_settings = solve_primal_fixed_point(
+        guess, inputs, config, target_atol=target_atol
+    )
+    # One polishing evaluation at the fixed-point charges aligns all spectral
+    # quantities (C*, eps*, f*, D*, q*, V*) consistently.
+    step = evaluate_potential(
+        potential_from_charges(conv_charges, inputs), inputs, primal=True
+    )
+    final_pot = potential_from_charges(step.charges, inputs)
+    _validate_post_solve(step, inputs, user_settings.x_atol)
+    return inputs, step, final_pot
 
 
 def _check_scf_cfg(config: ConfigSCF) -> None:

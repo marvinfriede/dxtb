@@ -28,6 +28,7 @@ from tad_mctc.tree import Node, child
 from torch.utils import _pytree as pytree
 
 from dxtb._src.typing import Tensor
+from dxtb._src.utils.tensors import disable_functorch, unwrap_functorch_tensor
 
 from .converger import (
     SCFConvergerContext,
@@ -154,14 +155,18 @@ class CDIISConverger:
         hist, cnt, obs_ok, rst = _insert_observation(
             old, f_fock, f_err, self.settings.max_history
         )
-        hist, cnt, cond, pruned, c_rst = _prune_history(
-            hist, cnt, self.settings
+        g_raw, norm_gram = _gram_and_norm_gram(hist.error_history)
+        hist, cnt, cond, c_ok, pruned, c_rst = _prune_history_with_gram(
+            hist, cnt, self.settings, norm_gram
         )
         rst = rst | c_rst
         coeffs, reg, s_ok = _solve_pulay_coefficients(
-            hist.error_history, cnt, self.settings
+            hist.error_history,
+            cnt,
+            self.settings,
+            _precomputed=(g_raw, cond, c_ok),
         )
-        extrap = torch.einsum("i,ijk->jk", coeffs, hist.fock_history)
+        extrap = (coeffs[:, None, None] * hist.fock_history).sum(dim=0)
         extrap = torch.where(pair, 0.5 * (extrap + extrap.mT), 0.0)
         prop_x = simple_mix(x, torch.where(s_ok, extrap, f_fock), context.damp)
 
@@ -261,84 +266,135 @@ def _truncate(history: CDIISState, count: Tensor) -> CDIISState:
     )
 
 
-def _history_condition(errors: Tensor, count: Tensor) -> tuple[Tensor, Tensor]:
-    """Compute the normalized Gram condition number of the active CDIIS errors."""
+def _gram_and_norm_gram(errors: Tensor) -> tuple[Tensor, Tensor]:
+    """Compute raw and overflow-safe unit-norm-rescaled CDIIS error Gram matrices."""
     m = errors.shape[0]
     flat = errors.reshape(m, -1)
+    g_raw = flat @ flat.mT
     norms = torch.linalg.vector_norm(flat, dim=-1)
     normed = flat / torch.where(norms > 0.0, norms, 1.0).unsqueeze(-1)
-    gram = 0.5 * (normed @ normed.mT + (normed @ normed.mT).mT)
-    act = torch.arange(m, device=errors.device) < count
-    gram = torch.where(act[:, None] & act[None, :], gram, 0.0) + torch.diag(
-        (~act).to(errors.dtype)
-    )
+    raw_ng = normed @ normed.mT
+    norm_gram = 0.5 * (raw_ng + raw_ng.mT)
+    return g_raw, norm_gram
+
+
+def _condition_from_norm_gram(
+    norm_gram: Tensor, count: Tensor
+) -> tuple[Tensor, Tensor]:
+    """Compute condition number of the active ``count x count`` normalized Gram."""
+    m = norm_gram.shape[0]
+    act = torch.arange(m, device=norm_gram.device) < count
+    gram = torch.where(
+        act[:, None] & act[None, :], norm_gram, 0.0
+    ) + torch.diag((~act).to(norm_gram.dtype))
     ev = torch.linalg.eigvalsh(gram)
-    c = ev.amax() / ev.amin().clamp_min(torch.finfo(errors.dtype).tiny)
+    c = ev.amax() / ev.amin().clamp_min(torch.finfo(norm_gram.dtype).tiny)
     return c, torch.isfinite(ev).all() & torch.isfinite(c)
+
+
+def _history_condition(errors: Tensor, count: Tensor) -> tuple[Tensor, Tensor]:
+    """Compute the normalized Gram condition number of the active CDIIS errors."""
+    _, norm_gram = _gram_and_norm_gram(errors)
+    return _condition_from_norm_gram(norm_gram, count)
+
+
+def _no_drop_host(drop: Tensor) -> bool:
+    """Return ``True`` on CPU when unwrapped ``drop`` is all ``False``."""
+    if drop.device.type != "cpu":
+        return False
+    raw = unwrap_functorch_tensor(drop, allow_vmap=True)
+    if raw is None:
+        return False
+    with disable_functorch():
+        return not bool(raw.any())
+
+
+def _prune_history_with_gram(
+    history: CDIISState,
+    count: Tensor,
+    settings: CDIISConvergerSettings,
+    norm_gram: Tensor,
+) -> tuple[CDIISState, Tensor, Tensor, Tensor, Tensor, Tensor]:
+    """Drop oldest CDIIS vectors using precomputed ``norm_gram``."""
+    # ``history.error_history`` is static across pruning trips; precomputing
+    # the ``m x m`` normalized Gram matrix once avoids repeating ``flat @ flat.mT``
+    # up to ``max_history + 2`` times per SCF step, while ``_no_drop_host`` skips
+    # redundant ``eigvalsh`` checks when ``count <= 2`` or already well-conditioned.
+    lim = settings.resolved_condition_limit(history.error_history.dtype)
+    pruned = torch.zeros((), dtype=torch.int64, device=count.device)
+    c, ok = _condition_from_norm_gram(norm_gram, count)
+    for _ in range(settings.max_history):
+        drop = (count > 2) & ~(ok & (c <= lim))
+        if _no_drop_host(drop):
+            break
+        count = torch.where(drop, count - 1, count)
+        pruned = pruned + drop.to(torch.int64)
+        c, ok = _condition_from_norm_gram(norm_gram, count)
+    return (
+        _truncate(history, count),
+        count,
+        c,
+        ok,
+        pruned,
+        (count >= 2) & ~(ok & (c <= lim)),
+    )
 
 
 def _prune_history(
     history: CDIISState, count: Tensor, settings: CDIISConvergerSettings
 ) -> tuple[CDIISState, Tensor, Tensor, Tensor, Tensor]:
     """Drop oldest CDIIS vectors until the normalized Gram matrix is well conditioned."""
-    lim = settings.resolved_condition_limit(history.error_history.dtype)
-    pruned = torch.zeros((), dtype=torch.int64, device=count.device)
-    for _ in range(settings.max_history):
-        c, ok = _history_condition(history.error_history, count)
-        drop = (count > 2) & ~(ok & (c <= lim))
-        count = torch.where(drop, count - 1, count)
-        pruned = pruned + drop.to(torch.int64)
-    c, ok = _history_condition(history.error_history, count)
-    return (
-        _truncate(history, count),
-        count,
-        c,
-        pruned,
-        (count >= 2) & ~(ok & (c <= lim)),
+    _, norm_gram = _gram_and_norm_gram(history.error_history)
+    trunc, cnt, c, _ok, pruned, rst = _prune_history_with_gram(
+        history, count, settings, norm_gram
     )
+    return trunc, cnt, c, pruned, rst
 
 
 def _solve_pulay_coefficients(
-    errors: Tensor, count: Tensor, settings: CDIISConvergerSettings
+    errors: Tensor,
+    count: Tensor,
+    settings: CDIISConvergerSettings,
+    *,
+    _precomputed: tuple[Tensor, Tensor, Tensor] | None = None,
 ) -> tuple[Tensor, Tensor, Tensor]:
     """Solve the regularized Pulay linear system for unit-sum DIIS weights."""
-    m = errors.shape[0]
-    flat = errors.reshape(m, -1)
-    g_raw = flat @ flat.mT
+    if _precomputed is None:
+        g_raw, norm_gram = _gram_and_norm_gram(errors)
+        c, c_ok = _condition_from_norm_gram(norm_gram, count)
+    else:
+        g_raw, c, c_ok = _precomputed
+    m = g_raw.shape[0]
+    dt, dev = g_raw.dtype, g_raw.device
     gram = torch.where(torch.isfinite(g_raw), g_raw, 0.0)
-    act = torch.arange(m, device=errors.device) < count
-    sc_r = (
-        torch.diagonal(gram) * act.to(errors.dtype)
-    ).sum() / count.clamp_min(1).to(errors.dtype)
+    act = torch.arange(m, device=dev) < count
+    sc_r = (torch.diagonal(gram) * act.to(dt)).sum() / count.clamp_min(1).to(dt)
     sc_ok = torch.isfinite(sc_r) & (sc_r > 0.0)
-    reg = settings.resolved_regularization(errors.dtype) * torch.where(
-        sc_ok, sc_r, 1.0
-    )
+    reg = settings.resolved_regularization(dt) * torch.where(sc_ok, sc_r, 1.0)
     mat = torch.where(
         act[:, None] & act[None, :],
-        gram + torch.diag(act.to(errors.dtype)) * reg,
+        gram + torch.diag(act.to(dt)) * reg,
         0.0,
-    ) + torch.diag((~act).to(errors.dtype))
-    c, c_ok = _history_condition(errors, count)
+    ) + torch.diag((~act).to(dt))
     usable = (
         (count >= 2)
         & torch.isfinite(g_raw).all()
         & sc_ok
         & torch.isfinite(mat).all()
         & c_ok
-        & (c <= settings.resolved_condition_limit(errors.dtype))
+        & (c <= settings.resolved_condition_limit(dt))
     )
-    eye = torch.eye(m, dtype=errors.dtype, device=errors.device)
+    eye = torch.eye(m, dtype=dt, device=dev)
     chol, info = torch.linalg.cholesky_ex(
         torch.where(usable, torch.where(torch.isfinite(mat), mat, 0.0), eye)
     )
     f_ok = (info == 0) & torch.isfinite(chol).all()
-    rhs = torch.where(usable & f_ok, act.to(errors.dtype), 0.0)
+    rhs = torch.where(usable & f_ok, act.to(dt), 0.0)
     z = torch.cholesky_solve(
         rhs.unsqueeze(-1), torch.where(f_ok, chol, eye)
     ).squeeze(-1)
     den = z.sum()
-    d_ok = torch.isfinite(den) & (den.abs() > torch.finfo(errors.dtype).tiny)
+    d_ok = torch.isfinite(den) & (den.abs() > torch.finfo(dt).tiny)
     coeffs = z / torch.where(d_ok, den, 1.0)
     ok = usable & f_ok & d_ok & torch.isfinite(coeffs).all()
     return torch.where(ok & act, coeffs, 0.0), reg, ok

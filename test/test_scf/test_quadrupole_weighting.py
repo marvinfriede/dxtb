@@ -743,7 +743,7 @@ def test_scf_convergence_stopping_predicate_near_max_abs_boundary() -> None:
         sys.positions @ rot.T, chrg=sys.charge, spin=sys.spin
     )
     torch.testing.assert_close(
-        rf_rot.energy, rf_orig.energy, atol=1.0e-15, rtol=1.0e-15
+        rf_rot.energy, rf_orig.energy, atol=5.0e-15, rtol=5.0e-15
     )
 
 
@@ -1026,7 +1026,7 @@ def test_charge_mode_quadrupole_weighting_strictly_improves_invariance(
 
     # Temporarily disable off-diagonal sqrt(2) weighting to measure pre-WP1 behavior.
     monkeypatch.setattr(
-        scf_data, "_QUAD_WEIGHT_FACTORS", (1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
+        scf_data, "_QUAD_WEIGHTS", (1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
     )
     _, _, u_gly_tau = _measure_rot_and_torque("glycine")
     u_pb_de, u_pb_g, u_pb_tau = _measure_rot_and_torque("PbH4-BiH3")

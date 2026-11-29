@@ -250,11 +250,60 @@ def symmetric_inverse_sqrt(overlap: Tensor) -> Tensor:
     )
 
 
+def _scalar_true_host(flag: Tensor) -> bool:
+    """Return ``True`` on CPU when unbatched scalar ``flag`` is ``True``."""
+    if flag.device.type != "cpu" or flag.ndim != 0:
+        return False
+    raw = unwrap_functorch_tensor(flag, allow_vmap=False)
+    if raw is None or raw.ndim != 0:
+        return False
+    with disable_functorch():
+        return bool(raw.all())
+
+
+def _all_true_host(mask: Tensor | None) -> bool:
+    """Return ``True`` on CPU when ``mask`` is ``None`` or all-``True``."""
+    if mask is None:
+        return True
+    if mask.device.type != "cpu":
+        return False
+    raw = unwrap_functorch_tensor(mask, allow_vmap=True)
+    if raw is None:
+        return False
+    with disable_functorch():
+        return bool(raw.all().item())
+
+
 def _prepare_matrix(
-    matrix: Tensor, l_inv: Tensor | None, mask: Tensor | None
+    matrix: Tensor,
+    l_inv: Tensor | None,
+    mask: Tensor | None,
+    *,
+    all_active: bool | None = None,
 ) -> tuple[Tensor, Tensor, Tensor]:
     """Orthogonalize ``matrix`` with ``l_inv`` and shift inactive padding above the spectrum."""
     matrix = 0.5 * (matrix + matrix.mT)
+    is_all = (
+        (all_active and matrix.device.type == "cpu")
+        if all_active is not None
+        else _all_true_host(mask)
+    )
+    # When every orbital is active (unpadded 1D System or uniform conformer
+    # vmap), there are no inactive padding orbitals to mask or shift above the
+    # spectrum, avoiding (nao, nao) boolean masks, eye(nao), and Gershgorin row
+    # norms on every SCF iteration while giving bit-identical h_orth == spec_h.
+    if is_all:
+        if l_inv is not None:
+            matrix = l_inv @ matrix @ l_inv.mT
+        active = (
+            mask
+            if (mask is not None and mask.shape == matrix.shape[:-1])
+            else torch.ones(
+                matrix.shape[:-1], dtype=torch.bool, device=matrix.device
+            )
+        )
+        return matrix, matrix, active
+
     active = (
         torch.ones(matrix.shape[:-1], dtype=torch.bool, device=matrix.device)
         if mask is None
@@ -262,6 +311,7 @@ def _prepare_matrix(
             mask.to(device=matrix.device, dtype=torch.bool), matrix.shape[:-1]
         )
     )
+
     pair = active.unsqueeze(-1) & active.unsqueeze(-2)
     matrix = torch.where(pair, matrix, 0.0)
     if l_inv is not None:
@@ -726,6 +776,88 @@ def _fermi_free_energy_from_setup(
     return q.sum(-1).to(out_dtype)
 
 
+def _channels_equal_raw(x: Tensor | None, dim: int = -1) -> bool:
+    """Return ``True`` on CPU/device when unwrapped 2-channel ``x`` is symmetric."""
+    if x is None:
+        return True
+    raw = unwrap_functorch_tensor(x, allow_vmap=True)
+    if raw is None or raw.shape[dim] != 2:
+        return False
+    with disable_functorch():
+        if raw.stride(dim) == 0:
+            return True
+        return bool(torch.equal(raw.select(dim, 0), raw.select(dim, 1)))
+
+
+def _can_collapse_spin_channels(
+    nel: Tensor, state: _FermiCoreState | None = None
+) -> bool:
+    """Return whether 2-channel spin evaluation reduces identically to 1 channel."""
+    # For restricted closed-shell singlets (``n_alpha == n_beta`` and ``nel`` not
+    # carrying independent spin-channel AD tangents), both spin channels share the
+    # exact same spinless AO Fock matrix ``H`` and chemical potential. Evaluating
+    # ``_matrix_fermi`` / ``_trace_logcosh`` / ``_projector`` on channel 0 alone and
+    # multiplying the channel sum by ``2.0`` is bit-for-bit identical in IEEE-754
+    # (pure exponent +1) across primal and arbitrary-order VPT2 derivatives, cutting
+    # matrix-Fermi and Newton-Schulz work in half.
+    if nel.ndim < 1 or nel.shape[-1] != 2 or _tracks_derivatives(nel):
+        return False
+    if not _channels_equal_raw(nel, dim=-1):
+        return False
+    if state is None:
+        return True
+    st = state.result.status
+    omask = state.orbital_mask
+    omask_ok = (
+        True
+        if omask is None or omask.ndim < 2 or omask.shape[-2] != 2
+        else _channels_equal_raw(omask, dim=-2)
+    )
+    return (
+        omask_ok
+        and _channels_equal_raw(state.chemical_potential_ref, dim=-2)
+        and _channels_equal_raw(state.chemical_potential_offset, dim=-2)
+        and _channels_equal_raw(state.below, dim=-2)
+        and _channels_equal_raw(state.gap, dim=-1)
+        and _channels_equal_raw(state.active, dim=-1)
+        and _channels_equal_raw(state.full, dim=-1)
+        and _channels_equal_raw(state.empty, dim=-1)
+        and _channels_equal_raw(state.too_many, dim=-1)
+        and _channels_equal_raw(st.converged, dim=-1)
+        and _channels_equal_raw(st.electron_count_ok, dim=-1)
+        and _channels_equal_raw(st.too_many_electrons, dim=-1)
+    )
+
+
+def _slice_state_channel0(state: _FermiCoreState) -> _FermiCoreState:
+    """Slice ``_FermiCoreState`` to its first spin channel."""
+    st = state.result.status
+    st0 = st.replace(
+        converged=st.converged[..., :1],
+        residual=st.residual[..., :1],
+        too_many_electrons=st.too_many_electrons[..., :1],
+        electron_count_ok=st.electron_count_ok[..., :1],
+    )
+    res0 = state.result.replace(
+        occupation=state.result.occupation[..., :1, :], status=st0
+    )
+    omask = state.orbital_mask
+    if omask is not None and omask.ndim >= 2 and omask.shape[-2] == 2:
+        omask = omask[..., :1, :]
+    return state.replace(
+        result=res0,
+        chemical_potential_ref=state.chemical_potential_ref[..., :1, :],
+        chemical_potential_offset=state.chemical_potential_offset[..., :1, :],
+        gap=state.gap[..., :1],
+        below=state.below[..., :1, :],
+        active=state.active[..., :1],
+        full=state.full[..., :1],
+        empty=state.empty[..., :1],
+        too_many=state.too_many[..., :1],
+        orbital_mask=omask,
+    )
+
+
 def fermi_density_and_free_energy(
     hamiltonian: Tensor,
     nel: Tensor,
@@ -737,21 +869,24 @@ def fermi_density_and_free_energy(
     diff_steps: int = 2,
 ) -> tuple[Tensor, Tensor]:
     """Compute smooth Fermi AO density and free-energy trace from one shared setup."""
+    collapse = _can_collapse_spin_channels(nel, state)
+    nel_eff = nel[..., :1] if collapse else nel
+    state_eff = _slice_state_channel0(state) if collapse else state
     s = _fermi_free_energy_setup(
-        hamiltonian, nel, kt, state, l_inv, mask, diff_steps
+        hamiltonian, nel_eff, kt, state_eff, l_inv, mask, diff_steps
     )
     cd = s.target - s.target.detach()
     gap_resp = (
         _gap_electron_response_and_mu(
             s.h, s.spectral, s.active, s.below, s.gap_mask, s.safe_kt
         )
-        if (_tracks_derivatives(nel) or _tracks_derivatives(cd))
+        if (_tracks_derivatives(nel_eff) or _tracks_derivatives(cd))
         else None
     )
     dt = hamiltonian.dtype
-    return _fermi_density_from_setup(
-        s, nel, dt, gap_resp
-    ), _fermi_free_energy_from_setup(s, state, nel, dt, gap_resp)
+    d = _fermi_density_from_setup(s, nel_eff, dt, gap_resp)
+    fe = _fermi_free_energy_from_setup(s, state_eff, nel_eff, dt, gap_resp)
+    return (2.0 * d, 2.0 * fe) if collapse else (d, fe)
 
 
 def fermi_density_matrix(
@@ -765,10 +900,14 @@ def fermi_density_matrix(
     diff_steps: int = 2,
 ) -> Tensor:
     """Build a gauge-invariant Fermi density matrix from shared primal state."""
+    collapse = _can_collapse_spin_channels(nel, state)
+    nel_eff = nel[..., :1] if collapse else nel
+    state_eff = _slice_state_channel0(state) if collapse else state
     s = _fermi_free_energy_setup(
-        hamiltonian, nel, kt, state, l_inv, mask, diff_steps
+        hamiltonian, nel_eff, kt, state_eff, l_inv, mask, diff_steps
     )
-    return _fermi_density_from_setup(s, nel, hamiltonian.dtype)
+    d = _fermi_density_from_setup(s, nel_eff, hamiltonian.dtype)
+    return 2.0 * d if collapse else d
 
 
 def fermi_free_energy_trace(
@@ -782,10 +921,14 @@ def fermi_free_energy_trace(
     diff_steps: int = 2,
 ) -> Tensor:
     """Return exact smooth electronic free-energy trace via ``_trace_logcosh``."""
+    collapse = _can_collapse_spin_channels(nel, state)
+    nel_eff = nel[..., :1] if collapse else nel
+    state_eff = _slice_state_channel0(state) if collapse else state
     s = _fermi_free_energy_setup(
-        hamiltonian, nel, kt, state, l_inv, mask, diff_steps
+        hamiltonian, nel_eff, kt, state_eff, l_inv, mask, diff_steps
     )
-    return _fermi_free_energy_from_setup(s, state, nel, hamiltonian.dtype)
+    fe = _fermi_free_energy_from_setup(s, state_eff, nel_eff, hamiltonian.dtype)
+    return 2.0 * fe if collapse else fe
 
 
 def _projector(
@@ -841,19 +984,21 @@ def aufbau_density_matrix(
     mask: Tensor | None = None,
 ) -> Tensor:
     """Build a spin-channel Aufbau density without eigenvector derivatives."""
+    collapse = _can_collapse_spin_channels(nel)
+    nel_eff = nel[..., :1] if collapse else nel
     h = hamiltonian.to(torch.float64)
     li = None if l_inv is None else l_inv.to(torch.float64)
     h, spec, act = _prepare_matrix(h, li, mask)
-    h = h.unsqueeze(-3).expand(*nel.shape, *h.shape[-2:])
+    h = h.unsqueeze(-3).expand(*nel_eff.shape, *h.shape[-2:])
     spec = spec.unsqueeze(-3).expand_as(h)
-    act = act.unsqueeze(-2).expand(*nel.shape, act.shape[-1])
+    act = act.unsqueeze(-2).expand(*nel_eff.shape, act.shape[-1])
     pair = act.unsqueeze(-1) & act.unsqueeze(-2)
     if li is not None:
         li = torch.where(pair, li.unsqueeze(-3).expand_as(h), 0.0)
 
     act_cnt = act.sum(-1)
     cnt = act_cnt.to(h.dtype)
-    el = nel.to(dtype=h.dtype, device=h.device)
+    el = nel_eff.to(dtype=h.dtype, device=h.device)
     eff = torch.where(el < 0.0, 0.0, torch.where(el >= cnt, cnt, el))
     rk = torch.minimum(eff.detach().floor().to(torch.long), act_cnt)
     occ = _projector(h, spec, act, rk)
@@ -861,4 +1006,5 @@ def aufbau_density_matrix(
     d = occ + (eff - rk.to(h.dtype))[..., None, None] * (frt - occ)
     if li is not None:
         d = li.mT @ d @ li
-    return torch.where(pair, d, 0.0).sum(-3).to(hamiltonian.dtype)
+    out = torch.where(pair, d, 0.0).sum(-3).to(hamiltonian.dtype)
+    return 2.0 * out if collapse else out

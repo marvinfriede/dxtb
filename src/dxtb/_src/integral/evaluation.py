@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 import torch
@@ -818,6 +819,18 @@ class _FastIntegralsGrad(torch.autograd.Function):
         raise NotImplementedError("Batched primal inputs use pure evaluation.")
 
 
+def _eval_moments_tuple(
+    pos: Tensor, *, setup: IntegralSetup
+) -> tuple[Tensor, ...]:
+    """Evaluate active primal integral moments as a non-None tuple for VJP."""
+    ovlp, dip, quad = _evaluate_integrals_primal(setup, pos)
+    if dip is None:
+        return (ovlp,)
+    if quad is None:
+        return (ovlp, dip)
+    return (ovlp, dip, quad)
+
+
 class _FastIntegrals(torch.autograd.Function):
     """Route 1st/2nd-order ``torch.func`` integral AD to fast contractions."""
 
@@ -881,16 +894,8 @@ class _FastIntegrals(torch.autograd.Function):
             return grad_pos, None, None, None, None, None
 
         if _max_vmap_batch_size(grad_outputs) > 1:
-
-            def _eval_moments_tuple(pos: Tensor) -> tuple[Tensor, ...]:
-                ovlp, dip, quad = _evaluate_integrals_primal(ctx.setup, pos)
-                if dip is None:
-                    return (ovlp,)
-                if quad is None:
-                    return (ovlp, dip)
-                return (ovlp, dip, quad)
-
-            _, vjp_fn = torch.func.vjp(_eval_moments_tuple, positions)
+            fn = partial(_eval_moments_tuple, setup=ctx.setup)
+            _, vjp_fn = torch.func.vjp(fn, positions)
             (grad_pos,) = vjp_fn(grad_outputs)
             return grad_pos, None, None, None, None, None
 

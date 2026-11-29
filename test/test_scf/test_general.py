@@ -23,8 +23,12 @@ from __future__ import annotations
 import pytest
 import torch
 
-from dxtb import GFN1_XTB, Calculator, scf
+from dxtb import GFN1_XTB, Calculator, IndexHelper, scf
 from dxtb._src.calculators.singlepoint import build_integral_matrices
+from dxtb._src.components.interactions import (
+    InteractionList,
+    InteractionListCache,
+)
 from dxtb._src.integral.container import IntegralMatrices
 from dxtb._src.scf.iterator import solve
 from dxtb.config import ConfigSCF
@@ -75,14 +79,16 @@ def test_scf_solve_rejects_batched_input_and_runs_single_system() -> None:
     )
     charge_batch = torch.zeros((2, 1), dtype=torch.float64)
     spin_batch = torch.zeros_like(charge_batch)
+    ihelp_batch = IndexHelper.from_numbers(
+        numbers_batch, GFN1_XTB, batch_mode=2
+    )
+    nao_b = ihelp_batch.nao
+    nus_b = int(ihelp_batch.unique_angular.shape[-1])
     integrals_batch = IntegralMatrices(
-        hcore=torch.zeros((2, 2, 2), dtype=torch.float64),
-        overlap=torch.eye(2, dtype=torch.float64).expand(2, 2, 2),
+        hcore=torch.zeros((2, nao_b, nao_b), dtype=torch.float64),
+        overlap=torch.eye(nao_b, dtype=torch.float64).expand(2, nao_b, nao_b),
     )
-    refocc_batch = torch.ones((2, 2), dtype=torch.float64)
-    cache_batch = calc_batch.interactions.get_cache(
-        numbers=numbers_batch, positions=positions_batch, ihelp=calc_batch.ihelp
-    )
+    refocc_batch = torch.ones((2, nus_b), dtype=torch.float64)
     with pytest.raises(
         NotImplementedError,
         match="single-System SCF only",
@@ -92,9 +98,9 @@ def test_scf_solve_rejects_batched_input_and_runs_single_system() -> None:
             positions_batch,
             charge_batch,
             spin_batch,
-            calc_batch.interactions,
-            cache_batch,
-            calc_batch.ihelp,
+            InteractionList(),
+            InteractionListCache(),
+            ihelp_batch,
             calc_batch.opts.scf,
             integrals_batch,
             refocc_batch,

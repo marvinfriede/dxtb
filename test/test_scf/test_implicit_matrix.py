@@ -154,7 +154,23 @@ def quantity(calc, res, pos: torch.Tensor, name: str) -> torch.Tensor:
     if name == "E":
         return res.energy.sum(-1)
 
-    q = calc.ihelp.reduce_orbital_to_atom(res.charges.mono)
+    if calc.plan.is_batched:
+        max_nat = calc.plan.max_nat
+        q = torch.stack(
+            [
+                torch.nn.functional.pad(
+                    sys_b.ihelp.reduce_orbital_to_atom(
+                        res.charges.mono[b, : sys_b.ihelp.nao]
+                    ),
+                    (0, max_nat - nat_b),
+                )
+                for b, (sys_b, nat_b) in enumerate(
+                    zip(calc.plan.lane_systems, calc.plan.nats)
+                )
+            ]
+        )
+    else:
+        q = calc.ihelp.reduce_orbital_to_atom(res.charges.mono)
     if name == "q":
         return q.sum(-1)
     if name == "q2":
@@ -564,7 +580,10 @@ def test_float32_smoke(mode: str) -> None:
 
 def test_cache_is_order_independent_detached_and_matches_uncached() -> None:
     """Cached cell and reference values retain no graphs and match uncached calls."""
-    keys = [("implicit", "H2O", "field", "E"), ("unrolled", "H2O", "param", "q2")]
+    keys = [
+        ("implicit", "H2O", "field", "E"),
+        ("unrolled", "H2O", "param", "q2"),
+    ]
     compute_cell.cache_clear()
     reference_deriv.cache_clear()
     miss_cells = [compute_cell(*key) for key in keys]

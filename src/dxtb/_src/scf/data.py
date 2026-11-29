@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import torch
 from tad_mctc.exceptions import DeviceError, DtypeError
+from tad_mctc.tools.compile import is_compiling
 from tad_mctc.tree import Node, child, context
 from tad_mctc.units.energy import KELVIN2AU
 from torch.utils import _pytree as pytree
@@ -38,6 +40,8 @@ from dxtb._src.components.interactions import (
 )
 from dxtb._src.components.interactions.base import (
     InteractionCache,
+    InteractionPotentialPlan,
+    build_interaction_potential_plan,
     validate_unique_interaction_labels,
 )
 from dxtb._src.components.interactions.coulomb.multipole import AES2Cache
@@ -56,10 +60,17 @@ from dxtb._src.components.interactions.solvation.alpb import (
 from dxtb._src.constants import defaults
 from dxtb._src.integral.container import IntegralMatrices
 from dxtb._src.typing import Tensor
+from dxtb._src.utils.tensors import disable_functorch
 from dxtb._src.wavefunction.filling import FermiStatus, _FermiCoreState
-from dxtb.config import ConfigSCF
 
-from .spectral import symmetric_inverse_sqrt
+from .spectral import (
+    _all_true_host,
+    _scalar_true_host,
+    symmetric_inverse_sqrt,
+)
+
+if TYPE_CHECKING:
+    from dxtb.config import ConfigSCF
 
 __all__ = [
     "ChargeLayout",
@@ -148,6 +159,10 @@ class SCFInputs(Node):
     inverse_cholesky: Tensor = child()
     orbital_mask: Tensor = child(keep_dtype=True)
     fermi_settings: FermiSettings | None = child(default=None)
+    potential_plan: InteractionPotentialPlan | None = context(default=None)
+    all_orbitals_active: bool = context(default=False)
+    all_atoms_active: bool = context(default=False)
+    inv_chol_finite: bool = context(default=False)
 
 
 class SCFStep(Node):
@@ -400,10 +415,15 @@ def setup_scf_inputs_core(
     omask = ihelp.spread_shell_to_orbital(ihelp.orbitals_per_shell).to(
         torch.bool
     )
+    all_orb = _all_true_host(omask)
+    all_at = _all_true_host(numbers != 0)
     ovlp = torch.where(
         omask[..., :, None] & omask[..., None, :], integrals.overlap, 0.0
     ) + torch.diag_embed((~omask).to(fdt))
     inv_chol = symmetric_inverse_sqrt(ovlp)
+    ic_fin = all_orb and _scalar_true_host(
+        torch.isfinite(inv_chol).all(dim=(-1, -2))
+    )
 
     fermi: FermiSettings | None = None
     if config.fermi.etemp > 0.0:
@@ -444,6 +464,7 @@ def setup_scf_inputs_core(
         else (*b, nat, integrals.quadrupole.shape[-3])
     )
     lay = ChargeLayout((*b, nao), ds, qs)
+    pot_plan = build_interaction_potential_plan(entries)
     return SCFInputs(
         numbers=numbers,
         index=ihelp,
@@ -456,6 +477,10 @@ def setup_scf_inputs_core(
         inverse_cholesky=inv_chol,
         orbital_mask=omask,
         fermi_settings=fermi,
+        potential_plan=pot_plan,
+        all_orbitals_active=all_orb,
+        all_atoms_active=all_at,
+        inv_chol_finite=ic_fin,
     )
 
 
@@ -542,10 +567,36 @@ def _unpack_rows(
     return [x[i, :ln].reshape(s) for i, (ln, s) in enumerate(zip(lens, shapes))]
 
 
+_ROW_MASK_CACHE: dict[tuple[tuple[int, ...], int, torch.device], Tensor] = {}
+
+
+def _cached_row_mask(
+    lens: tuple[int, ...], w: int, device: torch.device
+) -> Tensor:
+    if is_compiling():
+        col_idx = torch.arange(w, device=device)
+        row_lens = torch.tensor(lens, device=device).unsqueeze(-1)
+        return col_idx < row_lens
+    key = (lens, w, device)
+    mask = _ROW_MASK_CACHE.get(key)
+    if mask is None:
+        with disable_functorch():
+            col_idx = torch.arange(w, device=device)
+            row_lens = torch.tensor(lens, device=device).unsqueeze(-1)
+            mask = col_idx < row_lens
+        _ROW_MASK_CACHE[key] = mask
+    return mask
+
+
 def restore_layout_padding(
     val: Tensor, shapes: tuple[tuple[int, ...], ...], kind: str
 ) -> Tensor:
-    return _pad_rows([t.reshape(-1) for t in _unpack_rows(val, shapes, kind)])
+    lens, w = _row_lengths(val, shapes, kind)
+    if len(shapes) == 1:
+        return val
+    return torch.where(
+        _cached_row_mask(lens, w, val.device), val, defaults.PADNZ
+    )
 
 
 def mask_packed_rows(
@@ -553,11 +604,22 @@ def mask_packed_rows(
     shapes: tuple[tuple[int, ...], ...],
     *,
     orbital_mask: Tensor,
-    atom_mask: Tensor,
+    atom_mask: Tensor | None = None,
     kind: str,
     pad_value: float = 0.0,
+    all_active: bool | None = None,
 ) -> Tensor:
     lens, w = _row_lengths(delta, shapes, kind)
+    is_all_active = (
+        all_active
+        if all_active is not None
+        else (_all_true_host(orbital_mask) and _all_true_host(atom_mask))
+    )
+    if pad_value == 0.0 and is_all_active:
+        if len(shapes) == 1:
+            return delta
+        return torch.where(_cached_row_mask(lens, w, delta.device), delta, 0.0)
+    assert atom_mask is not None
     rows: list[Tensor] = []
     for idx, (ln, shp) in enumerate(zip(lens, shapes)):
         act = delta[idx, :ln].reshape(shp)
@@ -571,9 +633,64 @@ def mask_packed_rows(
     return torch.stack(rows)
 
 
+_QUAD_TENSOR_CACHE: dict[
+    tuple[tuple[float, ...], torch.dtype, torch.device], Tensor
+] = {}
+
+
 def _scale_quad(val: Tensor, *, mul: bool) -> Tensor:
-    fac = val.new_tensor(_QUAD_WEIGHTS)
+    if is_compiling():
+        fac = val.new_tensor(_QUAD_WEIGHTS)
+        return val * fac if mul else val / fac
+    key = (_QUAD_WEIGHTS, val.dtype, val.device)
+    fac = _QUAD_TENSOR_CACHE.get(key)
+    if fac is None:
+        with disable_functorch():
+            fac = torch.tensor(
+                _QUAD_WEIGHTS, dtype=val.dtype, device=val.device
+            )
+        _QUAD_TENSOR_CACHE[key] = fac
     return val * fac if mul else val / fac
+
+
+def pack_raw_multipoles(
+    mono: Tensor,
+    dipole: Tensor | None,
+    quad: Tensor | None,
+    layout: _PackedLayout,
+    *,
+    mul_quad: bool,
+) -> Tensor:
+    """Pack raw ``(mono, dipole, quad)`` tensors without ``Node`` allocation."""
+    if layout.dipole_shape is None and layout.quadrupole_shape is None:
+        return mono.reshape(1, -1)
+    m_f = mono.reshape(-1)
+    rows = [m_f]
+    if layout.dipole_shape is not None:
+        assert dipole is not None
+        rows.append(dipole.reshape(-1))
+    if layout.quadrupole_shape is not None:
+        assert quad is not None
+        rows.append(_scale_quad(quad, mul=mul_quad).reshape(-1))
+    w = max(r.shape[0] for r in rows)
+    out = mono.new_full((len(rows), w), defaults.PADNZ)
+    for idx, r in enumerate(rows):
+        out[idx, : r.shape[0]] = r
+    return out
+
+
+def unpack_raw_multipoles(
+    x: Tensor, layout: _PackedLayout, *, kind: str, mul_quad: bool
+) -> tuple[Tensor, Tensor | None, Tensor | None]:
+    """Unpack a 2D iterate into raw ``(mono, dipole, quad)`` tensors."""
+    v = _unpack_rows(x, layout.shapes, kind)
+    dip = v[1] if layout.dipole_shape is not None else None
+    quad = (
+        None
+        if layout.quadrupole_shape is None
+        else _scale_quad(v[-1], mul=mul_quad)
+    )
+    return v[0], dip, quad
 
 
 def pack_charges(charges: Charges, layout: ChargeLayout) -> Tensor:
@@ -597,17 +714,8 @@ def pack_charges(charges: Charges, layout: ChargeLayout) -> Tensor:
 
 
 def unpack_charges(x: Tensor, layout: ChargeLayout) -> Charges:
-    v = _unpack_rows(x, layout.shapes, "charge")
-    q = (
-        None
-        if layout.quadrupole_shape is None
-        else _scale_quad(v[-1], mul=False)
-    )
-    return Charges(
-        mono=v[0],
-        dipole=v[1] if layout.dipole_shape is not None else None,
-        quad=q,
-    )
+    m, d, q = unpack_raw_multipoles(x, layout, kind="charge", mul_quad=False)
+    return Charges(mono=m, dipole=d, quad=q)
 
 
 def potential_layout(pot: Potential) -> PotentialLayout:
@@ -643,14 +751,5 @@ def pack_potential(pot: Potential, layout: PotentialLayout) -> Tensor:
 
 
 def unpack_potential(x: Tensor, layout: PotentialLayout) -> Potential:
-    v = _unpack_rows(x, layout.shapes, "potential")
-    q = (
-        None
-        if layout.quadrupole_shape is None
-        else _scale_quad(v[-1], mul=True)
-    )
-    return Potential(
-        mono=v[0],
-        dipole=v[1] if layout.dipole_shape is not None else None,
-        quad=q,
-    )
+    m, d, q = unpack_raw_multipoles(x, layout, kind="potential", mul_quad=True)
+    return Potential(mono=m, dipole=d, quad=q)

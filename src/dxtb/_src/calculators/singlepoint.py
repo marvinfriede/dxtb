@@ -56,6 +56,7 @@ from dxtb._src.components.interactions.coulomb.thirdorder import (
 from dxtb._src.components.interactions.dispersion.d4sc import (
     D4SCSetup,
     build_d4sc_cache,
+    build_d4sc_energy_cache,
 )
 from dxtb._src.components.interactions.field.efield import (
     LABEL_EFIELD,
@@ -118,7 +119,9 @@ def _evaluate_classical_descriptor(
     raise RuntimeError(f"Unknown classical term kind '{k}'.")
 
 
-def _builtin_cache(setup: Any, positions: Tensor) -> Any:
+def _builtin_cache(
+    setup: Any, positions: Tensor, *, energy_only: bool = False
+) -> Any:
     if isinstance(setup, ES2Setup):
         return build_es2_cache(setup, positions)
     if isinstance(setup, ES3Setup):
@@ -126,6 +129,8 @@ def _builtin_cache(setup: Any, positions: Tensor) -> Any:
     if isinstance(setup, AES2Setup):
         return build_aes2_cache(setup, positions)
     if isinstance(setup, D4SCSetup):
+        if energy_only:
+            return build_d4sc_energy_cache(setup, positions)
         return build_d4sc_cache(setup, positions)
     if isinstance(setup, GeneralizedBornSetup):
         return build_generalized_born_cache(setup, positions)
@@ -179,12 +184,17 @@ def _interaction_data(
 
 
 def _build_entries(
-    sys: System, pos: Tensor, field: Tensor | None, fgrad: Tensor | None
+    sys: System,
+    pos: Tensor,
+    field: Tensor | None,
+    fgrad: Tensor | None,
+    *,
+    energy_only: bool = False,
 ) -> tuple[InteractionEntry, ...]:
     out: list[InteractionEntry] = []
     for t in sys.interaction_terms:
         c = (
-            _builtin_cache(t.setup, pos)
+            _builtin_cache(t.setup, pos, energy_only=energy_only)
             if t.kind != "custom"
             else _custom_cache(sys, t.component, pos)
         )

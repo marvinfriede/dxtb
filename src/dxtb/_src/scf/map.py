@@ -18,18 +18,21 @@
 
 from __future__ import annotations
 
+import functools
 import math
-from dataclasses import replace
 from typing import Any
 
 import torch
 from tad_mctc import storch
 from tad_mctc.autograd import nested_jvp
 from tad_mctc.batch import real_atoms
-from tad_mctc.math import einsum
 
 from dxtb import IndexHelper, labels
 from dxtb._src.components.interactions import Charges, Potential
+from dxtb._src.components.interactions.base import (
+    accumulate_interaction_potentials,
+    interactions_multipole_flags,
+)
 from dxtb._src.typing import Tensor
 from dxtb._src.wavefunction.filling import _FermiCoreState
 
@@ -41,12 +44,16 @@ from .data import (
     SCFStep,
     pack_charges,
     pack_potential,
+    pack_raw_multipoles,
     potential_layout,
     unpack_charges,
     unpack_potential,
+    unpack_raw_multipoles,
 )
 from .spectral import (
+    _all_true_host,
     _prepare_matrix,
+    _scalar_true_host,
     _tracks_derivatives,
     aufbau_density_matrix,
     fermi_density_and_free_energy,
@@ -130,12 +137,49 @@ def _guard(x: Tensor) -> Tensor:
 
 
 def _add_multipole_h(
-    cur: Tensor, ints: Tensor, val: Tensor, idx: IndexHelper
+    cur: Tensor,
+    ints: Tensor,
+    val: Tensor,
+    idx: IndexHelper,
+    *,
+    fast_1d: bool = False,
 ) -> Tensor:
     """Subtract symmetric dipole or quadrupole potential contribution from Fock."""
-    sp = idx.spread_atom_to_orbital(val, dim=-2, extra=True)
-    c = 0.5 * einsum("...kij,...jk->...ij", ints, sp)
+    orb_to_at = (
+        idx._fast_idx_1d("orb_to_at") if (fast_1d and val.ndim == 2) else None
+    )
+    sp = (
+        val.index_select(0, orb_to_at)
+        if orb_to_at is not None
+        else idx.spread_atom_to_orbital(val, dim=-2, extra=True)
+    )
+    c = 0.5 * (ints * sp.mT.unsqueeze(-2)).sum(dim=-3)
     return cur - (c + c.mT)
+
+
+def _raw_potential_to_hamiltonian(
+    hcore: Tensor,
+    overlap: Tensor,
+    dipole_integrals: Tensor | None,
+    quadrupole_integrals: Tensor | None,
+    index: IndexHelper,
+    vmono: Tensor | None,
+    vdip: Tensor | None,
+    vquad: Tensor | None,
+    *,
+    fast_1d: bool = False,
+) -> Tensor:
+    """Assemble AO Fock matrix from core Hamiltonian and raw multipole tensors."""
+    h = hcore
+    if vmono is not None:
+        h = h - 0.5 * overlap * (vmono.unsqueeze(-1) + vmono.unsqueeze(-2))
+    if vdip is not None and dipole_integrals is not None:
+        h = _add_multipole_h(h, dipole_integrals, vdip, index, fast_1d=fast_1d)
+    if vquad is not None and quadrupole_integrals is not None:
+        h = _add_multipole_h(
+            h, quadrupole_integrals, vquad, index, fast_1d=fast_1d
+        )
+    return h
 
 
 def potential_to_hamiltonian(
@@ -147,64 +191,109 @@ def potential_to_hamiltonian(
     potential: Potential,
 ) -> Tensor:
     """Assemble AO Fock matrix from core Hamiltonian and multipole potentials."""
-    h = hcore
-    if potential.mono is not None:
-        v = potential.mono
-        h = h - 0.5 * overlap * (v.unsqueeze(-1) + v.unsqueeze(-2))
-    if potential.dipole is not None and dipole_integrals is not None:
-        h = _add_multipole_h(h, dipole_integrals, potential.dipole, index)
-    if potential.quad is not None and quadrupole_integrals is not None:
-        h = _add_multipole_h(h, quadrupole_integrals, potential.quad, index)
-    return h
+    return _raw_potential_to_hamiltonian(
+        hcore,
+        overlap,
+        dipole_integrals,
+        quadrupole_integrals,
+        index,
+        potential.mono,
+        potential.dipole,
+        potential.quad,
+    )
 
 
 def _h_from_pot(pot: Potential, inputs: SCFInputs) -> Tensor:
     """Build the Fock matrix for ``pot`` using ``inputs.integrals``."""
     ints = inputs.integrals
-    return potential_to_hamiltonian(
+    return _raw_potential_to_hamiltonian(
         ints.hcore,
         ints.overlap,
         ints.dipole,
         ints.quadrupole,
         inputs.index,
-        pot,
+        pot.mono,
+        pot.dipole,
+        pot.quad,
     )
 
 
 def potential_from_charges(charges: Charges, inputs: SCFInputs) -> Potential:
     """Accumulate multipole potentials across all ``InteractionEntry`` items."""
-    pot = Potential(mono=torch.zeros_like(charges.mono))
-    for entry in inputs.interactions:
-        pot = pot + entry.component.get_potential(
-            entry.cache, charges, inputs.index
+    if inputs.potential_plan is not None:
+        return inputs.potential_plan.eval_potential(
+            inputs.interactions, charges, inputs.index
         )
-    return pot
+    return accumulate_interaction_potentials(
+        inputs.interactions, charges, inputs.index
+    )
 
 
-def density_to_charges_and_core_energy(
-    density: Tensor, inputs: SCFInputs
-) -> tuple[Charges, Tensor]:
-    """Compute Mulliken multipole charges and core energies from AO density."""
+def _reduce_mp_orbital_to_atom(
+    density: Tensor,
+    mp_ints: Tensor,
+    inputs: SCFInputs,
+    *,
+    fast_1d: bool = False,
+) -> Tensor:
+    orb_mp = -(density.unsqueeze(-3) * mp_ints.mT).sum(dim=-1).mT
+    orb_to_at = (
+        inputs.index._fast_idx_1d("orb_to_at")
+        if (fast_1d and density.ndim == 2)
+        else None
+    )
+    if orb_to_at is not None:
+        nat = int(inputs.numbers.shape[-1])
+        return density.new_zeros((nat, orb_mp.shape[-1])).index_add(
+            0, orb_to_at, orb_mp
+        )
+    return inputs.index.reduce_orbital_to_atom(orb_mp, extra=True, dim=-2)
+
+
+def _density_to_raw_charges(
+    density: Tensor,
+    inputs: SCFInputs,
+    *,
+    need_dipole: bool = True,
+    need_quad: bool = True,
+    fast_1d: bool = False,
+) -> tuple[Tensor, Tensor | None, Tensor | None]:
+    """Compute raw ``(mono, dipole, quad)`` tensors without ``Charges`` allocation."""
     ints = inputs.integrals
-    orb_e = einsum("...ik,...ki->...i", density, ints.hcore)
-    mono = inputs.n0 - einsum("...ik,...ki->...i", density, ints.overlap)
+    mono = inputs.n0 - (density * ints.overlap.mT).sum(dim=-1)
     dip = (
         None
-        if ints.dipole is None
-        else inputs.index.reduce_orbital_to_atom(
-            -einsum("...ik,...mki->...im", density, ints.dipole),
-            extra=True,
-            dim=-2,
+        if (ints.dipole is None or not need_dipole)
+        else _reduce_mp_orbital_to_atom(
+            density, ints.dipole, inputs, fast_1d=fast_1d
         )
     )
     quad = (
         None
-        if ints.quadrupole is None
-        else inputs.index.reduce_orbital_to_atom(
-            -einsum("...ik,...mki->...im", density, ints.quadrupole),
-            extra=True,
-            dim=-2,
+        if (ints.quadrupole is None or not need_quad)
+        else _reduce_mp_orbital_to_atom(
+            density, ints.quadrupole, inputs, fast_1d=fast_1d
         )
+    )
+    return mono, dip, quad
+
+
+def density_to_charges_and_core_energy(
+    density: Tensor,
+    inputs: SCFInputs,
+    *,
+    include_core_energy: bool = True,
+    need_dipole: bool = True,
+    need_quad: bool = True,
+) -> tuple[Charges, Tensor]:
+    """Compute Mulliken multipole charges and core energies from AO density."""
+    orb_e = (
+        (density * inputs.integrals.hcore.mT).sum(dim=-1)
+        if include_core_energy
+        else inputs.n0
+    )
+    mono, dip, quad = _density_to_raw_charges(
+        density, inputs, need_dipole=need_dipole, need_quad=need_quad
     )
     return Charges(mono=mono, dipole=dip, quad=quad), orb_e
 
@@ -230,25 +319,87 @@ def _fermi_core(
 
 
 def _primal_spectrum(
-    hamiltonian: Tensor, inputs: SCFInputs
+    hamiltonian: Tensor,
+    inputs: SCFInputs,
+    *,
+    include_fermi_state: bool = True,
+    eager_cpu: bool = False,
 ) -> tuple[Tensor, Tensor, Tensor, Tensor, _FermiCoreState | None]:
     """Evaluate primal spectrum and AO density with a single ``eigh``."""
     nao, dev, dt = hamiltonian.shape[-1], hamiltonian.device, hamiltonian.dtype
-    h_orth, spec_h, active = _prepare_matrix(
-        hamiltonian, inputs.inverse_cholesky, inputs.orbital_mask
+    all_act = (
+        inputs.all_orbitals_active
+        if eager_cpu
+        else (
+            (inputs.all_orbitals_active and dev.type == "cpu")
+            if inputs.potential_plan is not None
+            else _all_true_host(inputs.orbital_mask)
+        )
     )
-    pair = active.unsqueeze(-1) & active.unsqueeze(-2)
-    fin_h = torch.where(pair, torch.isfinite(h_orth), True).all(dim=(-1, -2))
-    fin = fin_h & torch.isfinite(inputs.inverse_cholesky).all(dim=(-1, -2))
-    evals, u = torch.linalg.eigh(torch.where(fin[..., None, None], spec_h, 0.0))
-    li = torch.where(pair, inputs.inverse_cholesky, 0.0)
-    coeffs = li.mT @ torch.where(active.unsqueeze(-1), u, 0.0)
+    h_orth, spec_h, active = _prepare_matrix(
+        hamiltonian,
+        inputs.inverse_cholesky,
+        inputs.orbital_mask,
+        all_active=all_act,
+    )
+    if all_act:
+        fin_h = torch.isfinite(h_orth).all(dim=(-1, -2))
+        fin = (
+            fin_h
+            if (inputs.inv_chol_finite and (eager_cpu or dev.type == "cpu"))
+            else (
+                fin_h
+                & torch.isfinite(inputs.inverse_cholesky).all(dim=(-1, -2))
+            )
+        )
+        fin_ok = bool(fin.all()) if eager_cpu else _scalar_true_host(fin)
+        evals, u = torch.linalg.eigh(
+            spec_h if fin_ok else torch.where(fin[..., None, None], spec_h, 0.0)
+        )
+        coeffs = inputs.inverse_cholesky.mT @ u
+        emo = (
+            evals
+            if fin_ok
+            else torch.where(fin.unsqueeze(-1), evals, float("nan"))
+        )
+        if (
+            fin_ok
+            and not include_fermi_state
+            and inputs.fermi_settings is not None
+            and inputs.fermi_settings.smear
+        ):
+            cfg = inputs.fermi_settings
+            fast_occ = filling.primal_fermi_occupation(
+                emo,
+                inputs.nel,
+                cfg.kt,
+                cfg.threshold,
+                cfg.maxiter,
+                pre_unwrapped=eager_cpu,
+            )
+            if fast_occ is not None:
+                d = (coeffs * fast_occ.sum(-2).unsqueeze(-2)) @ coeffs.mT
+                return 0.5 * (d + d.mT), emo, coeffs, fast_occ, None
+        pair: Tensor | None = None
+    else:
+        pair = active.unsqueeze(-1) & active.unsqueeze(-2)
+        fin_h = torch.where(pair, torch.isfinite(h_orth), True).all(
+            dim=(-1, -2)
+        )
+        fin = fin_h & torch.isfinite(inputs.inverse_cholesky).all(dim=(-1, -2))
+        evals, u = torch.linalg.eigh(
+            torch.where(fin[..., None, None], spec_h, 0.0)
+        )
+        li = torch.where(pair, inputs.inverse_cholesky, 0.0)
+        coeffs = li.mT @ torch.where(active.unsqueeze(-1), u, 0.0)
+
     act_cnt = active.sum(-1)
     idx = torch.arange(nao, device=dev)
     smask = idx < act_cnt.unsqueeze(-1)
-    emo = torch.where(
-        fin.unsqueeze(-1), torch.where(smask, evals, 0.0), float("nan")
-    )
+    if not all_act:
+        emo = torch.where(
+            fin.unsqueeze(-1), torch.where(smask, evals, 0.0), float("nan")
+        )
 
     f_state: _FermiCoreState | None = None
     if inputs.fermi_settings is None or not inputs.fermi_settings.smear:
@@ -281,15 +432,18 @@ def _primal_spectrum(
         occ_tot = torch.where(ch_m, occ, 0.0).sum(-2)
         ok_d = fin & torch.isfinite(occ).all(dim=(-1, -2))
 
-    d = einsum("...ik,...k,...jk->...ij", coeffs, occ_tot, coeffs)
-    d_sym = torch.where(pair, 0.5 * (d + d.mT), 0.0)
-    return (
-        torch.where(ok_d[..., None, None], d_sym, float("nan")),
-        emo,
-        coeffs,
-        occ,
-        f_state,
+    d = (coeffs * occ_tot.unsqueeze(-2)) @ coeffs.mT
+    d_sym = (
+        0.5 * (d + d.mT)
+        if pair is None
+        else torch.where(pair, 0.5 * (d + d.mT), 0.0)
     )
+    d_out = (
+        d_sym
+        if _scalar_true_host(ok_d)
+        else torch.where(ok_d[..., None, None], d_sym, float("nan"))
+    )
+    return d_out, emo, coeffs, occ, f_state
 
 
 def _transitional_diagonalize(
@@ -312,17 +466,31 @@ def _transitional_diagonalize(
     )
 
 
-def evaluate_hamiltonian(
+def _evaluate_hamiltonian_raw(
     hamiltonian: Tensor,
     inputs: SCFInputs,
     *,
     primal: bool = False,
     include_fenergy: bool = True,
-) -> SCFStep:
-    """Evaluate spectrum, AO density, and Mulliken charges for ``hamiltonian``."""
+    include_fermi_state: bool = True,
+    skip_unused_multipoles: bool = False,
+) -> tuple[
+    Tensor,
+    Tensor,
+    Tensor,
+    Tensor,
+    Charges,
+    Tensor,
+    Any,
+    _FermiCoreState | None,
+    Tensor | None,
+]:
+    """Evaluate raw electronic state tensors for ``hamiltonian``."""
     f_trace: Tensor | None = None
     if primal:
-        d, emo, coeffs, occ, f_state = _primal_spectrum(hamiltonian, inputs)
+        d, emo, coeffs, occ, f_state = _primal_spectrum(
+            hamiltonian, inputs, include_fermi_state=include_fermi_state
+        )
     else:
         emo, coeffs = _transitional_diagonalize(hamiltonian, inputs)
         f_state = None
@@ -358,9 +526,51 @@ def evaluate_hamiltonian(
                 )
 
     f_status = None if f_state is None else f_state.result.status
-    charges, orb_e = density_to_charges_and_core_energy(d, inputs)
+    if skip_unused_multipoles:
+        if inputs.potential_plan is not None:
+            need_d, need_q = (
+                inputs.potential_plan.needs_dipole,
+                inputs.potential_plan.needs_quad,
+            )
+        else:
+            need_d, need_q = interactions_multipole_flags(inputs.interactions)
+    else:
+        need_d, need_q = True, True
+    charges, orb_e = density_to_charges_and_core_energy(
+        d,
+        inputs,
+        include_core_energy=not primal or include_fermi_state,
+        need_dipole=need_d,
+        need_quad=need_q,
+    )
+    return d, emo, coeffs, occ, charges, orb_e, f_status, f_state, f_trace
+
+
+def evaluate_hamiltonian(
+    hamiltonian: Tensor,
+    inputs: SCFInputs,
+    *,
+    primal: bool = False,
+    include_fenergy: bool = True,
+    include_fermi_state: bool = True,
+    skip_unused_multipoles: bool = False,
+    driving_potential: Potential | None = None,
+    map_charges: Any = None,
+) -> SCFStep:
+    """Evaluate spectrum, AO density, and Mulliken charges for ``hamiltonian``."""
+    d, emo, coeffs, occ, charges, orb_e, f_status, f_state, f_trace = (
+        _evaluate_hamiltonian_raw(
+            hamiltonian,
+            inputs,
+            primal=primal,
+            include_fenergy=include_fenergy,
+            include_fermi_state=include_fermi_state,
+            skip_unused_multipoles=skip_unused_multipoles,
+        )
+    )
+    mx = hamiltonian if map_charges is None else map_charges(charges)
     return SCFStep(
-        mapped_x=hamiltonian,
+        mapped_x=mx,
         hamiltonian=hamiltonian,
         density=d,
         emo=emo,
@@ -368,6 +578,7 @@ def evaluate_hamiltonian(
         occupation=occ,
         charges=charges,
         orbital_energy=orb_e,
+        driving_potential=driving_potential,
         fermi_status=f_status,
         fermi_state=f_state,
         fenergy_trace=f_trace,
@@ -380,6 +591,7 @@ def evaluate_potential(
     *,
     primal: bool = False,
     include_fenergy: bool = True,
+    include_fermi_state: bool = True,
 ) -> SCFStep:
     """Build Fock matrix from ``potential`` and evaluate its electronic state."""
     return evaluate_hamiltonian(
@@ -387,17 +599,43 @@ def evaluate_potential(
         inputs,
         primal=primal,
         include_fenergy=include_fenergy,
+        include_fermi_state=include_fermi_state,
     )
 
 
-def scf_map(x: Tensor, inputs: SCFInputs, *, primal: bool = False) -> SCFStep:
+def _pack_charges_for_inputs(charges: Charges, *, inputs: SCFInputs) -> Tensor:
+    return pack_charges(charges, inputs.charge_layout)
+
+
+def _pack_pot_for_inputs(
+    charges: Charges, *, inputs: SCFInputs, layout: PotentialLayout
+) -> Tensor:
+    return pack_potential(potential_from_charges(charges, inputs), layout)
+
+
+def _fock_for_inputs(charges: Charges, *, inputs: SCFInputs) -> Tensor:
+    return _h_from_pot(potential_from_charges(charges, inputs), inputs)
+
+
+def scf_map(
+    x: Tensor,
+    inputs: SCFInputs,
+    *,
+    primal: bool = False,
+    include_fermi_state: bool = True,
+) -> SCFStep:
     """Evaluate one stateless SCF map step in packed charge space."""
     pot = potential_from_charges(
         unpack_charges(x, inputs.charge_layout), inputs
     )
-    step = evaluate_potential(pot, inputs, primal=primal)
-    mx = pack_charges(step.charges, inputs.charge_layout)
-    return replace(step, mapped_x=mx, driving_potential=pot)
+    return evaluate_hamiltonian(
+        _h_from_pot(pot, inputs),
+        inputs,
+        primal=primal,
+        include_fermi_state=include_fermi_state,
+        driving_potential=pot,
+        map_charges=functools.partial(_pack_charges_for_inputs, inputs=inputs),
+    )
 
 
 def potential_map(
@@ -407,14 +645,22 @@ def potential_map(
     *,
     primal: bool = False,
     include_fenergy: bool = True,
+    include_fermi_state: bool = True,
 ) -> SCFStep:
     """Evaluate one stateless SCF map step in packed potential space."""
     pot = unpack_potential(x, layout)
-    step = evaluate_potential(
-        pot, inputs, primal=primal, include_fenergy=include_fenergy
+    return evaluate_hamiltonian(
+        _h_from_pot(pot, inputs),
+        inputs,
+        primal=primal,
+        include_fenergy=include_fenergy,
+        include_fermi_state=include_fermi_state,
+        skip_unused_multipoles=primal and not include_fermi_state,
+        driving_potential=pot,
+        map_charges=functools.partial(
+            _pack_pot_for_inputs, inputs=inputs, layout=layout
+        ),
     )
-    mx = pack_potential(potential_from_charges(step.charges, inputs), layout)
-    return replace(step, mapped_x=mx, driving_potential=pot)
 
 
 def validate_fock_state(hamiltonian: Tensor, inputs: SCFInputs) -> None:
@@ -433,13 +679,159 @@ def fock_initial_guess(charges: Charges, inputs: SCFInputs) -> Tensor:
 
 
 def fock_map(
-    hamiltonian: Tensor, inputs: SCFInputs, *, primal: bool = False
+    hamiltonian: Tensor,
+    inputs: SCFInputs,
+    *,
+    primal: bool = False,
+    include_fermi_state: bool = True,
 ) -> SCFStep:
     """Evaluate one stateless SCF map step in AO Fock matrix space."""
     validate_fock_state(hamiltonian, inputs)
-    step = evaluate_hamiltonian(hamiltonian, inputs, primal=primal)
-    mx = _h_from_pot(potential_from_charges(step.charges, inputs), inputs)
-    return replace(step, mapped_x=mx)
+    return evaluate_hamiltonian(
+        hamiltonian,
+        inputs,
+        primal=primal,
+        include_fermi_state=include_fermi_state,
+        skip_unused_multipoles=primal and not include_fermi_state,
+        map_charges=functools.partial(_fock_for_inputs, inputs=inputs),
+    )
+
+
+def _eval_raw_pot_tensors(
+    mono: Tensor,
+    dip: Tensor | None,
+    quad: Tensor | None,
+    inputs: SCFInputs,
+) -> tuple[Tensor, Tensor | None, Tensor | None, tuple[str, ...]]:
+    plan = inputs.potential_plan
+    if plan is not None:
+        vm, vd, vq = plan.eval_tensors(
+            inputs.interactions, mono, dip, quad, inputs.index
+        )
+        return vm, vd, vq, plan.labels_out
+    pot = accumulate_interaction_potentials(
+        inputs.interactions,
+        Charges(mono=mono, dipole=dip, quad=quad),
+        inputs.index,
+    )
+    assert pot.mono is not None
+    lbl = (pot.label,) if isinstance(pot.label, str) else tuple(pot.label or ())
+    return pot.mono, pot.dipole, pot.quad, lbl
+
+
+def primal_map_raw(
+    x: Tensor,
+    inputs: SCFInputs,
+    variable: str,
+    potential_layout_obj: PotentialLayout | None,
+) -> tuple[Tensor, tuple[Any, ...]]:
+    """Evaluate one detached primal SCF step without ``Node`` allocations."""
+    ints = inputs.integrals
+    plan = inputs.potential_plan
+    if variable == "potential":
+        assert potential_layout_obj is not None
+        vm, vd, vq = unpack_raw_multipoles(
+            x, potential_layout_obj, kind="potential", mul_quad=True
+        )
+        drv: tuple[Any, ...] | None = (vm, vd, vq, ())
+        h = _raw_potential_to_hamiltonian(
+            ints.hcore,
+            ints.overlap,
+            ints.dipole,
+            ints.quadrupole,
+            inputs.index,
+            vm,
+            vd,
+            vq,
+            fast_1d=True,
+        )
+        need_d = True if plan is None else plan.needs_dipole
+        need_q = True if plan is None else plan.needs_quad
+    elif variable == "charge":
+        qm0, qd0, qq0 = unpack_raw_multipoles(
+            x, inputs.charge_layout, kind="charge", mul_quad=False
+        )
+        vm, vd, vq, lbls = _eval_raw_pot_tensors(qm0, qd0, qq0, inputs)
+        drv = (vm, vd, vq, lbls)
+        h = _raw_potential_to_hamiltonian(
+            ints.hcore,
+            ints.overlap,
+            ints.dipole,
+            ints.quadrupole,
+            inputs.index,
+            vm,
+            vd,
+            vq,
+            fast_1d=True,
+        )
+        need_d, need_q = True, True
+    else:
+        validate_fock_state(x, inputs)
+        drv = None
+        h = x
+        need_d = True if plan is None else plan.needs_dipole
+        need_q = True if plan is None else plan.needs_quad
+
+    d, emo, coeffs, occ, f_state = _primal_spectrum(
+        h, inputs, include_fermi_state=False, eager_cpu=True
+    )
+    qm, qd, qq = _density_to_raw_charges(
+        d, inputs, need_dipole=need_d, need_quad=need_q, fast_1d=True
+    )
+    if variable == "charge":
+        mx = pack_raw_multipoles(
+            qm, qd, qq, inputs.charge_layout, mul_quad=True
+        )
+    elif variable == "potential":
+        assert potential_layout_obj is not None
+        vm_o, vd_o, vq_o, _ = _eval_raw_pot_tensors(qm, qd, qq, inputs)
+        mx = pack_raw_multipoles(
+            vm_o, vd_o, vq_o, potential_layout_obj, mul_quad=False
+        )
+    else:
+        vm_o, vd_o, vq_o, _ = _eval_raw_pot_tensors(qm, qd, qq, inputs)
+        mx = _raw_potential_to_hamiltonian(
+            ints.hcore,
+            ints.overlap,
+            ints.dipole,
+            ints.quadrupole,
+            inputs.index,
+            vm_o,
+            vd_o,
+            vq_o,
+            fast_1d=True,
+        )
+    f_status = None if f_state is None else f_state.result.status
+    return mx, (mx, h, d, emo, coeffs, occ, qm, qd, qq, drv, f_status, f_state)
+
+
+def materialize_primal_step(raw: tuple[Any, ...], inputs: SCFInputs) -> SCFStep:
+    """Materialize a single ``SCFStep`` after the primal fixed-point loop."""
+    mx, h, d, emo, coeffs, occ, qm, qd, qq, drv, f_status, f_state = raw
+    drv_pot = (
+        None
+        if drv is None
+        else Potential(
+            mono=drv[0],
+            dipole=drv[1],
+            quad=drv[2],
+            label=drv[3] if drv[3] else None,
+        )
+    )
+    return SCFStep(
+        mapped_x=mx,
+        hamiltonian=h,
+        density=d,
+        emo=emo,
+        coefficients=coeffs,
+        occupation=occ,
+        charges=Charges(mono=qm, dipole=qd, quad=qq),
+        orbital_energy=inputs.n0,
+        driving_potential=drv_pot,
+        fermi_status=f_status,
+        fermi_state=f_state,
+        fenergy_trace=None,
+    )
 
 
 def potential_initial_guess(
@@ -511,13 +903,9 @@ def _atomic_free_energy(step: SCFStep, inputs: SCFInputs) -> Tensor:
         if cfg.smear
         else filling.get_fermi_entropy_low_temperature(occ, kt)
     )
-    p_ts = einsum(
-        "...ik,...k,...jk->...ij", coeffs, torch.where(smask, g_mo, 0.0), coeffs
-    )
+    p_ts = (coeffs * torch.where(smask, g_mo, 0.0).unsqueeze(-2)) @ coeffs.mT
     return _guard(
-        inputs.index.reduce_orbital_to_atom(
-            einsum("...ij,...ji->...i", p_ts, ovlp)
-        )
+        inputs.index.reduce_orbital_to_atom((p_ts * ovlp.mT).sum(dim=-1))
     )
 
 

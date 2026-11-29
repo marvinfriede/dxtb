@@ -26,7 +26,18 @@ from typing import TYPE_CHECKING
 import torch
 import torch.nn.functional as F
 
+from dxtb import labels
+from dxtb._src.calculators.config.scf import SCFDifferentiation
 from dxtb._src.calculators.model import Model, ModelParameterNode, System
+from dxtb._src.calculators.properties.response import (
+    response_dipole,
+    response_dipole_deriv,
+    response_forces,
+    response_hessian,
+    response_pol_deriv,
+    response_polarizability,
+    response_quadrupole,
+)
 from dxtb._src.calculators.properties.vibration import (
     IRResult,
     RamanResult,
@@ -36,7 +47,13 @@ from dxtb._src.calculators.properties.vibration import (
     vib_analysis,
 )
 from dxtb._src.constants import defaults
+from dxtb._src.scf.spectral import inputs_track_derivatives
 from dxtb._src.typing import Tensor
+from dxtb._src.utils.tensors import (
+    disable_functorch,
+    has_functorch_ad,
+    unwrap_functorch_tensor,
+)
 from dxtb._src.wavefunction.wiberg import get_bond_order
 
 if TYPE_CHECKING:
@@ -101,6 +118,65 @@ _JAC_E_FIELD = torch.func.jacrev(system_energy, argnums=4)
 _JAC_E_FGRAD = torch.func.jacrev(system_energy, argnums=5)
 
 
+def _can_use_fast_response(
+    system: System,
+    positions: Tensor,
+    chrg: Scalar,
+    spin: Scalar | None,
+    field: Tensor | None,
+    field_grad: Tensor | None,
+) -> bool:
+    """Return whether variational response can replace generic ``torch.func`` AD.
+
+    Why nested outer AD and ``requires_grad`` leaves bypass fast response:
+    ``properties.response`` detaches the primal SCF fixed point and evaluates
+    closed-form 1st/2nd-order stationary expressions (Hellmann-Feynman and
+    Wigner ``2n+1``). When an outer ``torch.func`` ``Grad``/``Jvp`` transform is
+    active (``has_functorch_ad()`` — e.g. ``-jacrev(calc.forces)``,
+    ``system_third_order_directional``, VPT2 ``jacfwd^3``/``jacfwd^4``,
+    ``system_hyperpolarizability``, or ``system_parameter_force_jacobian``) or
+    when ``torch.is_grad_enabled()`` with ``requires_grad=True`` leaves (e.g.
+    ``create_graph=True`` or ``torch.autograd.grad``), routing through
+    ``implicit_fixed_point`` + ``_matrix_fermi`` preserves exact arbitrary-order
+    differentiability. ``vmap`` alone uses ``TransformType.Vmap``, so
+    ``has_functorch_ad()`` is ``False`` and conformer ``vmap`` groups still hit
+    the fast variational response path.
+    """
+    if not isinstance(system, System) or system.numbers.ndim != 1:
+        return False
+    cfg = system.config.scf
+    if (
+        cfg.differentiation is not SCFDifferentiation.IMPLICIT
+        or not cfg.requires_iterations
+        or cfg.maxiter <= 0
+        or cfg.fermi.partition != labels.FERMI_PARTITION_EQUAL
+        or bool({"all", "scf"} & set(system.config.exclude))
+        or system.h0_setup is None
+        or system.integral_setup is None
+        or system.config.ints.level < labels.INTLEVEL_HCORE
+    ):
+        return False
+    if (
+        system.ihelp._fast_idx_1d("orb_to_at") is None
+        or system.ihelp._fast_idx_1d("orb_to_sh") is None
+    ):
+        return False
+    raw_ops = unwrap_functorch_tensor(
+        system.ihelp.orbitals_per_shell, allow_vmap=False
+    )
+    if raw_ops is None:
+        return False
+    with disable_functorch():
+        if not bool((raw_ops > 0).all()):
+            return False
+    return not (
+        has_functorch_ad()
+        or inputs_track_derivatives(
+            (system, positions, chrg, spin, field, field_grad)
+        )
+    )
+
+
 def system_forces(
     system: System,
     positions: Tensor,
@@ -110,6 +186,8 @@ def system_forces(
     field_grad: Tensor | None = None,
 ) -> Tensor:
     """Return nuclear forces ``-dE/dR`` of shape ``(nat, 3)`` via ``torch.func``."""
+    if _can_use_fast_response(system, positions, chrg, spin, field, field_grad):
+        return response_forces(system, positions, chrg, spin, field, field_grad)
     return (
         -_GRAD_E_POS(system, positions, chrg, spin, field, field_grad)
     ).contiguous()
@@ -126,6 +204,10 @@ def system_hessian(
     matrix: bool = False,
 ) -> Tensor:
     """Return nuclear Hessian ``d^2E/dR^2`` via ``jacrev(grad(E))``."""
+    if _can_use_fast_response(system, positions, chrg, spin, field, field_grad):
+        return response_hessian(
+            system, positions, chrg, spin, field, field_grad, matrix=matrix
+        )
     hess = _HESS_E_POS(
         system, positions, chrg, spin, field, field_grad
     ).contiguous()
@@ -144,6 +226,8 @@ def system_dipole(
     field_grad: Tensor | None = None,
 ) -> Tensor:
     """Return electric dipole moment ``-dE/dF`` of shape ``(3,)``."""
+    if _can_use_fast_response(system, positions, chrg, spin, field, field_grad):
+        return response_dipole(system, positions, chrg, spin, field, field_grad)
     f = _f0(positions, field)
     return (
         -_JAC_E_FIELD(system, positions, chrg, spin, f, field_grad)
@@ -159,6 +243,10 @@ def system_quadrupole(
     field_grad: Tensor | None = None,
 ) -> Tensor:
     """Return packed electric quadrupole ``-3 dE/dG`` of shape ``(6,)``."""
+    if _can_use_fast_response(system, positions, chrg, spin, field, field_grad):
+        return response_quadrupole(
+            system, positions, chrg, spin, field, field_grad
+        )
     g = _g0(positions, field_grad)
     deriv = _JAC_E_FGRAD(system, positions, chrg, spin, field, g)
     rows, cols = torch.tril_indices(3, 3, device=deriv.device).unbind()
@@ -178,6 +266,10 @@ def system_polarizability(
     field_grad: Tensor | None = None,
 ) -> Tensor:
     """Return static polarizability ``-d^2E/dF^2`` of shape ``(3, 3)``."""
+    if _can_use_fast_response(system, positions, chrg, spin, field, field_grad):
+        return response_polarizability(
+            system, positions, chrg, spin, field, field_grad
+        )
     f = _f0(positions, field)
     return _JAC_DIP_FIELD(
         system, positions, chrg, spin, f, field_grad
@@ -193,6 +285,10 @@ def system_dipole_deriv(
     field_grad: Tensor | None = None,
 ) -> Tensor:
     """Return Cartesian dipole derivative ``d(mu)/dR`` of shape ``(3, nat, 3)``."""
+    if _can_use_fast_response(system, positions, chrg, spin, field, field_grad):
+        return response_dipole_deriv(
+            system, positions, chrg, spin, field, field_grad
+        )
     return _JAC_DIP_POS(
         system, positions, chrg, spin, field, field_grad
     ).contiguous()
@@ -211,6 +307,10 @@ def system_pol_deriv(
     field_grad: Tensor | None = None,
 ) -> Tensor:
     """Return Cartesian polarizability derivative ``d(alpha)/dR`` of shape ``(3, 3, nat, 3)``."""
+    if _can_use_fast_response(system, positions, chrg, spin, field, field_grad):
+        return response_pol_deriv(
+            system, positions, chrg, spin, field, field_grad
+        )
     return _JAC_POL_POS(
         system, positions, chrg, spin, field, field_grad
     ).contiguous()
@@ -282,6 +382,37 @@ def system_third_order_directional(
     return third
 
 
+def _forces_for_parameter(
+    pval: Tensor,
+    *,
+    model: Model,
+    btree: ModelParameterNode,
+    numbers: Tensor,
+    positions: Tensor,
+    parameter_key: str,
+    chrg: Scalar,
+    spin: Scalar | None,
+    field: Tensor | None,
+    field_grad: Tensor | None,
+) -> Tensor:
+    """Evaluate nuclear forces as an explicit function of parameter ``pval``."""
+    upd = {**btree.parameters.params, parameter_key: pval}
+    pnode = replace(btree.parameters, params=upd)
+    tree = ModelParameterNode(
+        parameters=pnode,
+        config=btree.config,
+        auto_int_level=btree.auto_int_level,
+    )
+    return system_forces(
+        model.setup_functional(numbers, tree),
+        positions,
+        chrg,
+        spin,
+        field,
+        field_grad,
+    )
+
+
 def system_parameter_force_jacobian(
     model: Model,
     numbers: Tensor,
@@ -299,25 +430,19 @@ def system_parameter_force_jacobian(
             f"Parameter key '{parameter_key}' not found in Model.parameter_tree."
         )
     bparam = btree.parameters.params[parameter_key]
-
-    def forces_of_param(pval: Tensor) -> Tensor:
-        upd = {**btree.parameters.params, parameter_key: pval}
-        pnode = replace(btree.parameters, params=upd)
-        tree = ModelParameterNode(
-            parameters=pnode,
-            config=btree.config,
-            auto_int_level=btree.auto_int_level,
-        )
-        return system_forces(
-            model.setup_functional(numbers, tree),
-            positions,
-            chrg,
-            spin,
-            field,
-            field_grad,
-        )
-
-    return torch.func.jacfwd(forces_of_param)(bparam).contiguous()
+    forces_fn = partial(
+        _forces_for_parameter,
+        model=model,
+        btree=btree,
+        numbers=numbers,
+        positions=positions,
+        parameter_key=parameter_key,
+        chrg=chrg,
+        spin=spin,
+        field=field,
+        field_grad=field_grad,
+    )
+    return torch.func.jacfwd(forces_fn)(bparam).contiguous()
 
 
 def system_bond_orders(

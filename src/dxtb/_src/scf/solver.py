@@ -22,16 +22,19 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import partial
+from typing import TYPE_CHECKING
 
 import torch
 from tad_mctc.tree import Node, child, context
 from torch.utils import _pytree as pytree
 
-from dxtb._src.calculators.config.scf import ConfigSCF
 from dxtb._src.constants import defaults
 from dxtb._src.typing import Any, Tensor
 from dxtb._src.utils.tensors import disable_functorch, unwrap_functorch_tensor
 from dxtb._src.wavefunction.filling import FermiStatus
+
+if TYPE_CHECKING:
+    from dxtb.config import ConfigSCF
 
 from .converger import (
     LinearConverger,
@@ -47,6 +50,7 @@ from .map import (
     free_energy_from_spectral,
 )
 from .problem import SCFProblem, SCFVariable
+from .spectral import _scalar_true_host
 
 __all__ = [
     "DampingState",
@@ -140,26 +144,67 @@ class SCFSolverSettings:
                 raise ValueError(f"SCF {k} must be finite and non-negative.")
 
 
-class _SolverControlState(Node):
-    """Immutable per-iteration loop controller state ``Node``."""
+@dataclass(frozen=True)
+class _SolverControlState:
+    """Immutable per-iteration loop controller state."""
 
-    current_x: Tensor = child()
-    map_input_x: Tensor = child()
-    converger_state: Any = child(default=None, keep_dtype=True)
-    damping_state: DampingState = child()
-    step: SCFStep = child()
-    iterations: Tensor = child(keep_dtype=True)
-    residual: Tensor = child()
-    active: Tensor = child(keep_dtype=True)
-    first_fermi_failure: Tensor = child(keep_dtype=True)
-    converged: Tensor = child(keep_dtype=True)
-    terminal_failed: Tensor = child(keep_dtype=True)
-    executed_trips: int = context(default=0)
+    current_x: Tensor
+    map_input_x: Tensor
+    converger_state: Any
+    damping_state: DampingState
+    step: Any
+    iterations: Tensor
+    residual: Tensor
+    active: Tensor
+    first_fermi_failure: Tensor
+    converged: Tensor
+    terminal_failed: Tensor
+    executed_trips: int = 0
 
     @property
     def root_x(self) -> Tensor:
         """Return the last active map input iterate."""
         return self.map_input_x
+
+
+_CTRL_FIELDS = (
+    "current_x",
+    "map_input_x",
+    "converger_state",
+    "damping_state",
+    "step",
+    "iterations",
+    "residual",
+    "active",
+    "first_fermi_failure",
+    "converged",
+    "terminal_failed",
+)
+
+
+def _flatten_ctrl(st: _SolverControlState) -> tuple[list[Any], int]:
+    return [getattr(st, k) for k in _CTRL_FIELDS], st.executed_trips
+
+
+def _flatten_ctrl_keys(
+    st: _SolverControlState,
+) -> tuple[list[tuple[Any, Any]], int]:
+    return (
+        [(pytree.GetAttrKey(k), getattr(st, k)) for k in _CTRL_FIELDS],
+        st.executed_trips,
+    )
+
+
+def _unflatten_ctrl(values: Any, executed_trips: int) -> _SolverControlState:
+    return _SolverControlState(*values, executed_trips=executed_trips)
+
+
+pytree.register_pytree_node(
+    _SolverControlState,
+    _flatten_ctrl,
+    _unflatten_ctrl,
+    flatten_with_keys_fn=_flatten_ctrl_keys,
+)
 
 
 def fermi_failure_code(status: FermiStatus | None, *, like: Tensor) -> Tensor:
@@ -280,9 +325,36 @@ def _eval_cand(
         else cand.mapped_x
     )
     res = SCFConvergence.residual(cx - x, proj_res)
-    fin = _tree_is_finite(cand, like=x)
+    fin = (
+        torch.isfinite(cx).all()
+        & torch.isfinite(cand.emo).all()
+        & torch.isfinite(cand.density).all()
+    )
     term = ~fin | _fermi_terminal(cand.fermi_status, like=x)
     return cand, cx, res, fin, term
+
+
+def _eval_cand_raw(
+    x: Tensor,
+    problem: SCFProblem,
+    proj_state: Callable[[Tensor], Tensor] | None,
+    proj_res: Callable[[Tensor], Tensor] | None,
+    proj_fock: bool,
+) -> tuple[tuple[object, ...], Tensor, SCFResidual, Tensor, Tensor, Any]:
+    """Evaluate detached primal step without ``Node`` allocations."""
+    mx_raw, raw = problem.map_primal(x)
+    cx = proj_state(mx_raw) if (proj_fock and proj_state) else mx_raw
+    res = SCFConvergence.residual(cx - x, proj_res)
+    d, emo, f_status = raw[2], raw[3], raw[10]
+    fin = (
+        torch.isfinite(cx).all()
+        & torch.isfinite(emo).all()
+        & torch.isfinite(d).all()
+    )
+    term = (
+        ~fin if f_status is None else (~fin | _fermi_terminal(f_status, like=x))
+    )
+    return raw, cx, res, fin, term, f_status
 
 
 def _solver_outcome(
@@ -293,6 +365,128 @@ def _solver_outcome(
     return replace(state, converged=conv)
 
 
+def _solve_raw_primal_cpu(
+    x0: Tensor,
+    settings: SCFSolverSettings,
+    problem: SCFProblem,
+    sel: SCFConverger,
+    p_state: Callable[[Tensor], Tensor] | None,
+    p_res: Callable[[Tensor], Tensor] | None,
+    p_fock: bool,
+) -> _SolverControlState:
+    """Fast eager-CPU primal fixed-point loop without per-trip ``Node``s."""
+    dev = x0.device
+    has_raw_mix = hasattr(sel, "propose_raw")
+    last_raw, ix, ires, _ifin, iterm_t, init_fs = _eval_cand_raw(
+        x0, problem, p_state, p_res, p_fock
+    )
+    iterm = bool(iterm_t.all())
+    active = not iterm
+    first_ff = (
+        int(fermi_failure_code(init_fs, like=x0))
+        if (settings.maxiter > 0 and init_fs is not None)
+        else 0
+    )
+    damp_val = x0.new_tensor(settings.damp)
+    damp_sw = False
+    cstate: Any = None
+    cur_x = x0 if iterm else ix
+    map_in_x = x0
+    if settings.maxiter > 0 and settings.mix_guess:
+        if has_raw_mix:
+            px, cstate = sel.propose_raw(x0, cur_x, cstate, damp_val)  # type: ignore[attr-defined]
+        else:
+            ctx0 = SCFConvergerContext(
+                1, torch.tensor(active, device=dev), damp_val, cur_x
+            )
+            prop0 = sel.propose(problem, x0, last_raw, cstate, ctx0)
+            px, cstate = prop0.x, prop0.state
+        cur_x = p_state(px) if p_state else px
+
+    iters = 1
+    res_l2, res_max = ires.l2, ires.max_abs
+    conv = False
+    term_failed = iterm
+    trips = 0
+    dyn = settings.dynamic_damping
+    for idx in range(settings.maxiter):
+        if not active:
+            break
+        trips += 1
+        cand_raw, cx, cres, cfin_t, cterm_t, cfs = _eval_cand_raw(
+            cur_x, problem, p_state, p_res, p_fock
+        )
+        cfin = bool(cfin_t.all())
+        cterm = bool(cterm_t.all())
+        if cfs is not None:
+            if first_ff == FERMI_FAILURE_NONE:
+                first_ff = int(fermi_failure_code(cfs, like=x0))
+            f_ok = bool(_fermi_ok(cfs, like=x0).all())
+        else:
+            f_ok = True
+        conv_now = (
+            cfin
+            and f_ok
+            and not cterm
+            and bool(cres.l2 < settings.x_atol)
+            and bool(cres.max_abs < settings.x_atol_max)
+        )
+        trans = not conv_now and not cterm
+        prop_x = cx if trans else cur_x
+        if has_raw_mix:
+            if trans:
+                px, cstate = sel.propose_raw(  # type: ignore[attr-defined]
+                    cur_x, prop_x, cstate, damp_val
+                )
+            else:
+                px = cur_x
+        else:
+            ctx = SCFConvergerContext(
+                idx + (2 if settings.mix_guess else 1),
+                torch.tensor(trans, device=dev),
+                damp_val,
+                prop_x,
+            )
+            prop = sel.propose(problem, cur_x, cand_raw, cstate, ctx)
+            px, cstate = prop.x, prop.state
+        mx = p_state(px) if (trans and p_state) else px
+        if dyn.enabled and trans and bool(cres.l2 < dyn.threshold):
+            damp_val = damp_val.new_tensor(dyn.factor)
+            damp_sw = True
+        map_in_x = cur_x
+        if trans:
+            cur_x = mx
+        last_raw = cand_raw
+        iters += 1
+        res_l2, res_max = cres.l2, cres.max_abs
+        conv = conv or conv_now
+        term_failed = term_failed or cterm
+        active = trans
+
+    if has_raw_mix:
+        cstate = sel.materialize_raw(cstate)  # type: ignore[attr-defined]
+    state = _SolverControlState(
+        current_x=cur_x,
+        map_input_x=map_in_x,
+        converger_state=cstate,
+        damping_state=DampingState(
+            value=damp_val,
+            switched=torch.tensor(damp_sw, dtype=torch.bool, device=dev),
+        ),
+        step=problem.materialize_primal(last_raw),
+        iterations=torch.tensor(iters, dtype=torch.int64, device=dev),
+        residual=torch.stack((res_l2, res_max), dim=-1),
+        active=torch.tensor(active, dtype=torch.bool, device=dev),
+        first_fermi_failure=torch.tensor(
+            first_ff, dtype=torch.int64, device=dev
+        ),
+        converged=torch.tensor(conv, dtype=torch.bool, device=dev),
+        terminal_failed=torch.tensor(term_failed, dtype=torch.bool, device=dev),
+        executed_trips=trips,
+    )
+    return _solver_outcome(state, maxiter=settings.maxiter)
+
+
 def _solve_map(
     guess: Tensor,
     settings: SCFSolverSettings,
@@ -301,11 +495,24 @@ def _solve_map(
     problem: SCFProblem | None = None,
     method: SCFConverger | None = None,
 ) -> _SolverControlState:
-    """Run one SCF fixed-point method through the unified ``Node`` loop."""
+    """Run one SCF fixed-point method through the unified controller loop."""
     sel = LinearConverger() if method is None else method
     p_state = None if problem is None else problem.project_state
     p_res = None if problem is None else problem.project_residual
     p_fock = problem is not None and problem.variable is SCFVariable.FOCK
+    uses_step = getattr(sel, "_uses_step", True)
+    if (
+        problem is not None
+        and problem.primal
+        and not uses_step
+        and guess.device.type == "cpu"
+        and unwrap_functorch_tensor(guess, allow_vmap=False) is not None
+    ):
+        x0_p = p_state(guess) if (p_fock and p_state) else guess
+        with disable_functorch(), torch.no_grad():
+            return _solve_raw_primal_cpu(
+                x0_p, settings, problem, sel, p_state, p_res, p_fock
+            )
 
     x0 = p_state(guess) if (p_fock and p_state) else guess
     init, ix, ires, _ifin, iterm = _eval_cand(
@@ -323,12 +530,11 @@ def _solve_map(
         switched=torch.zeros((), dtype=torch.bool, device=guess.device),
     )
     cstate: SCFConvergerState | None = None
-    cur_x = torch.where(iterm, x0, ix)
+    cur_x = ix if _scalar_true_host(active) else torch.where(iterm, x0, ix)
     if settings.maxiter > 0 and settings.mix_guess:
         ctx0 = SCFConvergerContext(1, active, damp.value, cur_x)
-        prop0 = sel.propose(
-            problem, x0, pytree.tree_map(_nan_to_num_leaf, init), cstate, ctx0
-        )
+        s0 = pytree.tree_map(_nan_to_num_leaf, init) if uses_step else init
+        prop0 = sel.propose(problem, x0, s0, cstate, ctx0)
         cur_x, cstate = (p_state(prop0.x) if p_state else prop0.x), prop0.state
 
     state = _SolverControlState(
@@ -353,28 +559,46 @@ def _solve_map(
         cand, cx, cres, cfin, cterm = _eval_cand(
             state.current_x, map_fn, p_state, p_res, p_fock
         )
-        new_ff = fermi_failure_code(cand.fermi_status, like=state.active)
-        first_ff = torch.where(
-            state.active & (state.first_fermi_failure == FERMI_FAILURE_NONE),
-            new_ff,
-            state.first_fermi_failure,
-        )
-        term_ev = state.active & cterm
-        f_ok = _fermi_ok(cand.fermi_status, like=state.active)
-        conv_ev = state.active & pred.converged(cres) & cfin & f_ok & ~term_ev
+        if cand.fermi_status is None:
+            first_ff = state.first_fermi_failure
+            term_ev = state.active & cterm
+            conv_ev = state.active & pred.converged(cres) & cfin & ~term_ev
+        else:
+            new_ff = fermi_failure_code(cand.fermi_status, like=state.active)
+            first_ff = torch.where(
+                state.active
+                & (state.first_fermi_failure == FERMI_FAILURE_NONE),
+                new_ff,
+                state.first_fermi_failure,
+            )
+            term_ev = state.active & cterm
+            f_ok = _fermi_ok(cand.fermi_status, like=state.active)
+            conv_ev = (
+                state.active & pred.converged(cres) & cfin & f_ok & ~term_ev
+            )
         trans = state.active & ~conv_ev & ~term_ev
+        trans_ok = _scalar_true_host(trans)
 
-        prop_x = torch.where(trans, _nan_to_num_leaf(cx), state.current_x)
+        prop_x = (
+            cx
+            if trans_ok
+            else torch.where(trans, _nan_to_num_leaf(cx), state.current_x)
+        )
         ctx = SCFConvergerContext(
             idx + (2 if settings.mix_guess else 1),
             trans,
             state.damping_state.value,
             prop_x,
         )
+        s_cand = (
+            cand
+            if (not uses_step or trans_ok)
+            else pytree.tree_map(_nan_to_num_leaf, cand)
+        )
         prop = sel.propose(
             problem,
             state.current_x,
-            pytree.tree_map(_nan_to_num_leaf, cand),
+            s_cand,
             state.converger_state,
             ctx,
         )
@@ -387,21 +611,39 @@ def _solve_map(
             )
             next_damp = DampingState(value=dv, switched=next_damp.switched | sw)
 
+        act_ok = _scalar_true_host(state.active)
+        next_step = (
+            cand
+            if act_ok
+            else pytree.tree_map(
+                partial(_where_leaf, state.active), cand, state.step
+            )
+        )
         state = _SolverControlState(
-            current_x=torch.where(trans, mx, state.current_x),
-            map_input_x=torch.where(
-                state.active, state.current_x, state.map_input_x
+            current_x=(
+                mx if trans_ok else torch.where(trans, mx, state.current_x)
+            ),
+            map_input_x=(
+                state.current_x
+                if act_ok
+                else torch.where(
+                    state.active, state.current_x, state.map_input_x
+                )
             ),
             converger_state=prop.state,
             damping_state=next_damp,
-            step=pytree.tree_map(
-                partial(_where_leaf, state.active), cand, state.step
+            step=next_step,
+            iterations=(
+                state.iterations + 1
+                if act_ok
+                else torch.where(
+                    state.active, state.iterations + 1, state.iterations
+                )
             ),
-            iterations=torch.where(
-                state.active, state.iterations + 1, state.iterations
-            ),
-            residual=torch.where(
-                state.active, cres.as_tensor(), state.residual
+            residual=(
+                cres.as_tensor()
+                if act_ok
+                else torch.where(state.active, cres.as_tensor(), state.residual)
             ),
             active=trans,
             first_fermi_failure=first_ff,

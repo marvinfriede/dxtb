@@ -27,10 +27,7 @@ Example
 
 from __future__ import annotations
 
-from dxtb._src.calculators.config.scf import (
-    SCFConvergenceProfile,
-    SCFDifferentiation,
-)
+from dxtb._src.calculators.config.scf import SCFConvergenceProfile
 from dxtb._src.scf.anderson import (
     AndersonConverger,
     AndersonConvergerSettings,
@@ -41,7 +38,7 @@ from dxtb._src.scf.broyden import (
 )
 from dxtb._src.scf.cdiis import CDIISConverger, CDIISConvergerSettings
 from dxtb._src.scf.converger import LinearConverger
-from dxtb._src.scf.problem import SCFVariable
+from dxtb._src.scf.problem import SCFDifferentiation, SCFVariable
 
 SimpleConverger = LinearConverger
 

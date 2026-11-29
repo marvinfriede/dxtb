@@ -182,7 +182,7 @@ class ES3(Interaction):
             Atom-wise third-order Coulomb interaction energies.
         """
         return (
-            cache.hd * torch.pow(qat, 3.0) / 3.0
+            cache.hd * (qat * qat * qat) / 3.0
             if not cache.shell_resolved
             else torch.zeros_like(qat)
         )
@@ -209,7 +209,7 @@ class ES3(Interaction):
         return (
             torch.zeros_like(qat)
             if not cache.shell_resolved
-            else cache.hd * torch.pow(qat, 3.0) / 3.0
+            else cache.hd * (qat * qat * qat) / 3.0
         )
 
     @override
@@ -217,8 +217,6 @@ class ES3(Interaction):
         self,
         cache: ES3Cache,
         qat: Tensor,
-        qdp: Tensor | None = None,
-        qqp: Tensor | None = None,
     ) -> Tensor:
         """
         Calculate the third-order electrostatic potential.
@@ -237,14 +235,14 @@ class ES3(Interaction):
             Atom-wise third-order Coulomb interaction potential.
         """
         return (
-            cache.hd * torch.pow(qat, 2.0)
+            cache.hd * (qat * qat)
             if not cache.shell_resolved
             else torch.zeros_like(qat)
         )
 
     @override
     def get_monopole_shell_potential(
-        self, cache: ES3Cache, qsh: Tensor, *_: Any, **__: Any
+        self, cache: ES3Cache, qsh: Tensor
     ) -> Tensor:
         """
         Calculate the third-order electrostatic potential.
@@ -265,7 +263,7 @@ class ES3(Interaction):
         return (
             torch.zeros_like(qsh)
             if not cache.shell_resolved
-            else cache.hd * torch.pow(qsh, 2.0)
+            else cache.hd * (qsh * qsh)
         )
 
 

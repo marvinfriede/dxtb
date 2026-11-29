@@ -24,7 +24,6 @@ Interaction of the charge density with an external electric field.
 from __future__ import annotations
 
 import torch
-from tad_mctc.math import einsum
 from tad_mctc.tree import child
 
 from dxtb import IndexHelper
@@ -50,7 +49,7 @@ def build_electric_field_data(
     positions: Tensor, field: Tensor
 ) -> ElectricFieldCache:
     """Build fresh field call data without retaining either input."""
-    vat = einsum("...ik,k->...i", positions, field)
+    vat = (positions @ field.unsqueeze(-1)).squeeze(-1)
     vdp = field.expand_as(positions)
     return ElectricFieldCache(vat=vat, vdp=vdp)
 
@@ -163,8 +162,7 @@ class ElectricField(Interaction):
         """
         assert qdp is not None
 
-        # equivalent: torch.sum(-cache.vdp * qdp, dim=-1)
-        return einsum("...ix,...ix->...i", -cache.vdp, qdp)
+        return (-cache.vdp * qdp).sum(dim=-1)
 
     @override
     def get_monopole_atom_potential(

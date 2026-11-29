@@ -38,12 +38,21 @@ from .map import (
     evaluate_hamiltonian,
     evaluate_potential,
     fock_map,
+    materialize_primal_step,
     potential_from_charges,
     potential_map,
+    primal_map_raw,
     scf_map,
 )
 
-__all__ = ["SCFProblem", "SCFVariable"]
+__all__ = ["SCFDifferentiation", "SCFProblem", "SCFVariable"]
+
+
+class SCFDifferentiation(str, Enum):
+    """Derivative policy for SCF calculations."""
+
+    IMPLICIT = "implicit"
+    UNROLLED = "unrolled"
 
 
 class SCFVariable(str, Enum):
@@ -79,7 +88,11 @@ class SCFProblem:
 
     def map(self, x: Tensor) -> SCFStep:
         """Evaluate one SCF fixed-point map step at iterate ``x``."""
-        kw = {"primal": True} if self.primal else {}
+        kw = (
+            {"primal": True, "include_fermi_state": False}
+            if self.primal
+            else {}
+        )
         if self.variable is SCFVariable.CHARGE:
             return scf_map(x, self.inputs, **kw)
         if self.variable is SCFVariable.POTENTIAL:
@@ -88,6 +101,16 @@ class SCFProblem:
         if self.variable is SCFVariable.FOCK:
             return fock_map(x, self.inputs, **kw)
         raise ValueError(f"Unsupported SCF variable {self.variable!r}.")
+
+    def map_primal(self, x: Tensor) -> tuple[Tensor, tuple[object, ...]]:
+        """Evaluate one detached primal step without ``Node`` allocations."""
+        return primal_map_raw(
+            x, self.inputs, self.variable.value, self.potential_layout
+        )
+
+    def materialize_primal(self, raw: tuple[object, ...]) -> SCFStep:
+        """Build the final ``SCFStep`` from a ``map_primal`` raw tuple."""
+        return materialize_primal_step(raw, self.inputs)
 
     def project_state(self, x: Tensor) -> Tensor:
         """Restore canonical padding values on a working iterate ``x``."""
@@ -100,6 +123,8 @@ class SCFProblem:
             return restore_layout_padding(
                 x, self.potential_layout.shapes, "potential"
             )
+        if self.inputs.all_orbitals_active and x.device.type == "cpu":
+            return x
         om = self.inputs.orbital_mask
         return torch.where(
             om[..., :, None] & om[..., None, :], x, self.inputs.integrals.hcore
@@ -109,6 +134,8 @@ class SCFProblem:
         """Zero inactive orbital/atom padding entries of a raw residual ``delta``."""
         om = self.inputs.orbital_mask
         if self.variable is SCFVariable.FOCK:
+            if self.inputs.all_orbitals_active and delta.device.type == "cpu":
+                return delta
             return torch.where(om[..., :, None] & om[..., None, :], delta, 0.0)
         shapes = (
             self.inputs.charge_layout.shapes
@@ -116,12 +143,18 @@ class SCFProblem:
             else self.potential_layout.shapes  # type: ignore[union-attr]
         )
         kind = "charge" if self.variable is SCFVariable.CHARGE else "potential"
+        all_act = (
+            self.inputs.all_orbitals_active
+            and self.inputs.all_atoms_active
+            and delta.device.type == "cpu"
+        )
         return mask_packed_rows(
             delta,
             shapes,
             orbital_mask=om,
-            atom_mask=self.inputs.numbers != 0,
+            atom_mask=None if all_act else (self.inputs.numbers != 0),
             kind=kind,
+            all_active=all_act,
         )
 
     def finalize_step(self, step: SCFStep) -> tuple[SCFStep, Potential]:
@@ -136,6 +169,15 @@ class SCFProblem:
         elif self.variable is SCFVariable.FOCK:
             final = evaluate_hamiltonian(
                 step.mapped_x, self.inputs, primal=self.primal
+            )
+        elif (
+            self.primal
+            and step.fermi_state is None
+            and self.inputs.fermi_settings is not None
+            and self.inputs.fermi_settings.smear
+        ):
+            final = evaluate_hamiltonian(
+                step.hamiltonian, self.inputs, primal=True
             )
         else:
             final = step

@@ -31,6 +31,9 @@ shifting internal xTB moments to the ket atom.
 
 from __future__ import annotations
 
+from functools import partial
+from typing import Any
+
 import torch
 
 from dxtb._src.constants import labels
@@ -511,6 +514,29 @@ def _pytorch_pair_grad_and_hess(
     return grad_pos, hess
 
 
+def _eval_inter_moments_vec(
+    vec: Tensor,
+    *,
+    pair_plan: PairPlan,
+    grp: AngularGroupPlan,
+    pg: GroupPrimitives,
+    kernel: Kernel1D,
+    emax: int,
+    comps: tuple[Any, ...],
+) -> tuple[Tensor, ...]:
+    """Evaluate active inter-atom moment blocks along pair vector ``vec``."""
+    s_b, d_b, d_a, q_b, q_a = _inter_pair_ket_moments(
+        pair_plan, grp, pg, kernel, vec, emax, comps
+    )
+    if emax == 0:
+        return (s_b,)
+    assert d_b is not None and d_a is not None
+    if emax == 1:
+        return (s_b, d_b, d_a)
+    assert q_b is not None and q_a is not None
+    return (s_b, d_b, d_a, q_b, q_a)
+
+
 def evaluate_pytorch_moments_with_derivatives(
     setup: PytorchIntegralSetup,
     positions: Tensor,
@@ -566,25 +592,18 @@ def evaluate_pytorch_moments_with_derivatives(
             rc_12 = (rows * nao + cols) * (nat * 3)
             rc_21 = (cols.mT * nao + rows.mT) * (nat * 3)
 
-            def _eval_vec(
-                v: Tensor,
-                grp_i: AngularGroupPlan = grp,
-                pg_i: GroupPrimitives = pg,
-            ) -> tuple[Tensor, ...]:
-                s_b, d_b, d_a, q_b, q_a = _inter_pair_ket_moments(
-                    setup.pair_plan, grp_i, pg_i, kernel, v, emax, comps
-                )
-                if emax == 0:
-                    return (s_b,)
-                assert d_b is not None and d_a is not None
-                if emax == 1:
-                    return (s_b, d_b, d_a)
-                assert q_b is not None and q_a is not None
-                return (s_b, d_b, d_a, q_b, q_a)
-
+            vec_fn = partial(
+                _eval_inter_moments_vec,
+                pair_plan=setup.pair_plan,
+                grp=grp,
+                pg=pg,
+                kernel=kernel,
+                emax=emax,
+                comps=comps,
+            )
             for axis in range(3):
                 tangent = eye3[axis].expand(npairs, 3)
-                _, jvp_out = torch.func.jvp(_eval_vec, (vec0,), (tangent,))
+                _, jvp_out = torch.func.jvp(vec_fn, (vec0,), (tangent,))
                 idx_b_12 = (rc_12 + ab_b * 3 + axis).reshape(-1)
                 idx_k_12 = (rc_12 + ak_b * 3 + axis).reshape(-1)
                 idx_b_21 = (rc_21 + ab_b.mT * 3 + axis).reshape(-1)

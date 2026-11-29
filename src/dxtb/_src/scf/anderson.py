@@ -19,7 +19,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import cast
+from typing import ClassVar, cast
 
 import torch
 from tad_mctc.tree import Node, child
@@ -67,6 +67,7 @@ class AndersonState(Node):
 class AndersonConverger:
     """Anderson (type-I Pulay) fixed-point accelerator."""
 
+    _uses_step: ClassVar[bool] = False
     settings: AndersonConvergerSettings = AndersonConvergerSettings()
 
     def propose(

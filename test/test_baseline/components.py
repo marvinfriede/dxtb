@@ -712,7 +712,24 @@ def _run(
     if check == "order1":
         assert gc(f, (x,), eps=eps, atol=1e-6, rtol=1e-5)
     elif check == "order2":
-        assert ggc(f, (x,), eps=eps, atol=1e-6, rtol=1e-5)
+        if stable_gradgrad_probe:
+            grad_generator = torch.Generator(device=x.device).manual_seed(17)
+            grad_outputs = torch.randn(
+                x.shape,
+                generator=grad_generator,
+                dtype=x.dtype,
+                device=x.device,
+            )
+            assert ggc(
+                f,
+                (x,),
+                grad_outputs=grad_outputs,
+                eps=eps,
+                atol=1e-6,
+                rtol=1e-5,
+            )
+        else:
+            assert ggc(f, (x,), eps=eps, atol=1e-6, rtol=1e-5)
     elif check == "order3":
         projected_grad = _projected_grad(f, x)
         if stable_gradgrad_probe:
@@ -779,7 +796,7 @@ def run_check(target: str, check: str) -> ComponentResult:
                     "eigensolver.small_gap_aufbau",
                     "eigensolver.small_gap_fermi",
                 }
-                and check == "order3"
+                and check in {"order2", "order3"}
             ),
         )
     except Exception as e:  # pylint: disable=broad-except

@@ -536,11 +536,11 @@ def test_eager_search_stop_multi_channel_different_iteration_counts_and_derivati
         assert torch.equal(actual, expected)
 
 
-def test_search_runs_all_trips_under_transforms(
+def test_search_stops_early_under_cpu_transforms(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``vmap``, ``jacrev``, ``jacfwd``, ``jvp`` and nested transforms keep
-    the static search without host reads and match eager results.
+    """``vmap``, ``jacrev``, ``jacfwd``, ``jvp`` and nested transforms stop
+    early on CPU via unwrapped host flag reads while matching static search.
     """
     spectra, electrons, mask, kt = _case()
     trips = _count_search_trips(monkeypatch)
@@ -561,22 +561,32 @@ def test_search_runs_all_trips_under_transforms(
     def scalar_fn(e: torch.Tensor) -> torch.Tensor:
         return occ_fn(e)[1, 1]
 
-    vmap(map_fn)(spectra, electrons)
-    assert trips[0] == maxiter + 1
+    def check_trips(count: int) -> None:
+        if spectra.device.type == "cpu":
+            assert 0 < count < maxiter + 1
+        else:
+            assert count == maxiter + 1
+
+    vmap_out = vmap(map_fn)(spectra, electrons)
+    check_trips(trips[0])
+    with monkeypatch.context() as patch:
+        patch.setattr(filling, "_fermi_search_stops_early", lambda _: False)
+        vmap_full = vmap(map_fn)(spectra, electrons)
+    assert torch.equal(vmap_out.occupation, vmap_full.occupation)
 
     trips[0] = 0
     jac_rev = jacrev(occ_fn)(spectra[1])
-    assert trips[0] == maxiter + 1
+    check_trips(trips[0])
 
     trips[0] = 0
     jac_fwd = jacfwd(occ_fn)(spectra[1])
-    assert trips[0] == maxiter + 1
+    check_trips(trips[0])
     torch.testing.assert_close(jac_fwd, jac_rev, rtol=1e-9, atol=1e-10)
 
     trips[0] = 0
     direction = torch.full_like(spectra[1], 0.25)
     _, jvp_out = jvp(occ_fn, (spectra[1],), (direction,))
-    assert trips[0] == maxiter + 1
+    check_trips(trips[0])
     expected_jvp = (jac_rev * direction.unsqueeze(0).unsqueeze(0)).sum(
         dim=(-2, -1)
     )
@@ -584,11 +594,11 @@ def test_search_runs_all_trips_under_transforms(
 
     trips[0] = 0
     vmap(jacrev(scalar_fn))(spectra)
-    assert trips[0] == maxiter + 1
+    check_trips(trips[0])
 
     trips[0] = 0
     hess = jacfwd(jacrev(scalar_fn))(spectra[1])
-    assert trips[0] == maxiter + 1
+    check_trips(trips[0])
     assert torch.isfinite(hess).all()
 
 

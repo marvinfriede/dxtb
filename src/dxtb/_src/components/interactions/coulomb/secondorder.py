@@ -64,7 +64,6 @@ import torch
 from tad_mctc import storch
 from tad_mctc.batch import real_pairs
 from tad_mctc.exceptions import DeviceError
-from tad_mctc.math import einsum
 from tad_mctc.tree import Node, child, context
 
 from dxtb import IndexHelper
@@ -338,8 +337,6 @@ class ES2(Interaction):
         self,
         cache: ES2Cache,
         qat: Tensor,
-        qdp: Tensor | None = None,
-        qqp: Tensor | None = None,
     ) -> Tensor:
         """
         Calculate atom-resolved potential. Zero if this interaction is
@@ -360,7 +357,7 @@ class ES2(Interaction):
         return (
             torch.zeros_like(qat)
             if cache.shell_resolved
-            else einsum("...ik,...k->...i", cache.mat, qat)
+            else (cache.mat @ qat.unsqueeze(-1)).squeeze(-1)
         )
 
     @override
@@ -368,8 +365,6 @@ class ES2(Interaction):
         self,
         cache: ES2Cache,
         qsh: Tensor,
-        qdp: Tensor | None = None,
-        qqp: Tensor | None = None,
     ) -> Tensor:
         """
         Calculate shell-resolved potential. Zero if this interaction is only
@@ -388,7 +383,7 @@ class ES2(Interaction):
             Shell-resolved potential.
         """
         return (
-            einsum("...ik,...k->...i", cache.mat, qsh)
+            (cache.mat @ qsh.unsqueeze(-1)).squeeze(-1)
             if cache.shell_resolved
             else torch.zeros_like(qsh)
         )

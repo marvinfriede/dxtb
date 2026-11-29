@@ -148,14 +148,24 @@ class NumericalCalculator(EnergyCalculator):
     ) -> Tensor:
         """Numerically calculate Hessian ``d^2E/dR^2`` for 1D or 2D batches."""
         nat = self._plan.max_nat
-        fn = partial(
-            self.forces_numerical,
-            chrg=chrg,
-            spin=spin,
-            step_size=step_size,
-            field=field,
-            field_grad=field_grad,
-        )
+        forces_fn = getattr(self, "forces", None)
+        if callable(forces_fn):
+            fn = partial(
+                forces_fn,
+                chrg=chrg,
+                spin=spin,
+                field=field,
+                field_grad=field_grad,
+            )
+        else:
+            fn = partial(
+                self.forces_numerical,
+                chrg=chrg,
+                spin=spin,
+                step_size=step_size,
+                field=field,
+                field_grad=field_grad,
+            )
         h = -_fd_pos(positions, nat, step_size, fn, (nat, 3), self.dd)
         return (
             h.reshape(*positions.shape[:-2], 3 * nat, 3 * nat) if matrix else h

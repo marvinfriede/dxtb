@@ -53,6 +53,7 @@ from dxtb._src.typing import Any, Tensor, override
 from ..param import Param, ParamModule
 from ..param.element import get_elem_angular
 from ..utils import t2int, wrap_gather, wrap_scatter_reduce
+from ..utils.tensors import disable_functorch, unwrap_functorch_tensor
 
 __all__ = ["IndexHelper"]
 
@@ -493,6 +494,163 @@ class IndexHelper(Node):
             batch_mode=batch_mode,
         )
 
+    @staticmethod
+    def _plain_1d_idx(tensor: Tensor) -> Tensor | None:
+        raw = unwrap_functorch_tensor(tensor, allow_vmap=False)
+        if raw is None or raw.ndim != 1:
+            return None
+        return raw
+
+    @staticmethod
+    def _idx_ver(tensor: Tensor) -> tuple[int, int]:
+        return (
+            tensor.data_ptr(),
+            -1 if tensor.is_inference() else tensor._version,
+        )
+
+    def _fast_idx_1d(self, key: str) -> Tensor | None:
+        """Return plain 1D unpadded ``int64`` index map when ``batch_mode == 0``."""
+        if self.batch_mode != 0:
+            return None
+        if key == "orb_to_sh":
+            raw = self._plain_1d_idx(self.orbitals_to_shell)
+            if raw is None:
+                return None
+            ver: tuple[tuple[int, int], ...] = (self._idx_ver(raw),)
+        elif key == "sh_to_at":
+            raw = self._plain_1d_idx(self.shells_to_atom)
+            if raw is None:
+                return None
+            ver = (self._idx_ver(raw),)
+        elif key == "orb_to_at":
+            raw_os = self._plain_1d_idx(self.orbitals_to_shell)
+            raw_sa = self._plain_1d_idx(self.shells_to_atom)
+            if raw_os is None or raw_sa is None:
+                return None
+            ver = (self._idx_ver(raw_os), self._idx_ver(raw_sa))
+            raw = None
+        else:
+            return None
+
+        cache = getattr(self, "__dict__", None)
+        fast_maps: (
+            dict[str, tuple[tuple[tuple[int, int], ...], Tensor | None]] | None
+        ) = (None if cache is None else cache.get("_fast_maps"))
+        if fast_maps is not None and key in fast_maps:
+            cached_ver, cached_val = fast_maps[key]
+            if cached_ver == ver:
+                return cached_val
+
+        with disable_functorch(), torch.inference_mode(False):
+            if key == "orb_to_at":
+                assert raw_os is not None and raw_sa is not None
+                os_c = raw_os.clone() if raw_os.is_inference() else raw_os
+                sa_c = raw_sa.clone() if raw_sa.is_inference() else raw_sa
+                ok = bool((os_c >= 0).all()) and bool((sa_c >= 0).all())
+                if ok:
+                    os64 = (
+                        os_c
+                        if os_c.dtype is torch.int64
+                        else os_c.to(torch.int64)
+                    )
+                    sa64 = (
+                        sa_c
+                        if sa_c.dtype is torch.int64
+                        else sa_c.to(torch.int64)
+                    )
+                    val: Tensor | None = sa64.index_select(0, os64)
+                else:
+                    val = None
+            else:
+                assert raw is not None
+                r_c = raw.clone() if raw.is_inference() else raw
+                ok = bool((r_c >= 0).all())
+                val = (
+                    (r_c if r_c.dtype is torch.int64 else r_c.to(torch.int64))
+                    if ok
+                    else None
+                )
+
+        if cache is not None:
+            if fast_maps is None:
+                fast_maps = {}
+                cache["_fast_maps"] = fast_maps
+            fast_maps[key] = (ver, val)
+        return val
+
+    @staticmethod
+    def _fast_spread(
+        x: Tensor,
+        dim: int | tuple[int, int],
+        idx: Tensor | None,
+        extra: bool,
+    ) -> Tensor | None:
+        """Fast 1-hop ``index_select`` spread for unpadded 1D index maps."""
+        if idx is None:
+            return None
+        if extra:
+            if (
+                isinstance(dim, int)
+                and dim in (-2, -3)
+                and x.ndim in (2, 3)
+                and -dim <= x.ndim
+            ):
+                return x.index_select(dim, idx)
+            return None
+        if isinstance(dim, int):
+            if x.ndim == 1 and dim in (-1, 0):
+                return x.index_select(dim, idx)
+            return None
+        if len(dim) == 2 and x.ndim in (2, 3):
+            d0, d1 = dim
+            if -x.ndim <= d0 < x.ndim and -x.ndim <= d1 < x.ndim:
+                return x.index_select(d1, idx).index_select(d0, idx)
+        return None
+
+    @staticmethod
+    def _fast_reduce_sum(
+        x: Tensor,
+        dim: int | tuple[int, int],
+        idx: Tensor | None,
+        out_size: int,
+        extra: bool,
+    ) -> Tensor | None:
+        """Fast out-of-place ``index_add`` reduction for unpadded 1D index maps."""
+        if idx is None:
+            return None
+        n_in = idx.shape[0]
+        if extra:
+            if (
+                isinstance(dim, int)
+                and dim in (-2, -3)
+                and x.ndim in (2, 3)
+                and -dim <= x.ndim
+                and x.shape[dim] == n_in
+            ):
+                s = list(x.shape)
+                s[dim] = out_size
+                return x.new_zeros(s).index_add(dim, idx, x)
+            return None
+        if isinstance(dim, int):
+            if x.ndim == 1 and dim in (-1, 0) and x.shape[dim] == n_in:
+                return x.new_zeros((out_size,)).index_add(0, idx, x)
+            return None
+        if len(dim) == 2 and x.ndim in (2, 3):
+            d0, d1 = dim
+            if (
+                -x.ndim <= d0 < x.ndim
+                and -x.ndim <= d1 < x.ndim
+                and x.shape[d0] == n_in
+                and x.shape[d1] == n_in
+            ):
+                s1 = list(x.shape)
+                s1[d1] = out_size
+                y = x.new_zeros(s1).index_add(d1, idx, x)
+                s2 = list(y.shape)
+                s2[d0] = out_size
+                return y.new_zeros(s2).index_add(d0, idx, y)
+        return None
+
     def reduce_orbital_to_shell(
         self,
         x: Tensor,
@@ -520,8 +678,17 @@ class IndexHelper(Node):
         Tensor
             Shell-resolved tensor.
         """
-
         shell_count = self.shells_to_atom.shape[-1]
+        if reduce == "sum":
+            fast = self._fast_reduce_sum(
+                x,
+                dim,
+                self._fast_idx_1d("orb_to_sh"),
+                shell_count,
+                extra,
+            )
+            if fast is not None:
+                return fast
         output_size = (
             (shell_count, shell_count)
             if isinstance(dim, tuple)
@@ -563,8 +730,17 @@ class IndexHelper(Node):
         Tensor
             Atom-resolved tensor.
         """
-
         atom_count = self.atom_to_unique.shape[-1]
+        if reduce == "sum":
+            fast = self._fast_reduce_sum(
+                x,
+                dim,
+                self._fast_idx_1d("sh_to_at"),
+                atom_count,
+                extra,
+            )
+            if fast is not None:
+                return fast
         output_size = (
             (atom_count, atom_count) if isinstance(dim, tuple) else atom_count
         )
@@ -604,7 +780,6 @@ class IndexHelper(Node):
         Tensor
             Atom-resolved tensor.
         """
-
         return self.reduce_shell_to_atom(
             self.reduce_orbital_to_shell(
                 x, dim=dim, reduce=reduce, extra=extra
@@ -638,7 +813,9 @@ class IndexHelper(Node):
         Tensor
             Shell-resolved tensor.
         """
-
+        fast = self._fast_spread(x, dim, self._fast_idx_1d("sh_to_at"), extra)
+        if fast is not None:
+            return fast
         return wrap_gather(x, dim, self.shells_to_atom, extra=extra)
 
     def spread_shell_to_orbital(
@@ -665,7 +842,9 @@ class IndexHelper(Node):
         Tensor
             Orbital-resolved tensor.
         """
-
+        fast = self._fast_spread(x, dim, self._fast_idx_1d("orb_to_sh"), extra)
+        if fast is not None:
+            return fast
         return wrap_gather(x, dim, self.orbitals_to_shell, extra=extra)
 
     def spread_shell_to_orbital_cart(
@@ -692,7 +871,6 @@ class IndexHelper(Node):
         Tensor
             Orbital-resolved tensor.
         """
-
         return wrap_gather(x, dim, self.orbitals_to_shell_cart, extra=extra)
 
     def spread_atom_to_orbital(
@@ -719,7 +897,9 @@ class IndexHelper(Node):
         Tensor
             Orbital-resolved tensor.
         """
-
+        fast = self._fast_spread(x, dim, self._fast_idx_1d("orb_to_at"), extra)
+        if fast is not None:
+            return fast
         return self.spread_shell_to_orbital(
             self.spread_atom_to_shell(x, dim=dim, extra=extra),
             dim=dim,
@@ -944,6 +1124,9 @@ class IndexHelper(Node):
 
     @property
     def orbitals_to_atom(self) -> Tensor:
+        fast = self._fast_idx_1d("orb_to_at")
+        if fast is not None:
+            return fast
         return self._orbitals_to_atom()
 
     def _orbitals_to_atom(self) -> Tensor:

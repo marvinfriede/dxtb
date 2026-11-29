@@ -19,7 +19,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import ClassVar, Protocol, runtime_checkable
 
 from dxtb._src.typing import Tensor
 
@@ -77,6 +77,8 @@ class SCFConverger(Protocol):
 @dataclass(frozen=True)
 class LinearConverger:
     """Simple damped linear fixed-point mixer."""
+
+    _uses_step: ClassVar[bool] = False
 
     def propose(
         self,

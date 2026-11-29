@@ -205,20 +205,7 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
         timer.stop("Calculator")
 
     def _param_sig(self) -> tuple[Any, ...]:
-        return (
-            id(self.model),
-            tuple(
-                (
-                    id(p),
-                    p.requires_grad,
-                    None if p.is_inference() else p._version,
-                )
-                for p in (
-                    *self.model.par.parameters(),
-                    *self.model.par.buffers(),
-                )
-            ),
-        )
+        return (id(self.model), self.model.par.state_signature())
 
     @property
     def plan(self) -> BatchPlan:
@@ -272,9 +259,7 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
 
     def _active_plan(self) -> BatchPlan:
         """Return ``self._plan`` or refresh when ``model`` / ``par`` changes."""
-        if torch.is_grad_enabled() and any(
-            p.requires_grad for p in self.model.par.parameters()
-        ):
+        if torch.is_grad_enabled() and self.model.par.has_grad_parameters():
             return self._canonical_plan.with_live_parameters(
                 self.model, self.dd
             )

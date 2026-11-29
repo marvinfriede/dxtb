@@ -62,7 +62,6 @@ from tad_mctc import storch
 from tad_mctc.batch import real_pairs
 from tad_mctc.convert import any_to_tensor
 from tad_mctc.data import VDW_D3
-from tad_mctc.math import einsum
 from tad_mctc.tree import Node, child, context
 
 from dxtb import IndexHelper
@@ -430,7 +429,7 @@ class GeneralizedBorn(Interaction):
         qdp: Tensor | None = None,
         qqp: Tensor | None = None,
     ) -> Tensor:
-        return einsum("...ik,...k->...i", cache.mat, qat)
+        return (cache.mat @ qat.unsqueeze(-1)).squeeze(-1)
 
     # TODO: Implement gradient before using solvation in SCF
     def get_atom_gradient(
