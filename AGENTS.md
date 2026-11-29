@@ -26,7 +26,7 @@ reasoning effort: high
 
 The reviewer must inspect the actual diff and relevant surrounding source, not just the implementation summary.
 
-Review for architecture compliance, hidden mutable state or caching, autograd/transform risks, scope creep, missing tests, and compatibility with later plan packages.
+Review for architecture compliance, hidden mutable state or caching, autograd/transform risks, scope creep, missing tests, lost docstrings or comments (see "Documentation and readability"), and compatibility with later plan packages.
 
 Do not poll a reviewer after every small edit.
 
@@ -60,53 +60,40 @@ Set:
 export OMP_NUM_THREADS=1
 ```
 
-Normal pytest execution must use:
+The machine is shared with production calculations (ORCA, ridft) and is usually heavily loaded. Before each parallel run, check the load and size the worker count to the free cores:
 
-```text
--n logical --dist worksteal
+```bash
+uptime          # load average
+nproc --all     # logical cores (128)
 ```
+
+Use `-n N --dist worksteal` with N at most the free cores (cores minus load), typically 8 to 16. `-n logical` and `-n auto` would start 128 workers on top of the existing load.
 
 This applies to focused package tests, affected subsystem tests, component baselines, reference baselines, broad CPU suites, and compatibility-matrix pytest runs.
 
-Examples:
+Examples (with N chosen as above):
 
 ```bash
 python -m pytest -vv \
-  -n logical --dist worksteal \
+  -n 8 --dist worksteal \
   test/test_integrals
 ```
 
 ```bash
 python -m pytest -vv \
-  -n logical --dist worksteal \
+  -n 8 --dist worksteal \
   test/test_baseline/test_components.py
 ```
 
 ```bash
 python -m pytest -vv \
-  -n logical --dist worksteal \
-  test/test_baseline/test_reference.py
-```
-
-```bash
-python -m pytest -vv \
-  -n logical --dist worksteal \
+  -n 16 --dist worksteal \
   -m "not large and not slow" \
   --random-order-bucket=global \
   test
 ```
 
-Do not replace `-n logical` with a manually selected worker count for normal validation.
-
-Serial or reduced-worker pytest is permitted only as a diagnostic step for native crashes, xdist-specific failures, or failures that require isolation.
-
-A serial diagnostic run does not replace the required parallel validation.
-
-Before declaring a package complete, its required validation must again run with:
-
-```text
--n logical --dist worksteal
-```
+Serial pytest is a diagnostic step for native crashes, xdist-specific failures, or failures that require isolation. It does not replace the parallel validation, which must run again before declaring a package complete.
 
 If that parallel validation still crashes, report it as unresolved.
 
@@ -191,6 +178,28 @@ refactor
 ```
 
 Do not assume the SHA recorded here remains current. Refresh the branch head at the start of each new task.
+
+## Documentation and readability
+
+The docstrings and comments on `main` are the authors' explanation of the physics and the code. A refactor carries them into the new code.
+
+When moving, merging, or rewriting a function:
+
+- Port its docstrings and comments from `git show main:<path>`, adapted to the new signature.
+- Give public functions, classes, and Node fields numpydoc docstrings: a summary, `Parameters`/`Returns` with tensor shapes (`shape: (..., nat, 3)`), and one docstring per Node field.
+- Keep each physics comment next to the formula it explains ("Lennard-Jones like potential", "cosine of angle via rule of cosines").
+- Write comments about what the code does now. Refactor history (the former loop, the legacy route, package IDs) belongs in the commit message.
+- Drop a comment only together with the mechanism it describes.
+
+Keep the structure readable:
+
+- Write kernels batch-agnostic (index trailing dimensions: `...`, `unsqueeze(-1)`, `argmin(-1)`), so one path serves single structures, padded batches, and `vmap`.
+- Keep a Setup Node to the data its kernel needs; derive cheap quantities such as pair masks inside the kernel.
+- Name a helper for each distinct concept (`_nearest_neighbor`) and let tests call it rather than copy its logic.
+
+A package is complete when `git diff main -- <files>` shows every removed docstring or comment either ported or gone with its mechanism.
+
+Reference example: `src/dxtb/_src/components/classicals/halogen/hal.py`.
 
 ## General constraints
 
