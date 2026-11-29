@@ -35,6 +35,7 @@ from dxtb._src.components.classicals import (
     new_halogen,
 )
 from dxtb._src.components.classicals.base import Classical
+from dxtb._src.components.classicals.halogen.hal import _nearest_neighbor
 from dxtb._src.typing import Tensor
 from dxtb.config import Config
 
@@ -73,6 +74,18 @@ def _geometry(name: str = "br2nh3") -> tuple[Tensor, Tensor]:
     return sample["numbers"].to(DEVICE), sample["positions"].to(**DD)
 
 
+def _nearest(setup: HalogenSetup, positions: Tensor) -> Tensor:
+    """Nearest neighbor of every halogen as selected by the energy kernel."""
+    delta = positions.unsqueeze(-3) - positions.unsqueeze(-2)
+    r2 = (delta * delta).sum(-1)
+    neighbor_mask = (
+        setup.halogen_mask.unsqueeze(-1)
+        & (setup.numbers != 0).unsqueeze(-2)
+        & (r2 > 0.0)
+    )
+    return _nearest_neighbor(neighbor_mask, r2)
+
+
 def _classical_energy(system: object, positions: Tensor) -> Tensor:
     result = system.singlepoint(positions)  # type: ignore[attr-defined]
     return dict(result.classical)["Halogen"].sum()
@@ -94,15 +107,9 @@ def test_setup_is_frozen_and_contains_only_structural_values() -> None:
         "cutoff",
         "halogen_mask",
         "base_mask",
-        "valid_atom_mask",
-        "pair_type_mask",
-        "neighbor_type_mask",
     }
-    assert setup.pair_type_mask.shape == (numbers.numel(), numbers.numel())
-    assert setup.neighbor_type_mask.shape == (numbers.numel(), numbers.numel())
     assert setup.halogen_mask.dtype == torch.bool
     assert setup.base_mask.dtype == torch.bool
-    assert setup.valid_atom_mask.dtype == torch.bool
     assert not any(
         any(
             term in field.name
@@ -297,7 +304,7 @@ def test_vmap_matches_loop_with_stable_neighbor_topology() -> None:
 
 
 def test_legacy_padded_batch_has_zero_ghost_energy_and_gradient() -> None:
-    """The compatibility batch wrapper preserves zero ghost contributions."""
+    """A padded batch has zero ghost contributions."""
     sample_a, sample_b = samples["br2nh3"], samples["br2och2"]
     numbers = pack(
         (sample_a["numbers"].to(DEVICE), sample_b["numbers"].to(DEVICE))
@@ -324,21 +331,13 @@ def test_nearest_neighbor_rule_excludes_zero_distance_candidates() -> None:
     numbers, positions = _geometry()
     setup = _model(get_param_module("gfn1", **DD)).setup(numbers).halogen_setup
     assert setup is not None
-    delta = positions.unsqueeze(0) - positions.unsqueeze(1)
-    r2 = (delta * delta).sum(-1)
-    candidates = setup.neighbor_type_mask & (r2 > 0.0)
-    indices = torch.argmin(torch.where(candidates, r2, torch.inf), dim=-1)
+    indices = _nearest(setup, positions)
     assert indices[:2].tolist() == [1, 0]
 
     # Move the second Br far away: Br 0 now chooses the nearest N/H atom.
     switched = positions.clone()
     switched[1, 0] += 50.0
-    moved_delta = switched.unsqueeze(0) - switched.unsqueeze(1)
-    moved_r2 = (moved_delta * moved_delta).sum(-1)
-    moved_candidates = setup.neighbor_type_mask & (moved_r2 > 0.0)
-    moved_indices = torch.argmin(
-        torch.where(moved_candidates, moved_r2, torch.inf), dim=-1
-    )
+    moved_indices = _nearest(setup, switched)
     assert moved_indices[0] != indices[0]
     ordinary_energy = halogen_energy(setup, positions).sum()
     switched_energy = halogen_energy(setup, switched).sum()
@@ -359,14 +358,7 @@ def test_nearest_neighbor_rule_excludes_zero_distance_candidates() -> None:
         .halogen_setup
     )
     assert coincident_setup is not None
-    coincident_r2 = (
-        (coincident_positions.unsqueeze(0) - coincident_positions.unsqueeze(1))
-        .square()
-        .sum(-1)
-    )
-    valid = coincident_setup.neighbor_type_mask & (coincident_r2 > 0.0)
-    nearest = torch.argmin(torch.where(valid, coincident_r2, torch.inf), dim=-1)
-    assert nearest[0] == 1
+    assert _nearest(coincident_setup, coincident_positions)[0] == 1
 
 
 def test_nearest_neighbor_switch_matches_task_base_values() -> None:
@@ -387,16 +379,8 @@ def test_nearest_neighbor_switch_matches_task_base_values() -> None:
     setup = _model(get_param_module("gfn1", **DD)).setup(numbers).halogen_setup
     assert setup is not None
 
-    def nearest_index(pos: Tensor) -> int:
-        delta = pos.unsqueeze(0) - pos.unsqueeze(1)
-        r2 = delta.square().sum(dim=-1)
-        candidate = setup.neighbor_type_mask & (r2 > 0.0)
-        return int(
-            torch.argmin(torch.where(candidate, r2, torch.inf), dim=-1)[0]
-        )
-
-    assert nearest_index(positions) == 2
-    assert nearest_index(switched) == 3
+    assert _nearest(setup, positions)[0] == 2
+    assert _nearest(setup, switched)[0] == 3
 
     # These values were characterized from the pre-refactor implementation at
     # task base c71e4a0; both geometries retain the same active Br--N pair.

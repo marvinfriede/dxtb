@@ -14,16 +14,26 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Halogen bond correction using explicit setup and fixed-shape tensors."""
+"""
+Halogen Bond Correction: Class
+==============================
+
+This module implements the halogen bond correction class. The
+:class:`dxtb.components.Halogen` class is constructed similar to the
+:class:`dxtb.components.Repulsion` class.
+
+The numbers-dependent data is gathered once into a :class:`HalogenSetup`
+(:func:`setup_halogen`); :func:`halogen_energy` then evaluates the energy
+for given positions. All tensors have a fixed shape, i.e., halogen-base pairs
+and nearest neighbors are selected with masks instead of index lists.
+"""
 
 from __future__ import annotations
 
 from typing import Any
 
 import torch
-from tad_mctc.batch import pack
 from tad_mctc.data.radii import ATOMIC_RADII
-from tad_mctc.tools import is_compiling
 from tad_mctc.tree import Node, child, context
 from tad_mctc.typing import Tensor, override
 
@@ -38,6 +48,7 @@ __all__ = [
     "HalogenSetup",
     "LABEL_HALOGEN",
     "halogen_energy",
+    "setup_halogen",
 ]
 
 
@@ -46,131 +57,218 @@ LABEL_HALOGEN = "Halogen"
 
 
 class HalogenSetup(Node):
-    """Numbers- and parameter-derived data for one halogen term."""
+    """
+    Numbers-dependent data of the halogen bond correction.
+
+    It only becomes useful if ``numbers`` remain unchanged and ``positions``
+    vary, i.e., during geometry optimization.
+    """
 
     numbers: Tensor = child(keep_dtype=True)
+    """Atomic numbers for all atoms in the system (shape: ``(..., nat)``)."""
+
     xbond: Tensor = child()
+    """Halogen bond strengths of all atoms (shape: ``(..., nat)``)."""
+
     atomic_radii: Tensor = child()
+    """Scaled atomic radii of all atoms (shape: ``(..., nat)``)."""
+
     damp: Tensor = child()
+    """Damping factor in Lennard-Jones like potential."""
+
     cutoff: Tensor = child()
+    """Real space cutoff for halogen bonding interactions."""
+
     halogen_mask: Tensor = child(keep_dtype=True)
+    """Halogen atoms (shape: ``(..., nat)``)."""
+
     base_mask: Tensor = child(keep_dtype=True)
-    valid_atom_mask: Tensor = child(keep_dtype=True)
-    pair_type_mask: Tensor = child(keep_dtype=True)
-    neighbor_type_mask: Tensor = child(keep_dtype=True)
+    """Base atoms (shape: ``(..., nat)``)."""
 
 
 def setup_halogen(
     halogen: Halogen, numbers: Tensor, ihelp: IndexHelper
 ) -> HalogenSetup:
-    """Gather element parameters and fixed-shape masks for halogen bonding."""
-    xbond = ihelp.spread_uspecies_to_atom(halogen.bond_strength)
+    """
+    Gather the numbers-dependent data for the energy calculation.
+
+    Parameters
+    ----------
+    halogen : Halogen
+        Halogen bond correction.
+    numbers : Tensor
+        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+    ihelp : IndexHelper
+        Helper class for indexing.
+
+    Returns
+    -------
+    HalogenSetup
+        Setup for the halogen bond correction.
+    """
     halogen_mask = torch.zeros_like(numbers, dtype=torch.bool)
     for atomic_number in halogen.halogens:
         halogen_mask = halogen_mask | (numbers == atomic_number)
+
     base_mask = torch.zeros_like(numbers, dtype=torch.bool)
     for atomic_number in halogen.bases:
         base_mask = base_mask | (numbers == atomic_number)
-    valid_atom_mask = numbers != 0
+
+    radii = ATOMIC_RADII(device=halogen.device, dtype=halogen.dtype)[numbers]
+
     return HalogenSetup(
         numbers=numbers,
-        xbond=xbond,
-        atomic_radii=ATOMIC_RADII(device=halogen.device, dtype=halogen.dtype)[
-            numbers
-        ]
-        * halogen.rscale,
+        xbond=ihelp.spread_uspecies_to_atom(halogen.bond_strength),
+        atomic_radii=radii * halogen.rscale,
         damp=halogen.damp.clone(),
         cutoff=halogen.cutoff.clone(),
         halogen_mask=halogen_mask,
         base_mask=base_mask,
-        valid_atom_mask=valid_atom_mask,
-        pair_type_mask=halogen_mask.unsqueeze(-1) & base_mask.unsqueeze(-2),
-        neighbor_type_mask=halogen_mask.unsqueeze(-1)
-        & valid_atom_mask.unsqueeze(-2),
     )
 
 
 def halogen_energy(setup: HalogenSetup, positions: Tensor) -> Tensor:
-    """Evaluate atom-resolved halogen bonding with fixed-size tensor masks."""
-    if setup.numbers.ndim != 1:
-        raise ValueError("halogen_energy accepts one System at a time.")
-    if positions.shape != (setup.numbers.numel(), 3):
-        raise ValueError("positions must have shape (nat, 3).")
-    if positions.device != setup.numbers.device:
-        raise RuntimeError("Halogen setup and positions must share a device.")
-    if positions.dtype != setup.atomic_radii.dtype:
-        raise RuntimeError("Halogen setup and positions must share a dtype.")
-    # Unwrap functorch wrappers (allowing vmap) on the boolean pair mask so
-    # molecules without active halogen-base pairs skip O(N^2) distance/angle
-    # evaluation while preserving output shape, dtype, device, and parameter
-    # AD graph connections via zero-multiplied parameter sums.
-    raw_pair_mask = unwrap_functorch_tensor(
-        setup.pair_type_mask, allow_vmap=True
-    )
-    if (
-        raw_pair_mask is not None
-        and not is_compiling()
-        and not bool(raw_pair_mask.any())
-    ):
-        return (
+    """
+    Calculate the atomwise energy of the halogen bond correction.
+
+    Every halogen atom X interacts with all base atoms J within the cutoff.
+    The angle-dependent damping uses the nearest neighbor K of the halogen.
+
+    Parameters
+    ----------
+    setup : HalogenSetup
+        Numbers-dependent data of the halogen bond correction.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+
+    Returns
+    -------
+    Tensor
+        Atomwise energy contributions from halogen bonds (shape:
+        ``(..., nat)``). The energy of a pair is assigned to the halogen.
+    """
+    # find all halogen-base pairs
+    pair_mask = setup.halogen_mask.unsqueeze(-1) & setup.base_mask.unsqueeze(-2)
+
+    # Return if no pairs are present. The zero is built from all inputs, which
+    # keeps the shape and the gradients (all zero) for positions and
+    # parameters.
+    if _has_no_pairs(pair_mask):
+        return 0.0 * (
             positions.sum(dim=-1)
             + setup.xbond
             + setup.atomic_radii
             + setup.damp
             + setup.cutoff
-        ) * 0.0
+        )
 
-    # delta[x, j] is the vector from halogen x to candidate base j.
-    delta = positions.unsqueeze(0) - positions.unsqueeze(1)
+    # squared distances between all atoms (delta[x, j] points from x to j)
+    delta = positions.unsqueeze(-3) - positions.unsqueeze(-2)
     r2 = torch.sum(delta * delta, dim=-1)
 
-    # The former nearest-neighbor loop ignored padding and every zero-distance
-    # candidate, including coincident atoms with different indices.
-    neighbor_valid = setup.neighbor_type_mask & (r2 > 0.0)
-    masked_r2 = torch.where(neighbor_valid, r2, torch.full_like(r2, torch.inf))
-    nearest_index = torch.argmin(masked_r2, dim=-1)
-    nearest_position = torch.gather(
-        positions.unsqueeze(0).expand(positions.shape[0], -1, -1),
-        1,
-        nearest_index[:, None, None].expand(-1, 1, 3),
-    ).squeeze(1)
+    # find nearest neighbor of halogen (skipping padding and atoms at the
+    # same position as the halogen, including the halogen itself)
+    neighbor_mask = (
+        setup.halogen_mask.unsqueeze(-1)
+        & (setup.numbers != 0).unsqueeze(-2)
+        & (r2 > 0.0)
+    )
+    nearest = _nearest_neighbor(neighbor_mask, r2)
+    knear = torch.gather(
+        positions, -2, nearest.unsqueeze(-1).expand(*nearest.shape, 3)
+    )
 
-    nearest_valid = neighbor_valid.any(dim=-1)
-    dxk = nearest_position - positions
-    d2xk = torch.sum(dxk * dxk, dim=-1)
-    safe_d2xk = torch.where(nearest_valid, d2xk, torch.ones_like(d2xk))
+    # Only pairs within the cutoff contribute. Unity distances for all other
+    # pairs avoid divisions by zero (and NaN gradients) in masked elements.
+    active = pair_mask & (r2 <= setup.cutoff.square())
+    d2xj = torch.where(active, r2, torch.ones_like(r2))  # distance hal-acc
 
-    active_pair = setup.pair_type_mask & (r2 <= setup.cutoff.square())
-    safe_d2xj = torch.where(active_pair, r2, torch.ones_like(r2))
-    rxj = torch.sqrt(safe_d2xj)
-    xy = torch.sqrt(safe_d2xk[:, None] * safe_d2xj)
+    dxk = knear - positions
+    d2xk = torch.sum(dxk * dxk, dim=-1)  # distance hal-neighbor
+    d2xk = torch.where(neighbor_mask.any(-1), d2xk, torch.ones_like(d2xk))
 
-    dkj = nearest_position[:, None, :] - positions[None, :, :]
-    d2kj = torch.sum(dkj * dkj, dim=-1)
-    cosine = (safe_d2xk[:, None] + safe_d2xj - d2kj) / xy
+    dkj = knear.unsqueeze(-2) - positions.unsqueeze(-3)
+    d2kj = torch.sum(dkj * dkj, dim=-1)  # distance acc-neighbor
 
-    r0xj = setup.atomic_radii[:, None] + setup.atomic_radii[None, :]
+    rxj = torch.sqrt(d2xj)
+    xy = torch.sqrt(d2xk.unsqueeze(-1) * d2xj)
+
+    # Lennard-Jones like potential
+    r0xj = setup.atomic_radii.unsqueeze(-1) + setup.atomic_radii.unsqueeze(-2)
     lj6 = torch.pow(r0xj / rxj, 6.0)
     lj12 = torch.pow(lj6, 2.0)
     lj = (lj12 - setup.damp * lj6) / (1.0 + lj12)
-    angle_damping = torch.pow(0.5 - 0.25 * cosine, 6.0)
-    pair_energy = torch.where(
-        active_pair,
-        lj * angle_damping * setup.xbond[:, None],
-        torch.zeros_like(lj),
+
+    # cosine of angle (base-halogen-neighbor) via rule of cosines
+    cosa = (d2xk.unsqueeze(-1) + d2xj - d2kj) / xy
+
+    # angle-dependent damping function
+    fdamp = torch.pow(0.5 - 0.25 * cosa, 6.0)
+
+    energies = torch.where(
+        active, lj * fdamp * setup.xbond.unsqueeze(-1), torch.zeros_like(lj)
     )
-    return torch.sum(pair_energy, dim=-1)
+    return torch.sum(energies, dim=-1)
+
+
+def _nearest_neighbor(neighbor_mask: Tensor, r2: Tensor) -> Tensor:
+    """
+    Index of the nearest allowed neighbor of every atom.
+
+    Parameters
+    ----------
+    neighbor_mask : Tensor
+        Allowed neighbors (shape: ``(..., nat, nat)``).
+    r2 : Tensor
+        Squared distances between all atoms (shape: ``(..., nat, nat)``).
+
+    Returns
+    -------
+    Tensor
+        Index of the nearest neighbor (shape: ``(..., nat)``). Atoms without
+        allowed neighbors get index 0.
+    """
+    masked_r2 = torch.where(neighbor_mask, r2, torch.full_like(r2, torch.inf))
+    return torch.argmin(masked_r2, dim=-1)
+
+
+def _has_no_pairs(pair_mask: Tensor) -> bool:
+    """
+    Check if there are no halogen-base pairs at all.
+
+    Under ``vmap``, the whole batch is checked. If the mask cannot be inspected
+    (e.g., while compiling), the full evaluation is used.
+    """
+    mask = unwrap_functorch_tensor(pair_mask, allow_vmap=True)
+    return mask is not None and not bool(mask.any())
 
 
 class Halogen(Classical):
-    """Representation of the halogen bond correction."""
+    """
+    Representation of the halogen bond correction.
+    """
 
     halogens: tuple[int, ...] = context(default=(17, 35, 53, 85))
+    """Atomic numbers of halogen atoms considered in correction."""
+
     bases: tuple[int, ...] = context(default=(7, 8, 15, 16))
+    """Atomic numbers of base atoms considered in correction."""
+
     damp: Tensor = child()
+    """Damping factor in Lennard-Jones like potential."""
+
     rscale: Tensor = child()
+    """Scaling factor for atomic radii."""
+
     bond_strength: Tensor = child()
+    """Halogen bond strengths for unique species."""
+
     cutoff: Tensor = child(default=xtb.DEFAULT_XB_CUTOFF)
+    """
+    Real space cutoff for halogen bonding interactions.
+
+    :default: :data:`xtb.DEFAULT_XB_CUTOFF`
+    """
 
     def _normalize(self) -> dict[str, Any]:
         updates = super()._normalize()
@@ -184,44 +282,48 @@ class Halogen(Classical):
     def get_cache(
         self, numbers: Tensor, ihelp: IndexHelper | None = None, **_: Any
     ) -> HalogenSetup:
-        """Build a fresh halogen setup for direct component calls."""
+        """
+        Store variables for energy calculation.
+
+        Parameters
+        ----------
+        numbers : Tensor
+            Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+        ihelp : IndexHelper
+            Helper class for indexing.
+
+        Returns
+        -------
+        HalogenSetup
+            Setup for the halogen bond correction.
+        """
         if ihelp is None:
-            raise ValueError("IndexHelper is required for halogen bonding.")
+            raise ValueError(
+                "IndexHelper is required for halogen bond correction."
+            )
         return setup_halogen(self, numbers, ihelp)
 
     @override
     def get_energy(
-        self,
-        positions: Tensor,
-        cache: HalogenSetup,
-        **_: Any,
+        self, positions: Tensor, cache: HalogenSetup, **_: Any
     ) -> Tensor:
-        """Evaluate through setup; a padded batch is evaluated Structure by Structure."""
+        """
+        Calculate the halogen bonding energy.
+
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        cache : HalogenSetup
+            Setup for the halogen bond correction.
+
+        Returns
+        -------
+        Tensor
+             Atomwise energy contributions from halogen bonds.
+        """
         if not isinstance(cache, HalogenSetup):
             raise TypeError(
-                f"Setup in {self.label} is not of type 'HalogenSetup'."
-            )
-        if cache.numbers.ndim > 1:
-            return pack(
-                [
-                    halogen_energy(_slice_setup(cache, batch), positions[batch])
-                    for batch in range(cache.numbers.shape[0])
-                ]
+                f"Cache in {self.label} is not of type 'HalogenSetup'."
             )
         return halogen_energy(cache, positions)
-
-
-def _slice_setup(setup: HalogenSetup, index: int) -> HalogenSetup:
-    """Select one Structure of a padded batch for the single-System kernel."""
-    return HalogenSetup(
-        numbers=setup.numbers[index],
-        xbond=setup.xbond[index],
-        atomic_radii=setup.atomic_radii[index],
-        damp=setup.damp,
-        cutoff=setup.cutoff,
-        halogen_mask=setup.halogen_mask[index],
-        base_mask=setup.base_mask[index],
-        valid_atom_mask=setup.valid_atom_mask[index],
-        pair_type_mask=setup.pair_type_mask[index],
-        neighbor_type_mask=setup.neighbor_type_mask[index],
-    )
