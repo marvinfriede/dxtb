@@ -22,7 +22,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property, wraps
 from threading import Lock, RLock
-from typing import TYPE_CHECKING, Any, Callable, Self
+from typing import TYPE_CHECKING, Any, Callable
 from weakref import WeakKeyDictionary
 
 import torch
@@ -63,7 +63,7 @@ from dxtb._src.integral.evaluation import (
 )
 from dxtb._src.param import ParamModule
 from dxtb._src.timing import timer
-from dxtb._src.typing import DD, Tensor
+from dxtb._src.typing import DD, Self, Tensor
 from dxtb._src.utils.tensors import normalize_device, unwrap_functorch_tensor
 from dxtb._src.xtb import assemble_xtb_components
 from dxtb._src.xtb import h0 as _h0
