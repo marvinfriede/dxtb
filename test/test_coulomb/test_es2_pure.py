@@ -147,11 +147,7 @@ def test_setup_builder_reverse_and_forward_transforms(
     weights = torch.linspace(
         0.2,
         1.1,
-        (
-            setup.atom_mask.shape[-1] ** 2
-            if not shell_resolved
-            else setup.shell_mask.shape[-1] ** 2
-        ),
+        setup.mask.shape[-1] ** 2,
         dtype=positions.dtype,
     ).reshape(build_es2_coulomb(setup, positions).shape)
 
@@ -289,12 +285,9 @@ def test_setup_has_only_gathered_values_and_core_bypasses_es2_cache(
     numbers, positions, _, _, setup = _es2_setup(shell_resolved=True)
     assert isinstance(setup, ES2Setup)
     assert {field.name for field in fields(setup)} == {
-        "atom_pair_mask",
-        "atom_mask",
-        "atom_hubbard",
-        "shell_pair_mask",
-        "shell_mask",
-        "shell_hubbard",
+        "pair_mask",
+        "mask",
+        "hubbard",
         "shells_to_atom",
         "gexp",
         "average",
@@ -319,8 +312,7 @@ def test_setup_has_only_gathered_values_and_core_bypasses_es2_cache(
         assert not isinstance(value, forbidden_values)
         assert field.name not in {"positions", "matrix", "coulomb"}
     assert setup.shells_to_atom is not None
-    assert setup.shell_hubbard is not None
-    assert torch.unique(setup.shell_hubbard).numel() > 1
+    assert torch.unique(setup.hubbard).numel() > 1
 
     system = Model(par=ParamModule(GFN1_XTB, dtype=positions.dtype)).setup(
         numbers

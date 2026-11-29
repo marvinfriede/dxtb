@@ -560,29 +560,18 @@ def test_calculator_reset_preserves_es2_es3_setup() -> None:
     assert es2_setup is not None and es3_setup is not None
 
     first = calc.singlepoint(positions)
-    es2_parameters = (
-        es2_setup.atom_hubbard,
-        es2_setup.shell_hubbard,
-        es2_setup.gexp,
-    )
+    es2_parameters = (es2_setup.hubbard, es2_setup.gexp)
     es3_parameters = es3_setup.hubbard_derivs
     second = calc.singlepoint(positions.clone())
 
     assert calc.system.es2_setup is es2_setup
     assert calc.system.es3_setup is es3_setup
-    assert es2_setup.atom_hubbard is es2_parameters[0]
-    assert es2_setup.shell_hubbard is es2_parameters[1]
-    assert es2_setup.gexp is es2_parameters[2]
+    assert es2_setup.hubbard is es2_parameters[0]
+    assert es2_setup.gexp is es2_parameters[1]
     assert es3_setup.hubbard_derivs is es3_parameters
     torch.testing.assert_close(first.energy, second.energy)
-    es2_hubbard = (
-        es2_setup.atom_hubbard
-        if es2_setup.atom_hubbard is not None
-        else es2_setup.shell_hubbard
-    )
-    assert es2_hubbard is not None
     setup_scalar = (
-        es2_hubbard.sum() + es2_setup.gexp + es3_setup.hubbard_derivs.sum()
+        es2_setup.hubbard.sum() + es2_setup.gexp + es3_setup.hubbard_derivs.sum()
     )
     grad_gam, grad_gam3 = torch.autograd.grad(setup_scalar, (gam, gam3))
     assert torch.isfinite(grad_gam).all()

@@ -77,10 +77,21 @@ LABEL_ES3 = "ES3"
 
 
 class ES3Setup(Node):
-    """Numbers-only parameter data for one ES3 evaluation."""
+    """
+    Numbers-dependent data of the on-site third-order electrostatics.
+
+    The energy does not depend on the geometry, so the cache
+    (:func:`build_es3_cache`) only repackages these values.
+    """
 
     hubbard_derivs: Tensor = child()
+    """
+    Hubbard derivatives of all atoms or, if shell-resolved, all shells
+    (shape: ``(..., nat)`` or ``(..., nsh)``).
+    """
+
     shell_resolved: bool = context()
+    """Whether the third-order electrostatics are shell-resolved."""
 
 
 class ES3Cache(InteractionCache):
@@ -140,7 +151,7 @@ class ES3(Interaction):
         Note
         ----
         If the :class:`.ES3` interaction is evaluated within the
-        :class:`dxtb.components. InteractionList`, ``positions`` will be
+        :class:`dxtb.components.InteractionList`, ``positions`` will be
         passed as an argument, too. Hence, it is necessary to absorb
         the ``positions`` in the signature of the function (also see
         :meth:`dxtb.components.Interaction.get_cache`).
@@ -173,7 +184,7 @@ class ES3(Interaction):
         ----------
         cache : ES3Cache
             Restart data for the interaction.
-        charges : Tensor
+        qat : Tensor
             Atomic charges of all atoms.
 
         Returns
@@ -224,9 +235,9 @@ class ES3(Interaction):
 
         Parameters
         ----------
-        qat : ES3Cache
+        cache : ES3Cache
             Restart data for the interaction.
-        charges : Tensor
+        qat : Tensor
             Atomic charges of all atoms.
 
         Returns
@@ -250,10 +261,10 @@ class ES3(Interaction):
 
         Parameters
         ----------
-        qsh : Tensor
-            Shell charges of all atoms.
         cache : ES3Cache
             Restart data for the interaction.
+        qsh : Tensor
+            Shell charges of all atoms.
 
         Returns
         -------
@@ -273,7 +284,25 @@ def setup_es3(
     *,
     shell_scale: Tensor | None = None,
 ) -> ES3Setup:
-    """Resolve ES3 parameter data to atoms or shells for one System."""
+    """
+    Gather the Hubbard derivatives of all atoms or, with ``shell_scale``, of
+    all shells.
+
+    Parameters
+    ----------
+    hubbard_derivs : Tensor
+        Hubbard derivatives of the unique elements.
+    ihelp : IndexHelper
+        Index mapping for the basis set.
+    shell_scale : Tensor | None, optional
+        Scaling factors for the s, p, and d shells (GFN2-xTB). ``None`` (the
+        default) gives atom-resolved third-order electrostatics.
+
+    Returns
+    -------
+    ES3Setup
+        Setup for the third-order electrostatics.
+    """
     if shell_scale is None:
         resolved = ihelp.spread_uspecies_to_atom(hubbard_derivs)
     else:
@@ -286,7 +315,19 @@ def setup_es3(
 
 
 def build_es3_cache(setup: ES3Setup) -> ES3Cache:
-    """Build the ES3 cache; it does not depend on the geometry."""
+    """
+    Build the ES3 cache from the setup; it does not depend on the geometry.
+
+    Parameters
+    ----------
+    setup : ES3Setup
+        Setup for the third-order electrostatics.
+
+    Returns
+    -------
+    ES3Cache
+        Cache for the third-order electrostatics.
+    """
     return ES3Cache(
         hd=setup.hubbard_derivs, shell_resolved=setup.shell_resolved
     )

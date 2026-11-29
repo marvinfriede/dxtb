@@ -19,15 +19,22 @@ Coulomb: Anisotropic second-order electrostatics (AES2)
 =======================================================
 
 This module implements the anisotropic second-order electrostatic energy
-that uses a damped multipole expansion.
+that uses a damped multipole expansion (GFN2-xTB).
+
+The numbers-dependent data is gathered once into an :class:`AES2Setup`
+(:func:`setup_aes2`). For given positions, :func:`build_aes2_cache` computes
+the coordination-number-dependent multipole damping radii and the interaction
+matrices between charges, dipoles, and quadrupoles, which the SCF contracts
+with the atomic multipole moments in every iteration.
 """
 
 from __future__ import annotations
 
 import torch
-from tad_mctc import storch
+from tad_mctc import Structure, storch
 from tad_mctc.batch import real_pairs
 from tad_mctc.exceptions import DeviceError
+from tad_mctc.ncoord import cn_gfn2
 from tad_mctc.tree import Node, child
 
 from dxtb import IndexHelper
@@ -52,23 +59,64 @@ LABEL_AES2 = "AES2"
 
 
 class AES2Setup(Node):
-    """Numbers- and parameter-derived data for one AES2 interaction."""
+    """Numbers-dependent data of the anisotropic second-order electrostatics."""
 
     numbers: Tensor = child(keep_dtype=True)
+    """Atomic numbers for all atoms in the system (shape: ``(..., nat)``)."""
+
+    # scalar parameters
+
     dmp3: Tensor = child()
+    """Damping exponent for inverse cubic contributions."""
+
     dmp5: Tensor = child()
+    """Damping exponent for inverse quintic contributions."""
+
     shift: Tensor = child()
+    """Shift for the generation of the multipolar damping radii."""
+
     kexp: Tensor = child()
+    """Exponent for the generation of the multipolar damping radii."""
+
     rmax: Tensor = child()
+    """Maximum radius for the multipolar damping radii."""
+
+    # element-wise parameters, spread to all atoms (shape: ``(..., nat)``)
+
     dkernel: Tensor = child()
+    """Kernel for on-site dipole exchange-correlation."""
+
     qkernel: Tensor = child()
+    """Kernel for on-site quadrupole exchange-correlation."""
+
     rad: Tensor = child()
+    """Base radii for the multipolar damping radii."""
+
     vcn: Tensor = child()
+    """Valence coordination number."""
+
     pair_mask: Tensor = child(keep_dtype=True)
+    """Pairs of real atoms without the diagonal (shape: ``(..., nat, nat)``)."""
 
 
 def setup_aes2(aes2: AES2, numbers: Tensor, ihelp: IndexHelper) -> AES2Setup:
-    """Resolve AES2 parameters and structural masks to atom resolution."""
+    """
+    Gather the numbers-dependent data for the interaction matrices.
+
+    Parameters
+    ----------
+    aes2 : AES2
+        Anisotropic second-order electrostatics.
+    numbers : Tensor
+        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+    ihelp : IndexHelper
+        Index mapping for the basis set.
+
+    Returns
+    -------
+    AES2Setup
+        Setup for the anisotropic second-order electrostatics.
+    """
     return AES2Setup(
         numbers=numbers,
         dmp3=aes2.dmp3.clone(),
@@ -85,17 +133,24 @@ def setup_aes2(aes2: AES2, numbers: Tensor, ihelp: IndexHelper) -> AES2Setup:
 
 
 def build_aes2_cache(setup: AES2Setup, positions: Tensor) -> AES2Cache:
-    """Build fresh geometry-dependent AES2 data from setup and positions."""
-    if positions.shape[-2:] != (setup.numbers.shape[-1], 3):
-        raise ValueError("positions must have shape (..., nat, 3).")
-    if positions.device != setup.dmp3.device:
-        raise RuntimeError("AES2 setup and positions must share a device.")
-    if positions.dtype != setup.dmp3.dtype:
-        raise RuntimeError("AES2 setup and positions must share a dtype.")
+    """
+    Build the AES2 cache (damping radii and interaction matrices) for given
+    positions.
 
-    from tad_mctc import Structure
-    from tad_mctc.ncoord import cn_gfn2
+    Parameters
+    ----------
+    setup : AES2Setup
+        Setup for the anisotropic second-order electrostatics.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
 
+    Returns
+    -------
+    AES2Cache
+        Cache for the anisotropic second-order electrostatics.
+    """
+    # The setup may hold one structure for several geometries (e.g., the
+    # conformers of a molecule), so the numbers follow the positions' shape.
     cn = cn_gfn2(
         Structure(
             numbers=setup.numbers.expand(positions.shape[:-1]),
@@ -107,27 +162,34 @@ def build_aes2_cache(setup: AES2Setup, positions: Tensor) -> AES2Cache:
     t2 = (setup.rmax - setup.rad) / (1.0 + t1)
     mrad = setup.rad + t2
     amat_sd, amat_dd, amat_sq = _build_atom_coulomb_matrix(
-        setup.numbers,
         positions,
         mrad,
         setup.dmp3,
         setup.dmp5,
         setup.pair_mask,
     )
-    nat = amat_dd.shape[-3]
-    amat_dd_2d = (
-        amat_dd.movedim(-2, -3)
-        .contiguous()
-        .reshape(*amat_dd.shape[:-4], nat * 3, nat * 3)
-    )
     return AES2Cache(
         mrad=mrad,
+        # trailing dimension broadcasts over the multipole components
         dkernel=setup.dkernel.unsqueeze(-1),
         qkernel=setup.qkernel.unsqueeze(-1),
         amat_sd=amat_sd,
         amat_dd=amat_dd,
         amat_sq=amat_sq,
-        amat_dd_2d=amat_dd_2d,
+        amat_dd_2d=_dipole_dipole_matrix(amat_dd),
+    )
+
+
+def _dipole_dipole_matrix(amat_dd: Tensor) -> Tensor:
+    """
+    Reshape the dipole-dipole interaction ``(..., nat, nat, 3, 3)`` to a
+    ``(..., 3 * nat, 3 * nat)`` matrix for matrix-vector products.
+    """
+    nat = amat_dd.shape[-3]
+    return (
+        amat_dd.movedim(-2, -3)
+        .contiguous()
+        .reshape(*amat_dd.shape[:-4], nat * 3, nat * 3)
     )
 
 
@@ -147,35 +209,39 @@ class AES2Cache(InteractionCache):
 
     amat_sd: Tensor = child()
     """
-    Interation matrix for charges and dipoles
+    Interaction matrix for charges and dipoles
     (shape: ``(..., nat, nat, 3)``).
     """
 
     amat_dd: Tensor = child()
     """
-    Interation matrix for dipoles and dipoles
+    Interaction matrix for dipoles and dipoles
     (shape: ``(..., nat, nat, 3, 3)``).
     """
 
     amat_sq: Tensor = child()
     """
-    Interation matrix for charges and quadrupoles
+    Interaction matrix for charges and quadrupoles
     (shape: ``(..., nat, nat, 6)``).
     """
 
     amat_dd_2d: Tensor | None = child(default=None)
+    """
+    ``amat_dd`` as a ``(..., 3 * nat, 3 * nat)`` matrix. ``None`` derives it
+    from ``amat_dd`` when needed.
+    """
 
 
 class AES2(Interaction):
     """
-    Isotropic second-order electrostatic energy (ES2).
+    Anisotropic second-order electrostatic energy (AES2).
     """
 
     dmp3: Tensor = child()
-    """Damping function for inverse quadratic contributions."""
+    """Damping exponent for inverse cubic contributions."""
 
     dmp5: Tensor = child()
-    """Damping function for inverse cubic contributions."""
+    """Damping exponent for inverse quintic contributions."""
 
     dkernel: Tensor = child()
     """Kernel for on-site dipole exchange-correlation."""
@@ -207,7 +273,8 @@ class AES2(Interaction):
         positions: Tensor | None = None,
         ihelp: IndexHelper | None = None,
     ) -> AES2Cache:
-        """Build fresh AES2 data for direct component calls.
+        """
+        Build the AES2 cache for direct component calls.
 
         Parameters
         ----------
@@ -222,7 +289,6 @@ class AES2(Interaction):
         -------
         AES2Cache
             Cache object for anisotropic second order electrostatics.
-
         """
         if numbers is None:
             raise ValueError("Atomic numbers are required for AES2 cache.")
@@ -232,38 +298,6 @@ class AES2(Interaction):
             raise ValueError("IndexHelper is required for AES2 cache creation.")
 
         return build_aes2_cache(setup_aes2(self, numbers, ihelp), positions)
-
-    def get_atom_coulomb_matrix(
-        self, numbers: Tensor, positions: Tensor, rad: Tensor
-    ) -> tuple[Tensor, Tensor, Tensor]:
-        """
-        Calculate the atom-resolved interaction matrices.
-
-        Parameters
-        ----------
-        numbers : Tensor
-            Atomic numbers for all atoms in the Structure (shape: ``(..., nat)``).
-        positions : Tensor
-            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-        ihelp : IndexHelper
-            Index mapping for the basis set.
-
-        Returns
-        -------
-        tuple[Tensor, Tensor, Tensor]
-            Interaction matrices for:
-            - charges and dipoles (shape: ``(..., nat, nat, 3)``),
-            - dipoles and dipoles (shape: ``(..., nat, nat, 3, 3)``),
-            - charges and quadrupoles (shape: ``(..., nat, nat, 6)``).
-        """
-        return _build_atom_coulomb_matrix(
-            numbers,
-            positions,
-            rad,
-            self.dmp3,
-            self.dmp5,
-            real_pairs(numbers, mask_diagonal=True),
-        )
 
     @override
     def get_dipole_atom_energy(
@@ -278,12 +312,12 @@ class AES2(Interaction):
 
         Parameters
         ----------
-        cache : ComponentCache
+        cache : AES2Cache
             Restart data for the interaction.
         qat : Tensor
             Atom-resolved partial charges (shape: ``(..., nat)``).
         qdp : Tensor
-            Atom-resolved shadow charges (shape: ``(..., nat, 3)``).
+            Atom-resolved dipole moments (shape: ``(..., nat, 3)``).
         qqp : Tensor
             Atom-resolved quadrupole moments (shape: ``(..., nat, 6)``).
 
@@ -305,17 +339,14 @@ class AES2(Interaction):
         dd_2d = (
             cache.amat_dd_2d
             if cache.amat_dd_2d is not None
-            else cache.amat_dd.movedim(-2, -3)
-            .contiguous()
-            .reshape(*lead, nat * 3, nat * 3)
+            else _dipole_dipole_matrix(cache.amat_dd)
         )
         vdp_dd = 0.5 * (qdp.reshape(*lead, 1, nat * 3) @ dd_2d).reshape(
             *lead, nat, 3
         )
 
         # tblite: coulomb/multipole.f90::get_kernel_energy
-        # (ke = dk * dot(qdp, qdp))
-        # Remember: cache.dkernel was unsqueezed in `get_cache`!
+        # (ke = dk * dot(qdp, qdp)); dkernel has a trailing unit dimension
         ke = (cache.dkernel * qdp * qdp).sum(dim=-1)
 
         return ke + ((vdp_sd + vdp_dd) * qdp).sum(dim=-1)
@@ -329,23 +360,23 @@ class AES2(Interaction):
         qqp: Tensor | None = None,
     ) -> Tensor:
         """
-        Calculate atom-resolved dipolar energy.
+        Calculate atom-resolved quadrupolar energy.
 
         Parameters
         ----------
-        cache : ComponentCache
+        cache : AES2Cache
             Restart data for the interaction.
         qat : Tensor
             Atom-resolved partial charges (shape: ``(..., nat)``).
         qdp : Tensor
-            Atom-resolved shadow charges (shape: ``(..., nat, 3)``).
+            Atom-resolved dipole moments (shape: ``(..., nat, 3)``).
         qqp : Tensor
             Atom-resolved quadrupole moments (shape: ``(..., nat, 6)``).
 
         Returns
         -------
         Tensor
-            Atom-resolved dipolar energy.
+            Atom-resolved quadrupolar energy.
         """
         assert qqp is not None
 
@@ -356,8 +387,8 @@ class AES2(Interaction):
         ).reshape(*lead, nat, 6)
 
         # tblite: coulomb/multipole.f90::get_kernel_energy
-        # (ke = dk * dot(qdp * scale, qdp))
-        # Remember: cache.dkernel was unsqueezed in `get_cache`!
+        # (ke = qk * dot(qqp * scale, qqp)); the off-diagonal components of
+        # the packed quadrupole count twice
         scale = qqp.new_tensor([1, 2, 1, 2, 2, 1])
         ke = (cache.qkernel * qqp * scale * qqp).sum(dim=-1)
 
@@ -376,7 +407,7 @@ class AES2(Interaction):
 
         Parameters
         ----------
-        cache : ComponentCache
+        cache : AES2Cache
             Restart data for the interaction.
         qat : Tensor
             Atom-resolved partial charges (shape: ``(..., nat)``).
@@ -418,7 +449,7 @@ class AES2(Interaction):
 
         Parameters
         ----------
-        cache : ComponentCache
+        cache : AES2Cache
             Restart data for the interaction.
         qat : Tensor
             Atom-resolved partial charges (shape: ``(..., nat)``).
@@ -430,7 +461,7 @@ class AES2(Interaction):
         Returns
         -------
         Tensor
-            Atom-resolved monopolar potential.
+            Atom-resolved dipolar potential.
         """
         assert qdp is not None
 
@@ -441,9 +472,7 @@ class AES2(Interaction):
         dd_2d = (
             cache.amat_dd_2d
             if cache.amat_dd_2d is not None
-            else cache.amat_dd.movedim(-2, -3)
-            .contiguous()
-            .reshape(*lead, nat * 3, nat * 3)
+            else _dipole_dipole_matrix(cache.amat_dd)
         )
         vdp_dd = (qdp.reshape(*lead, 1, nat * 3) @ dd_2d).reshape(*lead, nat, 3)
 
@@ -465,7 +494,7 @@ class AES2(Interaction):
 
         Parameters
         ----------
-        cache : ComponentCache
+        cache : AES2Cache
             Restart data for the interaction.
         qat : Tensor
             Atom-resolved partial charges (shape: ``(..., nat)``).
@@ -477,7 +506,7 @@ class AES2(Interaction):
         Returns
         -------
         Tensor
-            Atom-resolved monopolar potential.
+            Atom-resolved quadrupolar potential.
         """
         assert qqp is not None
 
@@ -488,20 +517,43 @@ class AES2(Interaction):
 
         # tblite: coulomb/multipole.f90::get_kernel_potential
         scale = qqp.new_tensor([1, 2, 1, 2, 2, 1])
-        kernel_pot_dp = 2 * cache.qkernel * qqp * scale
+        kernel_pot_qp = 2 * cache.qkernel * qqp * scale
 
-        return vqp + kernel_pot_dp
+        return vqp + kernel_pot_qp
 
 
 def _build_atom_coulomb_matrix(
-    numbers: Tensor,
     positions: Tensor,
     rad: Tensor,
     dmp3: Tensor,
     dmp5: Tensor,
     mask: Tensor,
 ) -> tuple[Tensor, Tensor, Tensor]:
-    """Construct atom-resolved AES2 matrices from explicit tensor inputs."""
+    """
+    Calculate the atom-resolved interaction matrices of the damped multipole
+    expansion.
+
+    Parameters
+    ----------
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+    rad : Tensor
+        Multipole damping radii of all atoms (shape: ``(..., nat)``).
+    dmp3 : Tensor
+        Damping exponent for inverse cubic contributions.
+    dmp5 : Tensor
+        Damping exponent for inverse quintic contributions.
+    mask : Tensor
+        Pairs of real atoms without the diagonal (shape: ``(..., nat, nat)``).
+
+    Returns
+    -------
+    tuple[Tensor, Tensor, Tensor]
+        Interaction matrices for:
+        - charges and dipoles (shape: ``(..., nat, nat, 3)``),
+        - dipoles and dipoles (shape: ``(..., nat, nat, 3, 3)``),
+        - charges and quadrupoles (shape: ``(..., nat, nat, 6)``).
+    """
     # Invalid atom pairs include padded atoms and the physical diagonal. Make
     # those displacement vectors nonsingular before taking a norm. Masking a
     # zero distance after ``cdist`` is too late for higher derivatives at

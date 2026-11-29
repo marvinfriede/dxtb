@@ -170,6 +170,11 @@ intentionally retired the following stateful legacy APIs:
   cache), and the setup fields ``cn_cutoff`` and ``counting_function`` are
   ``setup.model.cutoff.cn`` and ``setup.model.counting_function``. A model
   subclass changes the reference weights by overriding ``weights``.
+- The ``ES2Setup`` fields ``atom_pair_mask``/``shell_pair_mask``,
+  ``atom_mask``/``shell_mask`` and ``atom_hubbard``/``shell_hubbard``: the
+  setup holds one set (``pair_mask``, ``mask``, ``hubbard``) for the atoms or,
+  if ``shells_to_atom`` is set, the shells. ``AES2.get_atom_coulomb_matrix``
+  is removed; ``build_aes2_cache`` gives the interaction matrices.
 - Legacy SCF option and composition wrappers (``LegacySCFOptions``,
   ``strict_e6bcompat``, low-level ``scf_results`` override kwargs,
   ``LegacyCompositionResult``, ``LegacySystemRoute``, ``classify_legacy_system``):

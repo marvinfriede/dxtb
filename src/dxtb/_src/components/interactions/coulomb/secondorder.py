@@ -120,18 +120,33 @@ def _hashable_average(average: AveragingFunction) -> AveragingFunction:
 
 
 class ES2Setup(Node):
-    """Numbers-only structural and parameter data for one ES2 evaluation."""
+    """
+    Numbers-dependent data of the second-order electrostatics.
 
-    atom_pair_mask: Tensor = child(keep_dtype=True)
-    atom_mask: Tensor = child(keep_dtype=True)
-    atom_hubbard: Tensor | None = child()
-    shell_pair_mask: Tensor | None = child(keep_dtype=True)
-    shell_mask: Tensor | None = child(keep_dtype=True)
-    shell_hubbard: Tensor | None = child()
+    The Coulomb matrix is atom- or shell-resolved; all per-site fields refer to
+    atoms or shells accordingly (``nsite`` is ``nat`` or ``nsh``).
+    """
+
+    pair_mask: Tensor = child(keep_dtype=True)
+    """Pairs of real sites without the diagonal (shape: ``(..., nsite, nsite)``)."""
+
+    mask: Tensor = child(keep_dtype=True)
+    """Pairs of real sites including the diagonal (shape: ``(..., nsite, nsite)``)."""
+
+    hubbard: Tensor = child()
+    """Hubbard parameters (chemical hardnesses) of all sites (shape: ``(..., nsite)``)."""
+
     shells_to_atom: Tensor | None = child(keep_dtype=True)
+    """Atom of every shell, ``None`` if atom-resolved (shape: ``(..., nsh)``)."""
+
     gexp: Tensor = child()
+    """Exponent of the second-order Coulomb interaction."""
+
     average: AveragingFunction = context()
+    """Function to use for averaging the Hubbard parameters."""
+
     shell_resolved: bool = context()
+    """Whether the Coulomb matrix is shell-resolved."""
 
     def _normalize(self) -> dict[str, Any]:
         average = _hashable_average(self.average)
@@ -316,6 +331,22 @@ class ES2(Interaction):
     def get_monopole_atom_energy(
         self, cache: ES2Cache, qat: Tensor, **_: Any
     ) -> Tensor:
+        """
+        Calculate the atom-resolved energy. Zero if this interaction is
+        shell-resolved.
+
+        Parameters
+        ----------
+        cache : ES2Cache
+            Cache object for second order electrostatics.
+        qat : Tensor
+            Atom-resolved partial charges (shape: ``(..., nat)``).
+
+        Returns
+        -------
+        Tensor
+            Atom-resolved energy.
+        """
         return (
             0.5 * qat * self.get_monopole_atom_potential(cache, qat)
             if not cache.shell_resolved
@@ -326,6 +357,22 @@ class ES2(Interaction):
     def get_monopole_shell_energy(
         self, cache: ES2Cache, qat: Tensor, **_: Any
     ) -> Tensor:
+        """
+        Calculate the shell-resolved energy. Zero if this interaction is only
+        atom-resolved.
+
+        Parameters
+        ----------
+        cache : ES2Cache
+            Cache object for second order electrostatics.
+        qat : Tensor
+            Shell-resolved partial charges (shape: ``(..., nsh)``).
+
+        Returns
+        -------
+        Tensor
+            Shell-resolved energy.
+        """
         return (
             0.5 * qat * self.get_monopole_shell_potential(cache, qat)
             if cache.shell_resolved
@@ -549,52 +596,86 @@ def setup_es2(
     lhubbard: Tensor | None = None,
     shell_resolved: bool = True,
 ) -> ES2Setup:
-    """Gather number- and parameter-dependent ES2 data for evaluation."""
-    resolve_shells = shell_resolved and lhubbard is not None
+    """
+    Gather the numbers-dependent data for the Coulomb matrix.
+
+    Parameters
+    ----------
+    numbers : Tensor
+        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+    hubbard : Tensor
+        Hubbard parameters of the unique elements.
+    ihelp : IndexHelper
+        Index mapping for the basis set.
+    gexp : Tensor
+        Exponent of the second-order Coulomb interaction.
+    average : AveragingFunction
+        Function to use for averaging the Hubbard parameters.
+    lhubbard : Tensor | None, optional
+        Shell-resolved scaling factors for the Hubbard parameters. Required
+        for a shell-resolved Coulomb matrix.
+    shell_resolved : bool, optional
+        Whether the Coulomb matrix is shell-resolved. Defaults to ``True``.
+
+    Returns
+    -------
+    ES2Setup
+        Setup for the second-order electrostatics.
+
+    Raises
+    ------
+    ValueError
+        If a shell-resolved setup is requested without ``lhubbard``.
+    """
     if shell_resolved and lhubbard is None:
         raise ValueError("No 'lhubbard' parameters set.")
 
-    atom_pair_mask = real_pairs(numbers, mask_diagonal=True)
-    atom_mask = atom_pair_mask | torch.diag_embed(
+    # mask for real atom pairs; re-include diagonal for hardness
+    pair_mask = real_pairs(numbers, mask_diagonal=True)
+    mask = pair_mask | torch.diag_embed(
         torch.ones_like(numbers, dtype=torch.bool)
     )
 
-    if resolve_shells:
+    shells_to_atom = None
+    if shell_resolved:
         assert lhubbard is not None
         shells_to_atom = ihelp.shells_to_atom
-        shell_pair_mask = wrap_gather(atom_pair_mask, (-2, -1), shells_to_atom)
-        shell_mask = wrap_gather(atom_mask, (-2, -1), shells_to_atom)
-        shell_hubbard = ihelp.spread_ushell_to_shell(
+        pair_mask = wrap_gather(pair_mask, (-2, -1), shells_to_atom)
+        mask = wrap_gather(mask, (-2, -1), shells_to_atom)
+        hubbard = ihelp.spread_ushell_to_shell(
             lhubbard
         ) * ihelp.spread_uspecies_to_shell(hubbard)
-        atom_hubbard = None
     else:
-        shells_to_atom = None
-        shell_pair_mask = None
-        shell_mask = None
-        shell_hubbard = None
-        atom_hubbard = ihelp.spread_uspecies_to_atom(hubbard)
+        hubbard = ihelp.spread_uspecies_to_atom(hubbard)
 
-    # The setup deliberately retains only gathered tensors and structural maps,
-    # not the ES2 interaction or its cross-call geometry cache.
     return ES2Setup(
-        atom_pair_mask=atom_pair_mask,
-        atom_mask=atom_mask,
-        atom_hubbard=atom_hubbard,
-        shell_pair_mask=shell_pair_mask,
-        shell_mask=shell_mask,
-        shell_hubbard=shell_hubbard,
+        pair_mask=pair_mask,
+        mask=mask,
+        hubbard=hubbard,
         shells_to_atom=shells_to_atom,
-        # Avoid sharing mutable component-setup storage with System while
-        # retaining the autograd edge to the source parameter.
+        # the setup owns its tensors (keeping the autograd edge)
         gexp=gexp.clone(),
         average=average,
-        shell_resolved=resolve_shells,
+        shell_resolved=shell_resolved,
     )
 
 
 def build_es2_cache(setup: ES2Setup, positions: Tensor) -> ES2Cache:
-    """Build the ES2 cache (the Coulomb matrix) for the current positions."""
+    """
+    Build the ES2 cache, i.e., the Coulomb matrix, for given positions.
+
+    Parameters
+    ----------
+    setup : ES2Setup
+        Setup for the second-order electrostatics.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+
+    Returns
+    -------
+    ES2Cache
+        Cache for the second-order electrostatics.
+    """
     return ES2Cache(
         mat=build_es2_coulomb(setup, positions),
         shell_resolved=setup.shell_resolved,
@@ -603,8 +684,7 @@ def build_es2_cache(setup: ES2Setup, positions: Tensor) -> ES2Cache:
 
 def build_es2_coulomb(setup: ES2Setup, positions: Tensor) -> Tensor:
     r"""
-    Build the atom- or shell-resolved isotropic ES2 Coulomb matrix for current
-    positions.
+    Build the atom- or shell-resolved Coulomb matrix for given positions.
 
     Implements the generalized Klopman-Ohno-type damped Coulomb interaction
     (Eqs. 26 and 30 of the xTB review / GFN1-xTB & GFN2-xTB papers):
@@ -617,71 +697,41 @@ def build_es2_coulomb(setup: ES2Setup, positions: Tensor) -> Tensor:
 
     where :math:`\eta_{AB, ll'}` is the averaged chemical hardness (Hubbard
     parameter) of shells :math:`A_l` and :math:`B_{l'}`.
+
+    Parameters
+    ----------
+    setup : ES2Setup
+        Setup for the second-order electrostatics.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+
+    Returns
+    -------
+    Tensor
+        Coulomb matrix (shape: ``(..., nsite, nsite)``).
     """
     dd: DD = {"device": positions.device, "dtype": positions.dtype}
-    # eps to avoid NaN in double backward at zero off-diagonal distance
     eps = torch.tensor(torch.finfo(positions.dtype).eps, **dd)
     zero = torch.tensor(0.0, **dd)
+
     distances = storch.cdist(positions, positions, p=2)
-
-    if setup.shell_resolved:
-        if (
-            setup.shell_pair_mask is None
-            or setup.shell_mask is None
-            or setup.shell_hubbard is None
-            or setup.shells_to_atom is None
-        ):
-            raise RuntimeError("Shell-resolved ES2 setup is incomplete.")
-        shell_distances = wrap_gather(distances, (-2, -1), setup.shells_to_atom)
-
-        # all distances to the power of "gexp" (R^gexp_AB from Eq.26)
-        dist_gexp = torch.where(
-            setup.shell_pair_mask,
-            torch.pow(shell_distances + eps, setup.gexp),
-            eps,
-        )
-
-        # Eq.30: averaging function for hardnesses (Hubbard parameter)
-        avg = torch.where(
-            setup.shell_mask,
-            setup.average(setup.shell_hubbard + eps),
-            eps,
-        )
-
-        # Eq.26: Coulomb matrix
-        tmp = dist_gexp + torch.where(
-            setup.shell_mask, torch.pow(avg, -setup.gexp), eps
-        )
-        return torch.where(
-            setup.shell_mask, 1.0 / torch.pow(tmp, 1.0 / setup.gexp), zero
-        )
-
-    if setup.atom_pair_mask is None or setup.atom_mask is None:
-        raise RuntimeError("Atom-resolved ES2 setup is incomplete.")
-    if setup.atom_hubbard is None:
-        raise RuntimeError("Atom-resolved ES2 setup has no Hubbard values.")
+    if setup.shells_to_atom is not None:
+        distances = wrap_gather(distances, (-2, -1), setup.shells_to_atom)
 
     # all distances to the power of "gexp" (R^gexp_AB from Eq.26)
     dist_gexp = torch.where(
-        setup.atom_pair_mask,
+        setup.pair_mask,
+        # eps to avoid nan in double backward (negative base?)
         torch.pow(distances + eps, setup.gexp),
         eps,
     )
 
     # Eq.30: averaging function for hardnesses (Hubbard parameter)
-    avg = torch.where(
-        setup.atom_mask,
-        setup.average(setup.atom_hubbard + eps),
-        eps,
-    )
+    avg = torch.where(setup.mask, setup.average(setup.hubbard + eps), eps)
 
     # Eq.26: Coulomb matrix
-    tmp = dist_gexp + torch.where(
-        setup.atom_mask, torch.pow(avg, -setup.gexp), eps
-    )
-    return torch.where(
-        setup.atom_mask, 1.0 / torch.pow(tmp, 1.0 / setup.gexp), zero
-    )
+    tmp = dist_gexp + torch.where(setup.mask, torch.pow(avg, -setup.gexp), eps)
+    return torch.where(setup.mask, 1.0 / torch.pow(tmp, 1.0 / setup.gexp), zero)
 
 
 def new_es2(

@@ -112,36 +112,19 @@ def test_es2_core_node_layout_roundtrip_and_conversion(
     assert type(rebuilt) is ES2Setup
     assert rebuilt.average is core.average
     assert rebuilt.shell_resolved is core.shell_resolved
-    for name in (
-        "atom_pair_mask",
-        "atom_mask",
-        "atom_hubbard",
-        "shell_pair_mask",
-        "shell_mask",
-        "shell_hubbard",
-        "shells_to_atom",
-        "gexp",
-    ):
+    for name in ("pair_mask", "mask", "hubbard", "shells_to_atom", "gexp"):
         original = getattr(core, name)
         assert getattr(rebuilt, name) is original
 
-    assert core.atom_pair_mask.dtype == torch.bool
-    assert core.atom_mask.dtype == torch.bool
+    assert core.pair_mask.dtype == torch.bool
+    assert core.mask.dtype == torch.bool
     assert core.gexp.dtype == torch.float64
+    assert core.pair_mask.shape == core.mask.shape
+    assert core.mask.shape[-1] == core.hubbard.shape[-1]
     if shell_resolved:
-        assert core.atom_hubbard is None
-        assert core.shell_pair_mask is not None
-        assert core.shell_mask is not None
-        assert core.shell_hubbard is not None
         assert core.shells_to_atom is not None
-        assert core.shell_pair_mask.dtype == torch.bool
-        assert core.shell_mask.dtype == torch.bool
         assert core.shells_to_atom.dtype in (torch.int32, torch.int64)
     else:
-        assert core.atom_hubbard is not None
-        assert core.shell_pair_mask is None
-        assert core.shell_mask is None
-        assert core.shell_hubbard is None
         assert core.shells_to_atom is None
 
     assert core.gexp is legacy.gexp
@@ -382,14 +365,14 @@ def test_core_setup_stack_and_vmap_preserve_static_context() -> None:
     assert stacked_es2.average is es2.average
     assert not stacked_es2.shell_resolved
     assert not stacked_es3.shell_resolved
-    assert stacked_es2.atom_hubbard.shape[0] == 2
+    assert stacked_es2.hubbard.shape[0] == 2
     assert stacked_es3.hubbard_derivs.shape[0] == 2
 
-    mapped_es2 = vmap(lambda setup: setup.atom_hubbard.sum())(stacked_es2)
+    mapped_es2 = vmap(lambda setup: setup.hubbard.sum())(stacked_es2)
     mapped_es3 = vmap(lambda setup: setup.hubbard_derivs.sum())(stacked_es3)
     torch.testing.assert_close(
         mapped_es2,
-        torch.stack((es2.atom_hubbard.sum(), es2.atom_hubbard.sum())),
+        torch.stack((es2.hubbard.sum(), es2.hubbard.sum())),
     )
     torch.testing.assert_close(
         mapped_es3,
