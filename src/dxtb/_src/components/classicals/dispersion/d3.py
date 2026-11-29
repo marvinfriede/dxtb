@@ -19,6 +19,10 @@ Dispersion: D3
 ==============
 
 The DFT-D3 dispersion model.
+
+The numbers-dependent data is gathered once into a :class:`DispersionD3Setup`
+(:func:`setup_dispersion_d3`); :func:`dispersion_d3_energy` then evaluates the
+energy for given positions with the D3 functions of :mod:`tad_dftd`.
 """
 
 from __future__ import annotations
@@ -39,20 +43,29 @@ __all__ = [
     "DispersionD3",
     "DispersionD3Setup",
     "dispersion_d3_energy",
+    "setup_dispersion_d3",
 ]
 
+# dxtb's D3 cutoffs from before the move to tad_dftd, whose defaults differ
+# (40 bohr for the coordination number, 60/40 bohr for two-/three-body).
 _DXTB_D3_CN_CUTOFF = 25.0
 _DXTB_D3_DISPERSION_CUTOFF = 50.0
 
 
 LABEL_DISPERSIOND3 = "DispersionD3"
+"""Label for the :class:`.DispersionD3` component, coinciding with the class name."""
 
 
 class DispersionD3Setup(Node):
-    """Numbers-only values required by one D3 evaluation."""
+    """
+    Numbers-dependent data of the D3 dispersion.
+
+    The dispersion parameters (a1, a2, ...) are given in the constructor of
+    the component and copied into the setup.
+    """
 
     numbers: Tensor = child(keep_dtype=True)
-    """Atomic numbers of the dispersion component."""
+    """Atomic numbers for all atoms in the system (shape: ``(..., nat)``)."""
 
     param: dict[str, Tensor] = child()
     """Dispersion parameters."""
@@ -61,16 +74,16 @@ class DispersionD3Setup(Node):
     """Reference C6 coefficients and coordination numbers."""
 
     rcov: Tensor = child()
-    """Covalent radii of all atoms."""
+    """Covalent radii of all atoms (shape: ``(..., nat)``)."""
 
     rvdw: Tensor = child()
-    """Pairwise van der Waals radii."""
+    """Van der Waals radii of all atom pairs (shape: ``(..., nat, nat)``)."""
 
     r4r2: Tensor = child()
-    """R4/R2 ratio of all atoms."""
+    """Expectation values r4/r2 of all atoms (shape: ``(..., nat)``)."""
 
     cutoff: Tensor = child()
-    """Real-space cutoff of the coordination number."""
+    """Real space cutoff of the coordination number."""
 
     counting_function: CountingFunction = context()
     """Counting function of the coordination number."""
@@ -82,20 +95,98 @@ class DispersionD3Setup(Node):
     """Damping function of the dispersion energy."""
 
 
-def dispersion_d3_energy(
-    setup: DispersionD3Setup,
-    positions: Tensor,
-) -> Tensor:
-    """Evaluate D3 using only captured setup values and call-local geometry."""
-    # Keep the fixed atomic numbers aligned with geometry batch dimensions.
-    # The upstream AtomicC6 vmap rule expects its numbers input to carry the
-    # same mapped axis as its reference weights; without this zero-valued
-    # structural broadcast, conformer vmap can mistake the atom axis for the
-    # conformer axis (or reject the call when the dimensions differ).
+def setup_dispersion_d3(
+    dispersion: DispersionD3, numbers: Tensor, **kwargs: Any
+) -> DispersionD3Setup:
+    """
+    Gather the numbers-dependent data for the energy calculation.
+
+    Parameters
+    ----------
+    dispersion : DispersionD3
+        D3 dispersion component.
+    numbers : Tensor
+        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+    **kwargs : Any
+        Optional replacements of the defaults: ``ref`` (reference C6
+        coefficients), ``rcov``, ``rvdw``, ``r4r2``, ``cutoff`` (of the
+        coordination number), ``counting_function``, ``weighting_function``,
+        and ``damping_function``.
+
+    Returns
+    -------
+    DispersionD3Setup
+        Setup for the D3 dispersion.
+    """
+    dd = dispersion.dd
+
+    ref = kwargs.pop("ref", None)
+    if ref is None:
+        ref = d3.reference.Reference.load(**dd)
+
+    rcov = kwargs.pop("rcov", None)
+    if rcov is None:
+        rcov = radii.COV_D3(**dd)[numbers]
+
+    rvdw = kwargs.pop("rvdw", None)
+    if rvdw is None:
+        rvdw = radii.VDW_PAIRWISE(**dd)[
+            numbers.unsqueeze(-1), numbers.unsqueeze(-2)
+        ]
+
+    r4r2 = kwargs.pop("r4r2", None)
+    if r4r2 is None:
+        r4r2 = d3.data.R4R2(**dd)[numbers]
+
+    cutoff = kwargs.pop("cutoff", None)
+    if cutoff is None:
+        cutoff = torch.tensor(_DXTB_D3_CN_CUTOFF, **dd)
+
+    counting_function = kwargs.pop("counting_function", exp_count)
+    weighting_function = kwargs.pop(
+        "weighting_function", d3.model.gaussian_weight
+    )
+    damping_function = kwargs.pop(
+        "damping_function", d3.damping.rational_damping
+    )
+
+    return DispersionD3Setup(
+        numbers=numbers,
+        param={key: value.clone() for key, value in dispersion.param.items()},
+        ref=ref.to(**dd),
+        rcov=rcov.to(**dd),
+        rvdw=rvdw.to(**dd),
+        r4r2=r4r2.to(**dd),
+        cutoff=cutoff.to(**dd),
+        counting_function=counting_function,
+        weighting_function=weighting_function,
+        damping_function=damping_function,
+    )
+
+
+def dispersion_d3_energy(setup: DispersionD3Setup, positions: Tensor) -> Tensor:
+    """
+    Calculate the atomwise D3 dispersion energy.
+
+    Parameters
+    ----------
+    setup : DispersionD3Setup
+        Numbers-dependent data of the D3 dispersion.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+
+    Returns
+    -------
+    Tensor
+        Atomwise D3 dispersion energy (shape: ``(..., nat)``).
+    """
+    # The numbers get the batch dimensions of the positions by adding zeros.
+    # Under vmap, this also gives them the mapped axis, which the vmap rule of
+    # the atomic C6 coefficients requires (`expand` would not).
     numbers = setup.numbers + torch.zeros_like(
         positions[..., 0], dtype=setup.numbers.dtype
     )
-    reference = setup.ref
+
     cn = d3.ncoord.coordination_number(
         numbers,
         positions,
@@ -103,10 +194,13 @@ def dispersion_d3_energy(
         rcov=setup.rcov,
         cutoff=setup.cutoff,
     )
+
+    # C6 coefficients from the CN-weighted reference coefficients
     weights = d3.model.weight_references(
-        numbers, cn, reference, setup.weighting_function
+        numbers, cn, setup.ref, setup.weighting_function
     )
-    c6 = d3.model.atomic_c6(numbers, weights, reference)
+    c6 = d3.model.atomic_c6(numbers, weights, setup.ref)
+
     return d3.disp.dispersion(
         numbers,
         positions,
@@ -135,63 +229,22 @@ class DispersionD3(Dispersion):
         """
         Obtain cache for storage of settings.
 
-        Settings can be passed as ``kwargs``. The available optional parameters
-        are the same as in :func:`tad_dftd3.dftd3`, i.e., "ref", "rcov",
-        "rvdw", and "r4r2".
+        Settings can be passed as ``kwargs``; see :func:`setup_dispersion_d3`
+        for the available options.
 
         Parameters
         ----------
         numbers : Tensor
-            Atomic numbers for all atoms in the Structure (shape: ``(..., nat)``).
+            Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+        ihelp : IndexHelper | None, optional
+            Helper class for indexing (not used).
 
         Returns
         -------
         DispersionD3Setup
             Setup for the D3 dispersion.
         """
-        ref = kwargs.pop(
-            "ref",
-            d3.reference.Reference.load(**self.dd),
-        ).to(**self.dd)
-
-        rcov = kwargs.pop(
-            "rcov",
-            radii.COV_D3(**self.dd)[numbers],
-        ).to(**self.dd)
-
-        rvdw = kwargs.pop(
-            "rvdw",
-            radii.VDW_PAIRWISE(**self.dd)[
-                numbers.unsqueeze(-1), numbers.unsqueeze(-2)
-            ],
-        ).to(**self.dd)
-
-        r4r2 = kwargs.pop(
-            "r4r2",
-            d3.data.R4R2(**self.dd)[numbers],
-        ).to(**self.dd)
-
-        cutoff = kwargs.pop(
-            "cutoff",
-            torch.tensor(_DXTB_D3_CN_CUTOFF, **self.dd),
-        ).to(**self.dd)
-
-        cf = kwargs.pop("counting_function", exp_count)
-        wf = kwargs.pop("weighting_function", d3.model.gaussian_weight)
-        df = kwargs.pop("damping_function", d3.damping.rational_damping)
-
-        return DispersionD3Setup(
-            numbers=self.numbers.clone(),
-            param={key: value.clone() for key, value in self.param.items()},
-            ref=ref,
-            rcov=rcov,
-            rvdw=rvdw,
-            r4r2=r4r2,
-            cutoff=cutoff,
-            counting_function=cf,
-            weighting_function=wf,
-            damping_function=df,
-        )
+        return setup_dispersion_d3(self, numbers, **kwargs)
 
     @override
     def get_energy(
@@ -205,7 +258,7 @@ class DispersionD3(Dispersion):
         positions : Tensor
             Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
         cache : DispersionD3Setup
-            Numbers-only D3 setup.
+            Setup for the D3 dispersion.
 
         Returns
         -------
@@ -214,6 +267,6 @@ class DispersionD3(Dispersion):
         """
         if not isinstance(cache, DispersionD3Setup):
             raise TypeError(
-                f"Setup in {self.label} is not of type 'DispersionD3Setup'."
+                f"Cache in {self.label} is not of type 'DispersionD3Setup'."
             )
         return dispersion_d3_energy(cache, positions)

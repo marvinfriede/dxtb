@@ -178,10 +178,10 @@ def test_duplicate_canonical_d3_labels_are_rejected() -> None:
 
 
 def test_setup_schema_and_pytree_roundtrip() -> None:
-    """The D3 setup holds the component numbers and parameters as leaves."""
+    """The D3 setup holds the numbers and parameters as leaves."""
     numbers = samples["C4H5NCS"]["numbers"]
     component, setup = _setup(numbers)
-    assert torch.equal(setup.numbers, component.numbers)
+    assert setup.numbers is numbers
     assert tuple(setup.param) == tuple(component.param)
     for name, value in setup.param.items():
         assert value is not component.param[name]
@@ -201,13 +201,13 @@ def test_setup_schema_and_pytree_roundtrip() -> None:
 
 
 def test_setup_gathers_tables_from_setup_numbers() -> None:
-    """Tables follow the numbers given to ``get_cache``; kernels the component's."""
+    """The setup and its tables follow the numbers given to ``get_cache``."""
     sample = samples["C4H5NCS"]
     numbers = sample["numbers"]
     alternate_setup_numbers = numbers.roll(1)
-    component, setup = _setup(numbers, alternate_setup_numbers)
+    _, setup = _setup(numbers, alternate_setup_numbers)
 
-    assert torch.equal(setup.numbers, component.numbers)
+    assert setup.numbers is alternate_setup_numbers
     torch.testing.assert_close(
         setup.rcov, radii.COV_D3(dtype=torch.double)[alternate_setup_numbers]
     )

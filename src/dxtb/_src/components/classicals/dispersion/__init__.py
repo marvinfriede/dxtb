@@ -23,6 +23,7 @@ from .d3 import (
     DispersionD3,
     DispersionD3Setup,
     dispersion_d3_energy,
+    setup_dispersion_d3,
 )
 from .d4 import (
     DispersionD4,
