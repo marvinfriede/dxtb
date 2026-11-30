@@ -389,24 +389,19 @@ def test_calculator_rejects_field_interactions() -> None:
 
 def test_direct_model_rejects_exact_field_components() -> None:
     """Model does not store fields as Components."""
-    numbers = torch.tensor([8, 1, 1])
     field = torch.ones(3, dtype=torch.double)
     field_grad = torch.eye(3, dtype=torch.double)
     par = ParamModule(GFN1_XTB, dtype=torch.double)
 
     with pytest.raises(ValueError, match="Pass field= or field_grad="):
-        Model(
-            par=par,
-            interaction=(new_efield(field),),
-            auto_int_level=False,
-        ).setup(numbers)
+        Model(par=par, interaction=(new_efield(field),), auto_int_level=False)
 
     with pytest.raises(ValueError, match="Pass field= or field_grad="):
         Model(
             par=par,
             interaction=(new_efield_grad(field_grad),),
             auto_int_level=False,
-        ).setup(numbers)
+        )
 
 
 def test_field_subclasses_work_as_custom_interactions_and_guard_label_conflicts() -> (

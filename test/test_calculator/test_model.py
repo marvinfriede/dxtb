@@ -246,9 +246,9 @@ def test_custom_components_succeed_and_non_components_are_rejected() -> None:
         assert torch.isfinite(calc.energy(positions)).all()
 
     with pytest.raises(TypeError, match="Classical"):
-        Model(par=par, classical=(object(),)).setup(numbers)  # type: ignore[arg-type]
+        Model(par=par, classical=(object(),))  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="Interaction"):
-        Model(par=par, interaction=(object(),)).setup(numbers)  # type: ignore[arg-type]
+        Model(par=par, interaction=(object(),))  # type: ignore[arg-type]
 
 
 def test_single_system_rejects_ambiguous_labels() -> None:

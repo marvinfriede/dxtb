@@ -18,7 +18,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property, wraps
 from threading import Lock, RLock
@@ -93,6 +92,14 @@ BUILTIN_INTERACTION_TYPES = (
     GeneralizedBorn,
 )
 
+# Integral level each method's Hamiltonian needs (GFN2: multipole integrals
+# for AES2).
+_METHOD_INT_LEVEL = {
+    "gfn0": labels.INTLEVEL_HCORE,
+    "gfn1": labels.INTLEVEL_HCORE,
+    "gfn2": labels.INTLEVEL_QUADRUPOLE,
+}
+
 _CLASSICAL_KINDS: dict[type, str] = {
     _cls.DispersionD3: "d3",
     _cls.Repulsion: "repulsion",
@@ -101,17 +108,6 @@ _CLASSICAL_KINDS: dict[type, str] = {
     _cls.IES: "ies",
     _cls.Halogen: "halogen",
 }
-
-
-def _require_instances(items: Sequence[Any], cls: type, kind: str) -> None:
-    bad = [c for c in items if not isinstance(c, cls)]
-    if bad:
-        names = ", ".join(
-            f"{type(c).__module__}.{type(c).__qualname__}" for c in bad
-        )
-        raise TypeError(
-            f"All {kind} Components must inherit from {cls.__name__}; got {names}."
-        )
 
 
 def _custom_int_level(inter: Interaction) -> int:
@@ -453,6 +449,84 @@ def _make_interaction_term(
     )
 
 
+def _check_parameter_tree(
+    model: Model, tree: ModelParameterNode
+) -> dict[str, Tensor]:
+    """
+    Check that a functional parameter tree matches the ``ParamModule`` of
+    ``model``: same keys and shapes, one device, one floating dtype, and
+    unchanged integer dtypes.
+
+    Returns
+    -------
+    dict[str, Tensor]
+        Shallow copy of the tree's parameter mapping. The caller forwards this
+        copy, so the checked values are the ones used.
+    """
+    if not isinstance(tree, ModelParameterNode):
+        raise TypeError(
+            "Functional parameter tree must be a ModelParameterNode."
+        )
+    if not isinstance(tree.parameters, ModuleNode):
+        raise TypeError(
+            "Functional parameter tree parameters must be a ModuleNode."
+        )
+    if tree.parameters.module is not model.par:
+        raise ValueError(
+            "Functional parameter tree does not belong to this ParamModule."
+        )
+    if tree.config is not model.config:
+        raise ValueError(
+            "Functional parameter tree uses a different Config object."
+        )
+    if tree.auto_int_level != model.auto_int_level:
+        raise ValueError(
+            "Functional parameter tree has incompatible auto_int_level."
+        )
+
+    vals = dict(tree.parameters.params)
+    entries = (*model.par.named_parameters(), *model.par.named_buffers())
+    exp = {k: (tuple(v.shape), v.dtype) for k, v in entries}
+    if vals.keys() != exp.keys():
+        miss = sorted(exp.keys() - vals.keys())
+        unexp = sorted(vals.keys() - exp.keys())
+        raise ValueError(
+            f"Functional parameter tree keys mismatch (missing={miss}, unexpected={unexp})."
+        )
+    s_dev: torch.device | None = None
+    f_dt: torch.dtype | None = None
+    for name, val in vals.items():
+        if not isinstance(val, Tensor):
+            raise TypeError(
+                f"Functional state entry '{name}' must be a Tensor."
+            )
+        s_dev = val.device if s_dev is None else s_dev
+        if normalize_device(val.device) != normalize_device(s_dev):
+            raise ValueError(
+                "Functional parameter tree state tensors must share one device."
+            )
+        e_shp, e_dt = exp[name]
+        if tuple(val.shape) != e_shp:
+            raise ValueError(
+                f"Functional state entry '{name}' shape {tuple(val.shape)} != {e_shp}."
+            )
+        if e_dt.is_floating_point:
+            if not val.is_floating_point() or val.is_complex():
+                raise TypeError(
+                    f"Functional state entry '{name}' must have a real floating dtype."
+                )
+            f_dt = val.dtype if f_dt is None else f_dt
+            if val.dtype != f_dt:
+                raise TypeError(
+                    "Functional parameter tree floating state tensors must share one dtype."
+                )
+        elif val.dtype != e_dt:
+            raise TypeError(
+                f"Functional state entry '{name}' must preserve dtype {e_dt}."
+            )
+    return vals
+
+
 @dataclass(frozen=True, kw_only=True, eq=False)
 class Model:
     """Molecule-independent parametrization, configuration, and extra components."""
@@ -472,6 +546,26 @@ class Model:
             raise TypeError("The additional classicals must be a tuple.")
         if not isinstance(self.interaction, tuple):
             raise TypeError("The additional interactions must be a tuple.")
+        for items, cls in (
+            (self.classical, Classical),
+            (self.interaction, Interaction),
+        ):
+            bad = [c for c in items if not isinstance(c, cls)]
+            if bad:
+                names = ", ".join(
+                    f"{type(c).__module__}.{type(c).__qualname__}" for c in bad
+                )
+                raise TypeError(
+                    f"All {cls.__name__} Components must inherit from "
+                    f"{cls.__name__}; got {names}."
+                )
+        if any(
+            type(i) in (efield.ElectricField, efield_grad.ElectricFieldGrad)
+            for i in self.interaction
+        ):
+            raise ValueError(
+                "Pass field= or field_grad= instead of storing field interactions on Model."
+            )
 
     @property
     @_serialize_parameter_setup
@@ -493,69 +587,7 @@ class Model:
         dd: DD | None = None,
     ) -> System:
         """Build a 1D ``System`` while substituted parameter leaves are active."""
-        if not isinstance(parameter_tree, ModelParameterNode):
-            raise TypeError(
-                "Functional parameter tree must be a ModelParameterNode."
-            )
-        if not isinstance(parameter_tree.parameters, ModuleNode):
-            raise TypeError(
-                "Functional parameter tree parameters must be a ModuleNode."
-            )
-        if parameter_tree.parameters.module is not self.par:
-            raise ValueError(
-                "Functional parameter tree does not belong to this ParamModule."
-            )
-        if parameter_tree.config is not self.config:
-            raise ValueError(
-                "Functional parameter tree uses a different Config object."
-            )
-        if parameter_tree.auto_int_level != self.auto_int_level:
-            raise ValueError(
-                "Functional parameter tree has incompatible auto_int_level."
-            )
-
-        vals = dict(parameter_tree.parameters.params)
-        entries = (*self.par.named_parameters(), *self.par.named_buffers())
-        exp = {k: (tuple(v.shape), v.dtype) for k, v in entries}
-        if set(vals) != set(exp):
-            miss, unexp = sorted(set(exp) - set(vals)), sorted(
-                set(vals) - set(exp)
-            )
-            raise ValueError(
-                f"Functional parameter tree keys mismatch (missing={miss}, unexpected={unexp})."
-            )
-        s_dev: torch.device | None = None
-        f_dt: torch.dtype | None = None
-        for name, val in vals.items():
-            if not isinstance(val, Tensor):
-                raise TypeError(
-                    f"Functional state entry '{name}' must be a Tensor."
-                )
-            s_dev = val.device if s_dev is None else s_dev
-            if normalize_device(val.device) != normalize_device(s_dev):
-                raise ValueError(
-                    "Functional parameter tree state tensors must share one device."
-                )
-            e_shp, e_dt = exp[name]
-            if tuple(val.shape) != e_shp:
-                raise ValueError(
-                    f"Functional state entry '{name}' shape {tuple(val.shape)} != {e_shp}."
-                )
-            if e_dt.is_floating_point:
-                if not val.is_floating_point() or val.is_complex():
-                    raise TypeError(
-                        f"Functional state entry '{name}' must have a real floating dtype."
-                    )
-                f_dt = val.dtype if f_dt is None else f_dt
-                if val.dtype != f_dt:
-                    raise TypeError(
-                        "Functional parameter tree floating state tensors must share one dtype."
-                    )
-            elif val.dtype != e_dt:
-                raise TypeError(
-                    f"Functional state entry '{name}' must preserve dtype {e_dt}."
-                )
-
+        vals = _check_parameter_tree(self, parameter_tree)
         state = {f"par.{k}": v for k, v in vals.items()}
         kw = {"batch_mode": batch_mode, "dd": dd}
         return torch.func.functional_call(
@@ -628,34 +660,13 @@ class Model:
         exc = set(config.exclude)
         numbers = numbers.clone()
 
-        if (
-            self.auto_int_level
-            and par.meta is not None
-            and par.meta.name is not None
-        ):
-            mname = par.meta.name.casefold()
-            if "gfn0" in mname or "gfn1" in mname:
-                config = _with_int_level(
-                    config, max(labels.INTLEVEL_HCORE, config.ints.level)
-                )
-            elif "gfn2" in mname:
-                config = _with_int_level(
-                    config, max(labels.INTLEVEL_QUADRUPOLE, config.ints.level)
-                )
+        if self.auto_int_level and not par.is_none("meta.name"):
+            level = _METHOD_INT_LEVEL[_xtb.get_method(par)]
+            config = _with_int_level(config, max(level, config.ints.level))
 
         ihelp = IndexHelper.from_numbers(numbers, par, batch_mode=0)
 
         OutputHandler.write_stdout_nf(" - Interactions      ... ", v=4)
-        _require_instances(self.interaction, Interaction, "Interaction")
-        if any(
-            type(i) in (efield.ElectricField, efield_grad.ElectricFieldGrad)
-            for i in self.interaction
-        ):
-            raise ValueError(
-                "Pass field= or field_grad= instead of storing field interactions on Model."
-            )
-        _require_instances(self.classical, Classical, "Classical")
-
         builtin_cls, builtin_int = assemble_xtb_components(
             numbers, par, exclude=exc, dd=rdd
         )
@@ -663,7 +674,6 @@ class Model:
             c.to(device=dev, dtype=rdd["dtype"]) for c in self.interaction
         )
         interactions = InteractionList(*builtin_int, *extra_int)
-        _require_instances(interactions.components, Interaction, "Interaction")
         validate_unique_interaction_labels(interactions.components)
 
         ic = interactions.components
@@ -706,7 +716,6 @@ class Model:
             for c in {id(c): c for c in self.classical}.values()
         )
         classicals = ClassicalList(*builtin_cls, *extra_cls)
-        _require_instances(classicals.components, Classical, "Classical")
 
         seen: dict[str, Classical] = {}
         for comp in classicals.components:
@@ -715,13 +724,8 @@ class Model:
                     f"Distinct classical contributions share label '{comp.label}'."
                 )
             seen[comp.label] = comp
-        singletons = (
-            _cls.Repulsion,
-            _cls.ShortRangeBond,
-            _cls.IES,
-            _cls.Halogen,
-            _cls.DispersionD4,
-        )
+        # Every built-in classical except D3 has one setup per System.
+        singletons = (t for t in _CLASSICAL_KINDS if t is not _cls.DispersionD3)
         for cls_type in singletons:
             if sum(type(c) is cls_type for c in classicals.components) > 1:
                 raise ValueError(

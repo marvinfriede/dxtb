@@ -1217,12 +1217,5 @@ def test_functional_setup_preserves_custom_classical_component() -> None:
     (grad,) = torch.autograd.grad(energy, changed_h0)
     assert torch.isfinite(grad).all()
 
-    invalid_model = Model(
-        par=par,
-        config=Config.create(
-            method=labels.GFN1_XTB, int_driver=labels.INTDRIVER_PYTORCH
-        ),
-        classical=(object(),),  # type: ignore[arg-type]
-    )
     with pytest.raises(TypeError, match="Classical"):
-        invalid_model.setup_functional(numbers, invalid_model.parameter_tree)
+        Model(par=par, classical=(object(),))  # type: ignore[arg-type]
