@@ -41,23 +41,6 @@ from dxtb._src.components.interactions import InteractionListCache
 from dxtb._src.components.interactions.base import (
     validate_unique_interaction_labels,
 )
-from dxtb._src.components.interactions.coulomb.multipole import (
-    AES2Setup,
-    build_aes2_cache,
-)
-from dxtb._src.components.interactions.coulomb.secondorder import (
-    ES2Setup,
-    build_es2_cache,
-)
-from dxtb._src.components.interactions.coulomb.thirdorder import (
-    ES3Setup,
-    build_es3_cache,
-)
-from dxtb._src.components.interactions.dispersion.d4sc import (
-    DispersionD4SCSetup,
-    build_d4sc_cache,
-    build_d4sc_energy_cache,
-)
 from dxtb._src.components.interactions.field.efield import (
     LABEL_EFIELD,
     ElectricField,
@@ -67,10 +50,6 @@ from dxtb._src.components.interactions.field.efieldgrad import (
     LABEL_EFIELD_GRAD,
     ElectricFieldGrad,
     build_electric_field_grad_cache,
-)
-from dxtb._src.components.interactions.solvation.alpb import (
-    GeneralizedBornSetup,
-    build_generalized_born_cache,
 )
 from dxtb._src.constants import defaults
 from dxtb._src.integral.container import IntegralMatrices
@@ -115,24 +94,6 @@ def _evaluate_classical_descriptor(
     raise RuntimeError(f"Unknown classical term kind '{k}'.")
 
 
-def _builtin_cache(
-    setup: Any, positions: Tensor, *, energy_only: bool = False
-) -> Any:
-    if isinstance(setup, ES2Setup):
-        return build_es2_cache(setup, positions)
-    if isinstance(setup, ES3Setup):
-        return build_es3_cache(setup)
-    if isinstance(setup, AES2Setup):
-        return build_aes2_cache(setup, positions)
-    if isinstance(setup, DispersionD4SCSetup):
-        if energy_only:
-            return build_d4sc_energy_cache(setup, positions)
-        return build_d4sc_cache(setup, positions)
-    if isinstance(setup, GeneralizedBornSetup):
-        return build_generalized_born_cache(setup, positions)
-    raise TypeError(f"Unsupported built-in interaction setup {type(setup)}.")
-
-
 def _custom_cache(sys: System, comp: Any, pos: Tensor) -> Any:
     cache = comp.get_cache(numbers=sys.numbers, positions=pos, ihelp=sys.ihelp)
     validate_custom_cache(comp, cache)
@@ -150,8 +111,8 @@ def _interaction_cache(
         term = next(
             (t for t in system.interaction_terms if t.component is inter), None
         )
-        if term is not None and term.kind != "custom":
-            cache[inter.label] = _builtin_cache(term.setup, positions)
+        if term is not None and term.setup is not None:
+            cache[inter.label] = inter.build_cache(term.setup, positions)
         elif type(inter) is ElectricField:
             cache[inter.label] = build_electric_field_cache(
                 positions, inter.field
@@ -176,8 +137,8 @@ def _build_entries(
     out: list[InteractionEntry] = []
     for t in sys.interaction_terms:
         c = (
-            _builtin_cache(t.setup, pos, energy_only=energy_only)
-            if t.kind != "custom"
+            t.component.build_cache(t.setup, pos, energy_only=energy_only)
+            if t.setup is not None
             else _custom_cache(sys, t.component, pos)
         )
         out.append(InteractionEntry(component=t.component, cache=c))

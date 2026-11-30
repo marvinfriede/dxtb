@@ -578,7 +578,60 @@ class DispersionD4SC(Interaction):
             )
         if positions is None:
             raise ValueError("Positions are required for D4SC data.")
-        return build_d4sc_cache(setup_d4sc(self, numbers), positions)
+        return self.build_cache(self.get_setup(numbers, ihelp), positions)
+
+    @override
+    def get_setup(
+        self, numbers: Tensor, ihelp: IndexHelper | None = None
+    ) -> DispersionD4SCSetup:
+        """
+        Build the D4SC setup, i.e., the data that depends only on the atomic
+        numbers.
+
+        Parameters
+        ----------
+        numbers : Tensor
+            Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+        ihelp : IndexHelper | None, optional
+            Index mapping for the basis set. Not used.
+
+        Returns
+        -------
+        DispersionD4SCSetup
+            Setup of the interaction.
+        """
+        return setup_d4sc(self, numbers)
+
+    @override
+    def build_cache(
+        self,
+        setup: DispersionD4SCSetup,
+        positions: Tensor | None,
+        *,
+        energy_only: bool = False,
+    ) -> DispersionD4SCCache:
+        """
+        Build the D4SC cache for one geometry.
+
+        Parameters
+        ----------
+        setup : DispersionD4SCSetup
+            Setup from :meth:`get_setup`.
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        energy_only : bool, optional
+            Build only the data the energy needs (see
+            :func:`build_d4sc_energy_cache`). Defaults to ``False``.
+
+        Returns
+        -------
+        DispersionD4SCCache
+            Restart data for the interaction.
+        """
+        assert positions is not None
+        if energy_only:
+            return build_d4sc_energy_cache(setup, positions)
+        return build_d4sc_cache(setup, positions)
 
     @override
     def get_monopole_atom_energy(

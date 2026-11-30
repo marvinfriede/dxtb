@@ -46,16 +46,10 @@ from dxtb._src.components.interactions import coulomb as _coul
 from dxtb._src.components.interactions.base import (
     validate_unique_interaction_labels,
 )
-from dxtb._src.components.interactions.dispersion import (
-    DispersionD4SC,
-    setup_d4sc,
-)
+from dxtb._src.components.interactions.dispersion import DispersionD4SC
 from dxtb._src.components.interactions.field import efield
 from dxtb._src.components.interactions.field import efieldgrad as efield_grad
-from dxtb._src.components.interactions.solvation.alpb import (
-    GeneralizedBorn,
-    setup_generalized_born,
-)
+from dxtb._src.components.interactions.solvation.alpb import GeneralizedBorn
 from dxtb._src.constants import defaults
 from dxtb._src.integral.evaluation import (
     IntegralSetup,
@@ -89,6 +83,14 @@ _METHOD_INT_LEVEL = {
     "gfn0": labels.INTLEVEL_HCORE,
     "gfn1": labels.INTLEVEL_HCORE,
     "gfn2": labels.INTLEVEL_QUADRUPOLE,
+}
+
+_INTERACTION_KINDS: dict[type, str] = {
+    _coul.ES2: "es2",
+    _coul.ES3: "es3",
+    _coul.AES2: "aes2",
+    DispersionD4SC: "d4sc",
+    GeneralizedBorn: "generalized_born",
 }
 
 _CLASSICAL_KINDS: dict[type, str] = {
@@ -412,35 +414,6 @@ class System(Node):
     raman = _func_method("system_raman", "Calculate Raman spectrum.")
 
 
-def _make_interaction_term(
-    inter: Interaction, numbers: Tensor, ihelp: IndexHelper
-) -> InteractionTermDescriptor:
-    if type(inter) is _coul.ES2:
-        kw = {
-            "lhubbard": inter.lhubbard,
-            "gexp": inter.gexp,
-            "average": inter.average,
-            "shell_resolved": inter.shell_resolved,
-        }
-        s, k = _coul.setup_es2(numbers, inter.hubbard, ihelp, **kw), "es2"
-    elif type(inter) is _coul.ES3:
-        s = _coul.setup_es3(
-            inter.hubbard_derivs, ihelp, shell_scale=inter.shell_scale
-        )
-        k = "es3"
-    elif type(inter) is _coul.AES2:
-        s, k = _coul.setup_aes2(inter, numbers, ihelp), "aes2"
-    elif type(inter) is DispersionD4SC:
-        s, k = setup_d4sc(inter, numbers), "d4sc"
-    elif type(inter) is GeneralizedBorn:
-        s, k = setup_generalized_born(inter, numbers), "generalized_born"
-    else:
-        s, k = None, "custom"
-    return InteractionTermDescriptor(
-        component=inter, setup=s, kind=k, label=inter.label
-    )
-
-
 def _check_parameter_tree(
     model: Model, tree: ModelParameterNode
 ) -> dict[str, Tensor]:
@@ -682,8 +655,21 @@ class Model:
         if req > config.ints.level:
             config = replace(config, ints=replace(config.ints, level=req))
 
+        # Built-in interactions (exact type) build their setup once here; a
+        # custom interaction, including a subclass of a built-in, builds its
+        # cache for each geometry with its own `get_cache`.
         int_terms = tuple(
-            _make_interaction_term(inter, numbers, ihelp) for inter in ic
+            InteractionTermDescriptor(
+                component=i,
+                setup=(
+                    i.get_setup(numbers, ihelp)
+                    if type(i) in _INTERACTION_KINDS
+                    else None
+                ),
+                kind=_INTERACTION_KINDS.get(type(i), "custom"),
+                label=i.label,
+            )
+            for i in ic
         )
         OutputHandler.write_stdout("done", v=4)
 

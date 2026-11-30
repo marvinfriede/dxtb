@@ -168,6 +168,67 @@ class Interaction(Component):
         """
         return InteractionCache()
 
+    def get_setup(self, numbers: Tensor, ihelp: IndexHelper) -> Any:
+        """
+        Build the setup of the interaction, i.e., the data that depends only
+        on the atomic numbers.
+
+        The built-in interactions implement this method together with
+        :meth:`build_cache`. A :class:`~dxtb.calculators.System` builds the
+        setup once and the cache for each geometry from it. Here, the
+        interaction has no setup, and its cache is built with
+        :meth:`get_cache` for each geometry.
+
+        Parameters
+        ----------
+        numbers : Tensor
+            Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+        ihelp : IndexHelper
+            Index mapping for the basis set.
+
+        Returns
+        -------
+        Any
+            Setup of the interaction, or ``None``.
+        """
+        return None
+
+    def build_cache(
+        self,
+        setup: Any,
+        positions: Tensor | None,
+        *,
+        energy_only: bool = False,
+    ) -> InteractionCache:
+        """
+        Build the cache for one geometry from the setup of :meth:`get_setup`.
+
+        Parameters
+        ----------
+        setup : Any
+            Setup of the interaction from :meth:`get_setup`.
+        positions : Tensor | None
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        energy_only : bool, optional
+            Whether the cache is only used for energies (no potentials).
+            Interactions may then skip data that only potentials need.
+            Defaults to ``False``.
+
+        Returns
+        -------
+        InteractionCache
+            Restart data for the interaction.
+
+        Raises
+        ------
+        NotImplementedError
+            The interaction has no setup (see :meth:`get_setup`).
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} has no setup; build its cache with "
+            "get_cache."
+        )
+
     @final
     def get_potential(
         self,

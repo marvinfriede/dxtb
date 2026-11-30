@@ -429,9 +429,54 @@ class GeneralizedBorn(Interaction):
         if positions is None:
             raise ValueError("Atomic positions are required for cache.")
 
-        return build_generalized_born_cache(
-            setup_generalized_born(self, numbers), positions
-        )
+        return self.build_cache(self.get_setup(numbers, ihelp), positions)
+
+    @override
+    def get_setup(
+        self, numbers: Tensor, ihelp: IndexHelper | None = None
+    ) -> GeneralizedBornSetup:
+        """
+        Build the solvation setup, i.e., the data that depends only on the
+        atomic numbers.
+
+        Parameters
+        ----------
+        numbers : Tensor
+            Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+        ihelp : IndexHelper | None, optional
+            Index mapping for the basis set. Not used.
+
+        Returns
+        -------
+        GeneralizedBornSetup
+            Setup of the interaction.
+        """
+        return setup_generalized_born(self, numbers)
+
+    @override
+    def build_cache(
+        self,
+        setup: GeneralizedBornSetup,
+        positions: Tensor | None,
+        **_: Any,
+    ) -> GeneralizedBornCache:
+        """
+        Build the Born radii and the Born matrix for one geometry.
+
+        Parameters
+        ----------
+        setup : GeneralizedBornSetup
+            Setup from :meth:`get_setup`.
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+
+        Returns
+        -------
+        GeneralizedBornCache
+            Cache object for the solvation model.
+        """
+        assert positions is not None
+        return build_generalized_born_cache(setup, positions)
 
     @override
     def get_monopole_atom_energy(

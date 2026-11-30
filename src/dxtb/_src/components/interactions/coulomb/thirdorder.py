@@ -161,9 +161,49 @@ class ES3(Interaction):
         if ihelp is None:
             raise ValueError("IndexHelper is required for ES3 cache.")
 
-        setup = setup_es3(
+        return self.build_cache(self.get_setup(numbers, ihelp), positions)
+
+    @override
+    def get_setup(self, numbers: Tensor, ihelp: IndexHelper) -> ES3Setup:
+        """
+        Build the ES3 setup, i.e., the data that depends only on the atomic
+        numbers.
+
+        Parameters
+        ----------
+        numbers : Tensor
+            Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+        ihelp : IndexHelper
+            Index mapping for the basis set.
+
+        Returns
+        -------
+        ES3Setup
+            Setup of the interaction.
+        """
+        return setup_es3(
             self.hubbard_derivs, ihelp, shell_scale=self.shell_scale
         )
+
+    @override
+    def build_cache(
+        self, setup: ES3Setup, positions: Tensor | None, **_: Any
+    ) -> ES3Cache:
+        """
+        Build the ES3 cache. It does not depend on the geometry.
+
+        Parameters
+        ----------
+        setup : ES3Setup
+            Setup from :meth:`get_setup`.
+        positions : Tensor | None
+            Cartesian coordinates of all atoms. Not used.
+
+        Returns
+        -------
+        ES3Cache
+            Restart data for the interaction.
+        """
         return build_es3_cache(setup)
 
     @override

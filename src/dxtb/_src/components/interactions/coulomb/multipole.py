@@ -39,7 +39,7 @@ from tad_mctc.tree import Node, child
 
 from dxtb import IndexHelper
 from dxtb._src.param import Param, ParamModule, as_param_module
-from dxtb._src.typing import DD, Tensor, override
+from dxtb._src.typing import DD, Any, Tensor, override
 from dxtb._src.utils.tensors import normalize_device
 
 from ..base import Interaction, InteractionCache
@@ -297,7 +297,49 @@ class AES2(Interaction):
         if ihelp is None:
             raise ValueError("IndexHelper is required for AES2 cache creation.")
 
-        return build_aes2_cache(setup_aes2(self, numbers, ihelp), positions)
+        return self.build_cache(self.get_setup(numbers, ihelp), positions)
+
+    @override
+    def get_setup(self, numbers: Tensor, ihelp: IndexHelper) -> AES2Setup:
+        """
+        Build the AES2 setup, i.e., the data that depends only on the atomic
+        numbers.
+
+        Parameters
+        ----------
+        numbers : Tensor
+            Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+        ihelp : IndexHelper
+            Index mapping for the basis set.
+
+        Returns
+        -------
+        AES2Setup
+            Setup of the interaction.
+        """
+        return setup_aes2(self, numbers, ihelp)
+
+    @override
+    def build_cache(
+        self, setup: AES2Setup, positions: Tensor | None, **_: Any
+    ) -> AES2Cache:
+        """
+        Build the multipole interaction matrices for one geometry.
+
+        Parameters
+        ----------
+        setup : AES2Setup
+            Setup from :meth:`get_setup`.
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+
+        Returns
+        -------
+        AES2Cache
+            Cache object for anisotropic second order electrostatics.
+        """
+        assert positions is not None
+        return build_aes2_cache(setup, positions)
 
     @override
     def get_dipole_atom_energy(

@@ -255,7 +255,27 @@ class ES2(Interaction):
         if ihelp is None:
             raise ValueError("IndexHelper is required for ES2 cache creation.")
 
-        setup = setup_es2(
+        return self.build_cache(self.get_setup(numbers, ihelp), positions)
+
+    @override
+    def get_setup(self, numbers: Tensor, ihelp: IndexHelper) -> ES2Setup:
+        """
+        Build the ES2 setup, i.e., the data that depends only on the atomic
+        numbers.
+
+        Parameters
+        ----------
+        numbers : Tensor
+            Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+        ihelp : IndexHelper
+            Index mapping for the basis set.
+
+        Returns
+        -------
+        ES2Setup
+            Setup of the interaction.
+        """
+        return setup_es2(
             numbers,
             self.hubbard,
             ihelp,
@@ -264,6 +284,27 @@ class ES2(Interaction):
             average=self.average,
             shell_resolved=self.shell_resolved,
         )
+
+    @override
+    def build_cache(
+        self, setup: ES2Setup, positions: Tensor | None, **_: Any
+    ) -> ES2Cache:
+        """
+        Build the Coulomb matrix for one geometry.
+
+        Parameters
+        ----------
+        setup : ES2Setup
+            Setup from :meth:`get_setup`.
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+
+        Returns
+        -------
+        ES2Cache
+            Cache object for second order electrostatics.
+        """
+        assert positions is not None
         return build_es2_cache(setup, positions)
 
     def get_atom_coulomb_matrix(
