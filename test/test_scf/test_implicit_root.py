@@ -1289,8 +1289,8 @@ def test_no2_potential_implicit_response_matches_dense_ift_and_physical_fd(
     directions = tuple(
         (
             (p1 - p0)
-            if isinstance(p0, Tensor)
-            and isinstance(p1, Tensor)
+            if isinstance(p0, torch.Tensor)
+            and isinstance(p1, torch.Tensor)
             and p0.is_floating_point()
             and not torch.equal(p0, p1)
             else None

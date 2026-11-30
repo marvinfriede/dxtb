@@ -32,7 +32,7 @@ from dxtb._src.typing import DD
 from ..conftest import DEVICE
 from ..molecules import mols as samples
 from ..utils import get_elem_param
-from .util import garbage_collect, has_memleak_tensor
+from .util import garbage_collect, has_tensor_memory_growth
 
 slist = ["H2O", "SiH4"]
 slist_large = ["MB16_43_01"]
@@ -89,7 +89,7 @@ def execute(name: str, dtype: torch.dtype) -> None:
 
     # run garbage collector to avoid leaks across other tests
     garbage_collect()
-    leak = has_memleak_tensor(fcn)
+    leak = has_tensor_memory_growth(fcn)
     garbage_collect()
 
     assert not leak, "Memory leak detected"

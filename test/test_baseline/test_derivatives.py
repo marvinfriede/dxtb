@@ -50,6 +50,7 @@ STATUS: dict[str, dict] = (
 #   forward-mode JVP (forces, dipole_deriv, hessian), functorch implicit
 #   differentiation (dipole, forces), and reverse-mode parameter-force
 #   mixed derivatives (dforces_dparam-autograd).
+# - Forward-mode JVP through the implicit SCF for all single-system cells.
 _VALIDATED_PASSING_CELLS: frozenset[str] = frozenset(
     {
         # Dispersion parameter forward-mode JVP cells (9)
@@ -84,6 +85,43 @@ _VALIDATED_PASSING_CELLS: frozenset[str] = frozenset(
         "hessian-forward-gfn1-libcint-full-single",
         "hessian-forward-gfn1-pytorch-full-single",
         "hessian-forward-gfn2-libcint-full-single",
+        # Forward-mode JVP through the implicit SCF (36)
+        "dforces_dparam-forward-gfn1-libcint-implicit-single",
+        "dforces_dparam-forward-gfn1-pytorch-implicit-single",
+        "dforces_dparam-forward-gfn2-libcint-implicit-single",
+        "dforces_dparam-forward-gfn2-pytorch-implicit-single",
+        "dipole-forward-gfn1-libcint-implicit-single",
+        "dipole-forward-gfn1-pytorch-implicit-single",
+        "dipole-forward-gfn2-libcint-implicit-single",
+        "dipole-forward-gfn2-pytorch-implicit-single",
+        "dipole_deriv-forward-gfn1-libcint-implicit-single",
+        "dipole_deriv-forward-gfn1-pytorch-implicit-single",
+        "dipole_deriv-forward-gfn2-libcint-implicit-single",
+        "dipole_deriv-forward-gfn2-pytorch-implicit-single",
+        "forces-forward-gfn1-libcint-implicit-single",
+        "forces-forward-gfn1-pytorch-implicit-single",
+        "forces-forward-gfn2-libcint-implicit-single",
+        "forces-forward-gfn2-pytorch-implicit-single",
+        "hessian-forward-gfn1-libcint-implicit-single",
+        "hessian-forward-gfn1-pytorch-implicit-single",
+        "hessian-forward-gfn2-libcint-implicit-single",
+        "hessian-forward-gfn2-pytorch-implicit-single",
+        "hyperpolarizability-forward-gfn1-libcint-implicit-single",
+        "hyperpolarizability-forward-gfn1-pytorch-implicit-single",
+        "hyperpolarizability-forward-gfn2-libcint-implicit-single",
+        "hyperpolarizability-forward-gfn2-pytorch-implicit-single",
+        "pol_deriv-forward-gfn1-libcint-implicit-single",
+        "pol_deriv-forward-gfn1-pytorch-implicit-single",
+        "pol_deriv-forward-gfn2-libcint-implicit-single",
+        "pol_deriv-forward-gfn2-pytorch-implicit-single",
+        "polarizability-forward-gfn1-libcint-implicit-single",
+        "polarizability-forward-gfn1-pytorch-implicit-single",
+        "polarizability-forward-gfn2-libcint-implicit-single",
+        "polarizability-forward-gfn2-pytorch-implicit-single",
+        "third_order-forward-gfn1-libcint-implicit-single",
+        "third_order-forward-gfn1-pytorch-implicit-single",
+        "third_order-forward-gfn2-libcint-implicit-single",
+        "third_order-forward-gfn2-pytorch-implicit-single",
     }
 )
 
