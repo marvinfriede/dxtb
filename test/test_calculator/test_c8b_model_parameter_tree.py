@@ -245,7 +245,6 @@ def test_functional_repulsion_parameter_reaches_setup_and_energy() -> None:
     assert not hasattr(system_a, "par")
     assert system_a.integral_setup is not None
     assert system_a.integral_setup.backend is not None
-    assert system_a.index is system_a.ihelp
     assert not hasattr(system_a.integral_setup, "index")
     assert not hasattr(system_a.integral_setup.backend, "index")
     assert not torch.equal(energy_a, energy_b)
@@ -402,7 +401,6 @@ def test_integral_backend_node_matches_driver(
     backend = system.integral_setup.backend
     assert isinstance(backend, expected_type)
     assert system.integral_setup.logical_device == system.numbers.device
-    assert system.index is system.ihelp
     assert not hasattr(system.integral_setup, "index")
     assert not hasattr(backend, "index")
 
@@ -466,7 +464,6 @@ def test_no_integral_setup_keeps_backend_child_absent() -> None:
     )
     system = model.setup(torch.tensor([1, 1], dtype=torch.int64))
     assert system.integral_setup is None
-    assert system.index is system.ihelp
 
 
 def test_functional_setup_preserves_explicit_dtype_override() -> None:
@@ -486,7 +483,7 @@ def test_functional_setup_preserves_explicit_dtype_override() -> None:
         model.parameter_tree,
         dd={"device": torch.device("cpu"), "dtype": torch.float32},
     )
-    assert system.effective_dtype is torch.float32
+    assert system.dtype is torch.float32
     assert system.dd["dtype"] is torch.float32
     assert system.integral_setup is None
 
@@ -503,7 +500,7 @@ def test_functional_parameter_tree_dtype_conversion_drives_numerics() -> None:
     tree32 = tree64.to(dtype=torch.float32)
 
     system32 = model64.setup_functional(numbers, tree32)
-    assert system32.effective_dtype is torch.float32
+    assert system32.dtype is torch.float32
     assert system32.dd["dtype"] is torch.float32
     assert system32.repulsion_setup is not None
     assert system32.h0_setup is not None

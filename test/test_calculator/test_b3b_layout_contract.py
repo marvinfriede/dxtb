@@ -79,13 +79,12 @@ def test_single_system_node_ownership_and_packed_mode_rejection() -> None:
     assert isinstance(single, Node)
     assert single.batch_mode == 0
     assert not hasattr(single, "exact_core")
-    assert single.effective_dtype is torch.float64
+    assert single.dtype is torch.float64
     assert single.repulsion_setup is not None
     assert type(single.repulsion_setup).__name__ == "RepulsionSetup"
     assert single.classical_cache is not single.classical_cache
     assert single.classical_cache["Repulsion"] is single.repulsion_setup
     assert single.integral_setup is not None
-    assert single.index is single.ihelp
     assert not hasattr(single.integral_setup, "index")
     assert not hasattr(single.integral_setup.backend, "index")
     assert "ihelp" in single._child_names
@@ -174,9 +173,6 @@ def test_interaction_descriptors_feed_functional_preparation(
         ),
     ).setup(numbers)
     data = _interaction_cache(system, positions)
-    assert data.scf_kinds == {
-        term.label: term.kind for term in system.interaction_terms
-    }
     entries = tuple(
         InteractionEntry(component=comp, cache=data[comp.label])
         for comp in system.interactions.components
@@ -237,7 +233,7 @@ def test_additional_and_custom_classicals_keep_global_result_order() -> None:
     ],
     ids=["gfn0", "gfn1", "gfn2"],
 )
-def test_effective_dtype_and_calculator_type_on_empty_setup(
+def test_dtype_and_calculator_type_on_empty_setup(
     method: object, method_label: int
 ) -> None:
     """No-integral setups preserve explicit setup dtype and Calculator.type."""
@@ -252,7 +248,7 @@ def test_effective_dtype_and_calculator_type_on_empty_setup(
     )
     assert system.h0_setup is None
     assert system.integral_setup is None
-    assert system.effective_dtype is torch.float32
+    assert system.dtype is torch.float32
     positions = torch.tensor(
         [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], dtype=torch.float32
     )
@@ -269,9 +265,9 @@ def test_effective_dtype_and_calculator_type_on_empty_setup(
         dtype=torch.float64,
         auto_int_level=False,
     )
-    assert calc.system.effective_dtype is torch.float64
+    assert calc.system.dtype is torch.float64
     calc.type(torch.float32)
-    assert calc.system.effective_dtype is torch.float32
+    assert calc.system.dtype is torch.float32
     assert calc.system.singlepoint(positions).energy.dtype is torch.float32
 
 

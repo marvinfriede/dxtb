@@ -74,7 +74,6 @@ if TYPE_CHECKING:
     from dxtb._src.calculators.result import Result
 
 __all__ = [
-    "BUILTIN_CLASSICAL_TYPES",
     "BUILTIN_INTERACTION_TYPES",
     "ClassicalTermDescriptor",
     "InteractionTermDescriptor",
@@ -86,14 +85,6 @@ __all__ = [
 _PARAM_SETUP_LOCKS: WeakKeyDictionary[ParamModule, RLock] = WeakKeyDictionary()
 _PARAM_SETUP_LOCKS_GUARD = Lock()
 
-BUILTIN_CLASSICAL_TYPES = (
-    _cls.DispersionD3,
-    _cls.DispersionD4,
-    _cls.Halogen,
-    _cls.IES,
-    _cls.Repulsion,
-    _cls.ShortRangeBond,
-)
 BUILTIN_INTERACTION_TYPES = (
     _coul.AES2,
     _coul.ES2,
@@ -102,13 +93,13 @@ BUILTIN_INTERACTION_TYPES = (
     GeneralizedBorn,
 )
 
-_CLASSICAL_SPECS: dict[type, tuple[str, bool]] = {
-    _cls.DispersionD3: ("d3", False),
-    _cls.Repulsion: ("repulsion", False),
-    _cls.ShortRangeBond: ("srb", False),
-    _cls.DispersionD4: ("d4", True),
-    _cls.IES: ("ies", True),
-    _cls.Halogen: ("halogen", False),
+_CLASSICAL_KINDS: dict[type, str] = {
+    _cls.DispersionD3: "d3",
+    _cls.Repulsion: "repulsion",
+    _cls.ShortRangeBond: "srb",
+    _cls.DispersionD4: "d4",
+    _cls.IES: "ies",
+    _cls.Halogen: "halogen",
 }
 
 
@@ -178,7 +169,6 @@ class ClassicalTermDescriptor(_TermNode):
     setup: Any = child(keep_dtype=True)
     kind: str = context()
     label: str = context()
-    charge_dependent: bool = context()
 
 
 class InteractionTermDescriptor(_TermNode):
@@ -263,10 +253,6 @@ class System(Node):
             )
 
     @property
-    def index(self) -> IndexHelper:
-        return self.ihelp
-
-    @property
     def batch_mode(self) -> int:
         return 0
 
@@ -276,10 +262,6 @@ class System(Node):
             return super().dtype
         except AttributeError:
             return self._dtype
-
-    @property
-    def effective_dtype(self) -> torch.dtype:
-        return self.dtype
 
     @property
     def dd(self) -> DD:
@@ -375,16 +357,6 @@ class System(Node):
     d4sc_setup = _int_prop("d4sc", 1)
     generalized_born_interaction = _int_prop("generalized_born", 0)
     generalized_born_setup = _int_prop("generalized_born", 1)
-
-    def classical_setup(self, component: Classical) -> Any:
-        return next(
-            (
-                t.setup
-                for t in self.classical_terms
-                if t.component is component and t.kind != "custom"
-            ),
-            None,
-        )
 
     def interaction_setup(self, component: Interaction) -> Any:
         return next(
@@ -760,15 +732,15 @@ class Model:
         for comp in classicals.components:
             timer.start(comp.label, parent_uid="Classicals")
             raw_s = comp.get_cache(numbers, ihelp)
-            spec = _CLASSICAL_SPECS.get(type(comp))
-            if spec is not None:
-                c_setup, (c_kind, c_qdep) = raw_s, spec
+            c_kind = _CLASSICAL_KINDS.get(type(comp))
+            if c_kind is not None:
+                c_setup = raw_s
             else:
                 validate_custom_cache(comp, raw_s)
                 c_setup = CustomClassicalCoreSetup(
                     component=comp, cache=raw_s
                 ).to(**rdd)
-                c_kind, c_qdep = "custom", True
+                c_kind = "custom"
             timer.stop(comp.label)
             cls_terms.append(
                 ClassicalTermDescriptor(
@@ -776,7 +748,6 @@ class Model:
                     setup=c_setup,
                     kind=c_kind,
                     label=comp.label,
-                    charge_dependent=c_qdep,
                 )
             )
         OutputHandler.write_stdout("done", v=4)

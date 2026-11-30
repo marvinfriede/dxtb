@@ -248,7 +248,6 @@ def test_independent_systems_and_alternate_d4sc_setup_authority() -> None:
     alternate = _interaction(numbers)
     alt_list = InteractionList(alternate)
     alt_data = _interaction_cache(system_a, positions, alt_list)
-    assert alt_data.d4sc_setup is None
     assert alt_data[alternate.label].model is alternate.model
 
     class CustomD4SC(DispersionD4SC):
@@ -266,5 +265,4 @@ def test_independent_systems_and_alternate_d4sc_setup_authority() -> None:
     assert sub_system.d4sc_setup is None
     assert sub_system.d4sc_interaction is None
     sub_data = _interaction_cache(sub_system, positions)
-    assert sub_data.d4sc_setup is None
-    assert sub_data.scf_kinds == {}
+    assert sub_data[subclass.label].model is subclass.model

@@ -95,8 +95,6 @@ def _evaluate_classical_descriptor(
     desc: ClassicalTermDescriptor,
     pos: Tensor,
     charge: Tensor,
-    *,
-    q: Tensor | None = None,
 ) -> Tensor:
     s, k = desc.setup, desc.kind
     if k == "d3":
@@ -106,7 +104,7 @@ def _evaluate_classical_descriptor(
     if k == "srb":
         return short_range_bond_energy(s, pos)
     if k == "d4":
-        return dispersion_d4_energy(s, pos, charge, q=q)
+        return dispersion_d4_energy(s, pos, charge)
     if k == "ies":
         return ies_energy(s, pos, charge)
     if k == "halogen":
@@ -135,15 +133,6 @@ def _builtin_cache(
     raise TypeError(f"Unsupported built-in interaction setup {type(setup)}.")
 
 
-class _SystemInteractionCache(InteractionListCache):
-    def __init__(
-        self, d4sc_setup: DispersionD4SCSetup | None, scf_kinds: dict[str, str]
-    ) -> None:
-        super().__init__()
-        self.d4sc_setup = d4sc_setup
-        self.scf_kinds = scf_kinds
-
-
 def _custom_cache(sys: System, comp: Any, pos: Tensor) -> Any:
     cache = comp.get_cache(numbers=sys.numbers, positions=pos, ihelp=sys.ihelp)
     validate_custom_cache(comp, cache)
@@ -156,19 +145,12 @@ def _interaction_cache(
     """Build the caches of all interactions for one geometry."""
     ilist = system.interactions if interactions is None else interactions
     validate_unique_interaction_labels(ilist.components)
-    has_d4 = system.d4sc_interaction is not None and any(
-        i is system.d4sc_interaction for i in ilist.components
-    )
-    kinds: dict[str, str] = {}
-    cache = _SystemInteractionCache(
-        system.d4sc_setup if has_d4 else None, kinds
-    )
+    cache = InteractionListCache()
     for inter in ilist.components:
         term = next(
             (t for t in system.interaction_terms if t.component is inter), None
         )
         if term is not None and term.kind != "custom":
-            kinds[inter.label] = term.kind
             cache[inter.label] = _builtin_cache(term.setup, positions)
         elif type(inter) is ElectricField:
             cache[inter.label] = build_electric_field_cache(
