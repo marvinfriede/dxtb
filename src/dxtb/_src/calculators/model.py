@@ -73,7 +73,6 @@ if TYPE_CHECKING:
     from dxtb._src.calculators.result import Result
 
 __all__ = [
-    "BUILTIN_INTERACTION_TYPES",
     "ClassicalTermDescriptor",
     "InteractionTermDescriptor",
     "Model",
@@ -84,16 +83,8 @@ __all__ = [
 _PARAM_SETUP_LOCKS: WeakKeyDictionary[ParamModule, RLock] = WeakKeyDictionary()
 _PARAM_SETUP_LOCKS_GUARD = Lock()
 
-BUILTIN_INTERACTION_TYPES = (
-    _coul.AES2,
-    _coul.ES2,
-    _coul.ES3,
-    DispersionD4SC,
-    GeneralizedBorn,
-)
-
-# Integral level each method's Hamiltonian needs (GFN2: multipole integrals
-# for AES2).
+# Default integral level of each method. Interactions can raise it (see
+# `_required_int_level`); GFN2 keeps the multipole integrals also without AES2.
 _METHOD_INT_LEVEL = {
     "gfn0": labels.INTLEVEL_HCORE,
     "gfn1": labels.INTLEVEL_HCORE,
@@ -110,7 +101,12 @@ _CLASSICAL_KINDS: dict[type, str] = {
 }
 
 
-def _custom_int_level(inter: Interaction) -> int:
+def _required_int_level(inter: Interaction) -> int:
+    """
+    Integral level an interaction needs: quadrupole or dipole integrals if it
+    overrides the corresponding atom-resolved energy or potential of
+    :class:`Interaction`, else 0.
+    """
     cls = type(inter)
     if (
         cls.get_quadrupole_atom_potential
@@ -140,10 +136,6 @@ def _serialize_parameter_setup(fn: Callable[..., Any]) -> Callable[..., Any]:
             return fn(self, *args, **kwargs)
 
     return wrapped
-
-
-def _with_int_level(config: Config, level: int) -> Config:
-    return replace(config, ints=replace(config.ints, level=level))
 
 
 class _TermNode(Node):
@@ -660,10 +652,6 @@ class Model:
         exc = set(config.exclude)
         numbers = numbers.clone()
 
-        if self.auto_int_level and not par.is_none("meta.name"):
-            level = _METHOD_INT_LEVEL[_xtb.get_method(par)]
-            config = _with_int_level(config, max(level, config.ints.level))
-
         ihelp = IndexHelper.from_numbers(numbers, par, batch_mode=0)
 
         OutputHandler.write_stdout_nf(" - Interactions      ... ", v=4)
@@ -677,33 +665,22 @@ class Model:
         validate_unique_interaction_labels(interactions.components)
 
         ic = interactions.components
-        if any(
-            i.label == efield.LABEL_EFIELD
-            and type(i) is not efield.ElectricField
-            for i in ic
-        ):
-            config = _with_int_level(
-                config, max(labels.INTLEVEL_DIPOLE, config.ints.level)
-            )
-        if any(
-            i.label == efield_grad.LABEL_EFIELD_GRAD
-            and type(i) is not efield_grad.ElectricFieldGrad
-            for i in ic
-        ):
-            config = _with_int_level(
-                config, max(labels.INTLEVEL_QUADRUPOLE, config.ints.level)
-            )
+        # The integral level is raised (never lowered) to what the method and
+        # the interactions need.
+        req = 0
         if self.auto_int_level:
-            req = max(
-                (
-                    _custom_int_level(i)
-                    for i in ic
-                    if type(i) not in BUILTIN_INTERACTION_TYPES
-                ),
-                default=0,
-            )
-            if req > config.ints.level:
-                config = _with_int_level(config, req)
+            if not par.is_none("meta.name"):
+                req = _METHOD_INT_LEVEL[_xtb.get_method(par)]
+            req = max((req, *(_required_int_level(i) for i in ic)))
+        # A custom interaction labelled as a field takes the field's place in
+        # the SCF and needs its integrals, also without `auto_int_level`.
+        names = {i.label for i in ic}
+        if efield.LABEL_EFIELD in names:
+            req = max(req, labels.INTLEVEL_DIPOLE)
+        if efield_grad.LABEL_EFIELD_GRAD in names:
+            req = max(req, labels.INTLEVEL_QUADRUPOLE)
+        if req > config.ints.level:
+            config = replace(config, ints=replace(config.ints, level=req))
 
         int_terms = tuple(
             _make_interaction_term(inter, numbers, ihelp) for inter in ic

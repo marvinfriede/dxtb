@@ -107,6 +107,38 @@ def test_single_system_setup_does_not_use_generic_classical_cache(
     assert system.classical_cache["Repulsion"] is system.repulsion_setup
 
 
+def test_builtin_multipole_interaction_raises_integral_level() -> None:
+    """A GFN1 parametrization with GFN2's AES2 gets quadrupole integrals."""
+    hybrid = GFN1_XTB.model_copy(deep=True)
+    hybrid.multipole = GFN2_XTB.model_copy(deep=True).multipole
+    par = ParamModule(hybrid, **DD)
+    numbers = torch.tensor([8, 1, 1], device=DEVICE)
+    positions = torch.tensor(
+        [[0.0, 0.0, 0.2217], [0.0, 1.4309, -0.8868], [0.0, -1.4309, -0.8868]],
+        **DD,
+    )
+    config = Config.create(int_driver=labels.INTDRIVER_PYTORCH)
+
+    system = Model(par=par, config=config).setup(numbers)
+    assert config.ints.level == labels.INTLEVEL_HCORE
+    assert system.config.ints.level == labels.INTLEVEL_QUADRUPOLE
+
+    explicit = Model(
+        par=par,
+        config=Config.create(
+            int_driver=labels.INTDRIVER_PYTORCH,
+            int_level=labels.INTLEVEL_QUADRUPOLE,
+        ),
+        auto_int_level=False,
+    ).setup(numbers)
+    torch.testing.assert_close(
+        system.singlepoint(positions).energy,
+        explicit.singlepoint(positions).energy,
+        rtol=0,
+        atol=0,
+    )
+
+
 def test_empty_single_system_has_no_classical_cache_entries() -> None:
     """The compatibility view is empty when every classical is excluded."""
     numbers = torch.tensor([3, 1], device=DEVICE)
