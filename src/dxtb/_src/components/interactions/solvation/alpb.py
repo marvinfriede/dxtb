@@ -81,6 +81,7 @@ from ..base import Interaction, InteractionCache
 from .born import get_born_radii
 
 alpha = 0.571412
+"""Constant of the analytical linearized Poisson-Boltzmann (ALPB) model."""
 
 DEFAULT_KERNEL = "p16"
 DEFAULT_ALPB = True
@@ -167,8 +168,9 @@ def get_adet(positions: Tensor, rad: Tensor) -> Tensor:
         Electrostatic shape function.
     """
 
+    # volume-weighted center (padding atoms have zero radius and volume)
     vol = torch.pow(rad, 3)
-    center = (positions * vol.unsqueeze(-1)).sum(-2) / vol.sum(-1)
+    center = (positions * vol.unsqueeze(-1)).sum(-2) / vol.sum(-1, keepdim=True)
 
     displ = positions - center.unsqueeze(-2)
     diag = torch.pow(displ, 2).sum(-1) + 2 * torch.pow(rad, 2) / 5
@@ -198,88 +200,86 @@ class GeneralizedBornCache(InteractionCache):
     """
 
     mat: Tensor = child()
-    """Coulomb matrix."""
+    """Interaction matrix of the dielectric continuum (shape: ``(..., nat, nat)``)."""
 
 
 class GeneralizedBornSetup(Node):
-    """Static solvent configuration for one System."""
+    """Numbers-dependent data of the generalized Born solvation model."""
 
     numbers: Tensor = child(keep_dtype=True)
+    """Atomic numbers for all atoms in the system (shape: ``(..., nat)``)."""
+
     kernel: str = context()
+    """Interaction kernel (``"p16"`` or ``"still"``)."""
+
     alpbet: Tensor = child()
+    """Finite dielectric constant correction (zero without ALPB)."""
+
     keps: Tensor = child()
+    """Dielectric function."""
+
     rvdw: Tensor = child()
-    # These values may be caller tensors whose floating dtype differs from
-    # the model setup tensors; preserve them as supplied at construction.
-    born_scale: Tensor | float | int = child(keep_dtype=True)
-    born_offset: Tensor | float | int = child(keep_dtype=True)
+    """Van der Waals radii of all atoms for the Born radii integration."""
+
+    born_scale: Tensor = child()
+    """Scaling factor of the Born radii."""
+
+    born_offset: Tensor = child()
+    """Offset of the Born radii."""
+
     cutoff: Tensor = child()
-    descreening: Tensor | float | int = child(keep_dtype=True)
+    """Real space cutoff of the Born radii integration."""
+
+    descreening: Tensor = child()
+    """
+    Dielectric descreening parameters of all atoms for the Born radii
+    integration (shape: ``(..., nat)``).
+    """
+
     obc: Tensor = child()
+    """Onufriev-Bashford-Case parameters of the Born radii integration."""
+
     apply_alpb_shape_correction: bool = context()
-
-    def _normalize(self) -> dict[str, Any]:
-        device = self.keps.device
-        updates = {}
-        for name in ("born_scale", "born_offset"):
-            value = getattr(self, name)
-            moved = _normalize_born_scalar(value, device)
-            if moved is not value:
-                updates[name] = moved
-        return updates
-
-    def _convert_child(
-        self,
-        name: str,
-        value: Any,
-        device: torch.device | str | None,
-        dtype: torch.dtype | None,
-    ) -> Any:
-        if name in ("born_scale", "born_offset", "descreening") and isinstance(
-            value, Tensor
-        ):
-            target_dtype = dtype if value.is_floating_point() else None
-            return value.to(device=device, dtype=target_dtype)
-        return super()._convert_child(name, value, device, dtype)
-
-
-def _normalize_born_scalar(
-    value: Tensor | float | int, device: torch.device
-) -> Tensor | float | int:
-    """Move only supported CPU tensor scalars to the setup device."""
-    if (
-        isinstance(value, Tensor)
-        and value.ndim == 0
-        and value.device.type == "cpu"
-        and device.type != "cpu"
-    ):
-        return value.to(device=device)
-    return value
+    """Whether the ALPB shape correction is added."""
 
 
 def setup_generalized_born(
     component: GeneralizedBorn, numbers: Tensor
 ) -> GeneralizedBornSetup:
-    """Gather immutable static settings for one solvation System."""
+    """
+    Gather the numbers-dependent data for the solvation model.
+
+    Parameters
+    ----------
+    component : GeneralizedBorn
+        Generalized Born solvation model.
+    numbers : Tensor
+        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+
+    Returns
+    -------
+    GeneralizedBornSetup
+        Setup for the solvation model.
+    """
     dd = component.dd
-    rvdw = component.rvdw.clone()
-    born_scale = component.born_scale
-    born_offset = component.born_offset
-    if isinstance(born_scale, Tensor):
-        born_scale = born_scale.clone()
-    if isinstance(born_offset, Tensor):
-        born_offset = born_offset.clone()
+
+    def as_tensor(value: Tensor | float) -> Tensor:
+        # own copy on the setup's device and dtype (keeping autograd edges)
+        if isinstance(value, Tensor):
+            return value.to(**dd).clone()
+        return torch.tensor(value, **dd)
 
     return GeneralizedBornSetup(
         numbers=numbers.clone(),
         kernel=component.kernel,
         alpbet=component.alpbet.clone(),
         keps=component.keps.clone(),
-        rvdw=rvdw,
-        born_scale=born_scale,
-        born_offset=born_offset,
+        rvdw=component.rvdw.clone(),
+        born_scale=as_tensor(component.born_scale),
+        born_offset=as_tensor(component.born_offset),
+        # parameters of the Born radii integration (defaults of tblite)
         cutoff=torch.tensor(66.0, **dd),
-        descreening=0.8,
+        descreening=torch.full(numbers.shape, 0.8, **dd),
         obc=torch.tensor([1.0, 0.8, 4.85], **dd),
         apply_alpb_shape_correction=bool(component.alpbet > 0),
     )
@@ -288,7 +288,22 @@ def setup_generalized_born(
 def build_generalized_born_cache(
     setup: GeneralizedBornSetup, positions: Tensor
 ) -> GeneralizedBornCache:
-    """Build fresh geometry-dependent data for one solvation evaluation."""
+    """
+    Build the solvation cache, i.e., the Coulomb-like interaction matrix of
+    the dielectric continuum, for given positions.
+
+    Parameters
+    ----------
+    setup : GeneralizedBornSetup
+        Setup for the solvation model.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+
+    Returns
+    -------
+    GeneralizedBornCache
+        Cache for the solvation model.
+    """
     born = get_born_radii(
         setup.numbers,
         positions,
@@ -299,12 +314,15 @@ def build_generalized_born_cache(
         descreening=setup.descreening,
         obc=setup.obc,
     )
+    # pairs of real atoms (including the diagonal, i.e., the self-energy);
+    # all other pairs get a small dummy value to avoid divisions by zero
     eps = positions.new_tensor(torch.finfo(positions.dtype).eps)
     mask = real_pairs(setup.numbers, mask_diagonal=False)
     dist = torch.where(mask, storch.cdist(positions, p=2), eps)
     ab = torch.where(mask, born.unsqueeze(-1) * born.unsqueeze(-2), eps)
     mat = setup.keps * born_kernel[setup.kernel](dist, ab)
 
+    # ALPB: shape correction for a finite dielectric constant
     if setup.apply_alpb_shape_correction:
         adet = get_adet(positions, setup.rvdw)
         correction = (
@@ -396,7 +414,7 @@ class GeneralizedBorn(Interaction):
         Returns
         -------
         GeneralizedBornCache
-            Cache object for second order electrostatics.
+            Cache object for the solvation model.
 
         Note
         ----
@@ -419,6 +437,21 @@ class GeneralizedBorn(Interaction):
     def get_monopole_atom_energy(
         self, cache: GeneralizedBornCache, qat: Tensor, **_: Any
     ) -> Tensor:
+        """
+        Calculate the atom-resolved solvation energy.
+
+        Parameters
+        ----------
+        cache : GeneralizedBornCache
+            Restart data for the interaction.
+        qat : Tensor
+            Atom-resolved partial charges (shape: ``(..., nat)``).
+
+        Returns
+        -------
+        Tensor
+            Atom-resolved solvation energy.
+        """
         return 0.5 * qat * self.get_monopole_atom_potential(cache, qat)
 
     @override
@@ -429,6 +462,21 @@ class GeneralizedBorn(Interaction):
         qdp: Tensor | None = None,
         qqp: Tensor | None = None,
     ) -> Tensor:
+        """
+        Calculate the atom-resolved solvation potential.
+
+        Parameters
+        ----------
+        cache : GeneralizedBornCache
+            Restart data for the interaction.
+        qat : Tensor
+            Atom-resolved partial charges (shape: ``(..., nat)``).
+
+        Returns
+        -------
+        Tensor
+            Atom-resolved solvation potential.
+        """
         return (cache.mat @ qat.unsqueeze(-1)).squeeze(-1)
 
     # TODO: Implement gradient before using solvation in SCF

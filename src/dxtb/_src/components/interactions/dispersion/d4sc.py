@@ -33,7 +33,7 @@ element tables, and the D4 model of :mod:`tad_dftd`) is gathered once into a
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NamedTuple
 
 import torch
 from tad_mctc import Structure
@@ -93,6 +93,9 @@ def _cached_d4_reference(
     key = (ref_charges, float(ga), float(gc), normalize_device(device), dtype)
     ref = _D4_REF_CACHE.get(key)
     if ref is None:
+        # Load plain tensors even if the first call happens inside a
+        # torch.func transform or in inference mode, so that the cached
+        # reference can be reused everywhere.
         with disable_functorch(), torch.inference_mode(False):
             ref = load_d4(
                 qmod=ref_charges, ga=ga, gc=gc, device=device, dtype=dtype
@@ -101,11 +104,33 @@ def _cached_d4_reference(
     return ref
 
 
+class _ReferenceTables(NamedTuple):
+    """Reference data of the charge scaling, gathered for all atoms."""
+
+    ngw: Tensor
+    """Number of Gaussian weights of every reference (shape: ``(..., nat, nref)``)."""
+
+    refcn: Tensor
+    """Reference coordination numbers (shape: ``(..., nat, nref)``)."""
+
+    valid_ref: Tensor
+    """Mask of the references of every atom (shape: ``(..., nat, nref)``)."""
+
+    zeff_i: Tensor
+    """Effective nuclear charges (shape: ``(..., nat, 1)``)."""
+
+    gi: Tensor
+    """Chemical hardness times the charge-scaling steepness (``(..., nat, 1)``)."""
+
+    qref_eff: Tensor
+    """Effective reference charges (shape: ``(..., nat, nref)``)."""
+
+
 def _d4sc_reference_tables(
     numbers: Tensor,
     model: D4Model,
     dtype: torch.dtype,
-) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor] | None:
+) -> _ReferenceTables | None:
     """
     Gather the reference tables of the charge scaling for ``numbers``, which
     make the SCF iterations cheaper. Only the plain D4 model with scalar
@@ -134,7 +159,7 @@ def _d4sc_reference_tables(
     zeff_i = ZEFF(device=dev, dtype=dtype)[numbers].unsqueeze(-1)
     gi = (GAM(device=dev, dtype=dtype)[numbers] * model.gc).unsqueeze(-1)
     qref_eff = ref.q[numbers] + zeff_i
-    return ngw, refcn, valid_ref, zeff_i, gi, qref_eff
+    return _ReferenceTables(ngw, refcn, valid_ref, zeff_i, gi, qref_eff)
 
 
 class D4SCSetup(Node):
@@ -261,9 +286,12 @@ def _reference_weights(
 def _d4sc_cn_and_gwk(
     setup: D4SCSetup,
     positions: Tensor,
-    ref_tabs: tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor] | None,
+    tables: _ReferenceTables | None,
 ) -> tuple[Tensor, Tensor | None]:
-    """Compute D4SC coordination numbers and Gaussian reference weights."""
+    """
+    Coordination numbers and, with the precomputed reference tables, the
+    charge-independent Gaussian part of the reference weights.
+    """
     cn = coordination_number(
         setup.numbers,
         positions,
@@ -272,9 +300,9 @@ def _d4sc_cn_and_gwk(
         cutoff=setup.model.cutoff.cn,
         pair_weight=setup.pair_weight,
     )
-    if ref_tabs is None:
+    if tables is None:
         return cn, None
-    ngw, refcn, valid_ref, _, _, _ = ref_tabs
+    refcn = tables.refcn
     dcn = cn.to(torch.float64).unsqueeze(-1) - refcn.to(torch.float64)
     wf = setup.model.wf
     wf_arg = (
@@ -283,7 +311,12 @@ def _d4sc_cn_and_gwk(
         else wf
     )
     gwk = _d4_cngw(
-        dcn * dcn, wf_arg, ngw, refcn, valid_ref, orig_dtype=cn.dtype
+        dcn * dcn,
+        wf_arg,
+        tables.ngw,
+        refcn,
+        tables.valid_ref,
+        orig_dtype=cn.dtype,
     )
     return cn, gwk
 
@@ -291,14 +324,32 @@ def _d4sc_cn_and_gwk(
 def build_d4sc_cache(
     setup: D4SCSetup, positions: Tensor
 ) -> DispersionD4SCCache:
-    """Build fresh geometry-dependent D4SC data for one evaluation."""
+    """
+    Build the D4SC cache for the SCF: coordination numbers and the dispersion
+    matrix of all reference pairs.
+
+    Parameters
+    ----------
+    setup : D4SCSetup
+        Setup for the self-consistent D4 dispersion.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+
+    Returns
+    -------
+    DispersionD4SCCache
+        Cache for the self-consistent D4 dispersion.
+    """
     numbers = setup.numbers
     model = setup.model
-    ref_tabs = _d4sc_reference_tables(numbers, model, setup.rcov.dtype)
-    cn, gwk = _d4sc_cn_and_gwk(setup, positions, ref_tabs)
+    tables = _d4sc_reference_tables(numbers, model, setup.rcov.dtype)
+    cn, gwk = _d4sc_cn_and_gwk(setup, positions, tables)
+
     # tblite: disp/d4.f90::get_dispersion_matrix
-    # Multiply two-body damping with un-weighted reference C6 coefficients so
-    # charge-dependent zeta weights can be updated self-consistently in SCF.
+    # Instead of multiplying with C6 (from the charge-dependent weights), we
+    # multiply with the reference C6 coefficients that have not been
+    # multiplied with the Gaussian weights yet. The weights are then applied
+    # in every SCF iteration.
     dispmat = d4sc_dispersion_matrix(
         numbers,
         positions,
@@ -307,9 +358,9 @@ def build_d4sc_cache(
         setup.rc6,
         cutoff=d4_defaults.D4_DISP2_CUTOFF,
     )
-    disp_2d = valid_ref = zeff_i = gi = qref_eff = None
-    if ref_tabs is not None:
-        _, _, valid_ref, zeff_i, gi, qref_eff = ref_tabs
+    disp_2d = None
+    if tables is not None:
+        # (nat, nat, nref, nref) -> (nat * nref, nat * nref) for matmuls
         nat, nref = dispmat.shape[-3], dispmat.shape[-1]
         disp_2d = (
             dispmat.movedim(-2, -3)
@@ -325,53 +376,66 @@ def build_d4sc_cache(
         model=model,
         gwk=gwk,
         disp_2d=disp_2d,
-        valid_ref=valid_ref,
-        zeff_i=zeff_i,
-        gi=gi,
-        qref_eff=qref_eff,
+        **_table_fields(tables),
     )
+
+
+def _table_fields(tables: _ReferenceTables | None) -> dict[str, Tensor | None]:
+    """Cache fields of the reference tables (all ``None`` without tables)."""
+    return {
+        "valid_ref": None if tables is None else tables.valid_ref,
+        "zeff_i": None if tables is None else tables.zeff_i,
+        "gi": None if tables is None else tables.gi,
+        "qref_eff": None if tables is None else tables.qref_eff,
+    }
 
 
 def build_d4sc_energy_cache(
     setup: D4SCSetup, positions: Tensor
 ) -> DispersionD4SCCache:
-    """Build factored ``(nat, nat)`` unit-``C6`` D4SC cache for energy AD.
-
-    Why factoring ``C6`` before two-body damping accelerates ``jacrev(grad)``:
-    Contracting the geometry-independent ``(nat, nat, nref, nref)`` ``rc6``
-    table with ``(nat, nref)`` weights first yields an ``(nat, nat)`` ``C6``
-    matrix (``49x`` smaller than the 4D ``dispmat``), avoiding ``O(3*nat^3*nref^2)``
-    cotangent buffers while producing identical atom-resolved energies through
-    ``DispersionD4SC.get_energy``.
     """
-    ref_tabs = _d4sc_reference_tables(
+    Build a D4SC cache for energy derivatives (not for the SCF).
+
+    The damped two-body interactions are evaluated with unit C6 coefficients,
+    giving an ``(nat, nat)`` matrix. Contracting the reference C6
+    coefficients with the weights first and multiplying afterwards gives the
+    same energies as :func:`build_d4sc_cache`, but avoids the 49 times larger
+    ``(nat, nat, nref, nref)`` dispersion matrix in nested derivatives (e.g.,
+    ``jacrev(grad)``).
+
+    Parameters
+    ----------
+    setup : D4SCSetup
+        Setup for the self-consistent D4 dispersion.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+
+    Returns
+    -------
+    DispersionD4SCCache
+        Cache for the self-consistent D4 dispersion. Models without the
+        precomputed reference tables get the cache of :func:`build_d4sc_cache`.
+    """
+    tables = _d4sc_reference_tables(
         setup.numbers, setup.model, setup.rcov.dtype
     )
-    if ref_tabs is None:
+    if tables is None:
         return build_d4sc_cache(setup, positions)
-    _, _, valid_ref, zeff_i, gi, qref_eff = ref_tabs
-    cn, gwk = _d4sc_cn_and_gwk(setup, positions, ref_tabs)
+    cn, gwk = _d4sc_cn_and_gwk(setup, positions, tables)
     numbers = _validate_d4_numbers(setup.numbers)
-    param = setup.param
-    s6_val = (
-        0.0
-        if ("s6" in param and param["s6"] is None and param.get("rs6") is None)
-        else (d4_defaults.D4_S6 if param.get("s6") is None else param["s6"])
-    )
-    s8_val = (
-        0.0
-        if (param.get("s8") is None and param.get("rs8") is None)
-        else (d4_defaults.D4_S8 if param.get("s8") is None else param["s8"])
-    )
+
+    # parameters left out take the D4 defaults
     dparam = DampingParam.from_dict(
         {
             "a1": d4_defaults.A1,
             "a2": d4_defaults.A2,
-            **param,
-            "s6": s6_val,
-            "s8": s8_val,
+            "s6": d4_defaults.D4_S6,
+            "s8": 0.0,
+            **setup.param,
         }
     )
+
+    # unit C6: the weighted reference C6 coefficients enter in the energy
     nat = int(numbers.shape[-1])
     unit_c6 = positions.new_ones((*positions.shape[:-2], nat, nat))
     edisp_unit = _eval_dispersion2(
@@ -394,10 +458,7 @@ def build_d4sc_energy_cache(
         model=setup.model,
         gwk=gwk,
         edisp_unit=edisp_unit,
-        valid_ref=valid_ref,
-        zeff_i=zeff_i,
-        gi=gi,
-        qref_eff=qref_eff,
+        **_table_fields(tables),
     )
 
 
@@ -432,13 +493,32 @@ class DispersionD4SCCache(InteractionCache):
     model: D4Model = child()
     """D4 model of the setup."""
 
+    # Precomputed reference tables of the plain D4 model (else all ``None``),
+    # see :class:`_ReferenceTables`.
+
     gwk: Tensor | None = child(default=None)
+    """Gaussian part of the reference weights (shape: ``(..., nat, nref)``)."""
+
     disp_2d: Tensor | None = child(default=None)
+    """``dispmat`` as a ``(..., nat * nref, nat * nref)`` matrix."""
+
     edisp_unit: Tensor | None = child(default=None)
+    """
+    Damped two-body interactions with unit C6 (shape: ``(..., nat, nat)``),
+    only in the cache of :func:`build_d4sc_energy_cache`.
+    """
+
     valid_ref: Tensor | None = child(default=None, keep_dtype=True)
+    """Mask of the references of every atom."""
+
     zeff_i: Tensor | None = child(default=None)
+    """Effective nuclear charges."""
+
     gi: Tensor | None = child(default=None)
+    """Chemical hardness times the charge-scaling steepness."""
+
     qref_eff: Tensor | None = child(default=None)
+    """Effective reference charges."""
 
 
 class DispersionD4SC(Interaction):
@@ -529,6 +609,7 @@ class DispersionD4SC(Interaction):
             and cache.gi is not None
             and cache.qref_eff is not None
         ):
+            # precomputed reference tables: weights = Gaussian part * zeta(q)
             qmod_eff = qat.unsqueeze(-1) + cache.zeff_i
             z = zeta(
                 cache.model.ga,
@@ -538,18 +619,22 @@ class DispersionD4SC(Interaction):
                 mask=cache.valid_ref,
             )
             weights = cache.gwk * z
+
+            # energy cache: C6 from the weighted reference C6 coefficients
             if cache.edisp_unit is not None:
                 rw = (cache.rc6 @ weights.unsqueeze(-3).unsqueeze(-1)).squeeze(
                     -1
                 )
                 c6 = (rw * weights.unsqueeze(-2)).sum(dim=-1)
                 return 0.5 * (cache.edisp_unit * c6).sum(dim=-1)
+            # SCF cache: contract the dispersion matrix with the weights
             if cache.disp_2d is not None:
                 lead = weights.shape[:-2]
                 w_flat = weights.reshape(*lead, -1, 1)
                 v_ref = (cache.disp_2d.mT @ w_flat).reshape_as(weights)
                 return 0.5 * (v_ref * weights).sum(dim=-1)
 
+        # other models: reference weights from the model itself
         weights = _reference_weights(cache.model, cache.numbers, cache.cn, qat)
 
         return d4sc_atom_energy(cache.dispmat, weights)

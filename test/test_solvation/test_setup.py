@@ -545,60 +545,40 @@ def test_geometry_charge_and_backward_history_is_independent() -> None:
     torch.testing.assert_close(_energy(setup, pos_a, q0), first)
 
 
-def test_core_node_mixed_dtype_device_and_context_edge_cases() -> None:
-    """Core GeneralizedBorn preserves mixed dtypes, scalar device normalization, and static context."""
+def test_setup_converts_parameters_and_keeps_static_context() -> None:
+    """The setup holds parameters in its dtype; gradients reach the sources."""
     numbers, positions = _geometry()
-    scale = torch.tensor(
-        0.95, device=DEVICE, dtype=torch.float32, requires_grad=True
-    )
-    offset = torch.tensor(
-        0.08, device=DEVICE, dtype=torch.float32, requires_grad=True
-    )
-    descreening = torch.tensor(
-        [0.72, 0.74], device=DEVICE, dtype=torch.float32, requires_grad=True
-    )
-    component = _component(
-        numbers,
-        born_scale=scale,
-        born_offset=offset,
-    )
-    legacy = replace(
+    f32 = {"device": DEVICE, "dtype": torch.float32, "requires_grad": True}
+    scale = torch.tensor(0.95, **f32)
+    offset = torch.tensor(0.08, **f32)
+    descreening = torch.tensor([0.72, 0.74], **f32)
+    component = _component(numbers, born_scale=scale, born_offset=offset)
+    core = replace(
         setup_generalized_born(component, numbers),
-        descreening=descreening,
+        descreening=descreening.to(torch.float64),
     )
-    core = legacy
-    assert core.keps.dtype == torch.float64
-    assert core.born_scale.dtype == torch.float32
-    assert core.born_offset.dtype == torch.float32
-    assert core.descreening.dtype == torch.float32
-    converted = core.to(dtype=torch.float64)
-    assert converted.born_scale.dtype == torch.float64
-    assert converted.born_offset.dtype == torch.float64
-    assert converted.descreening.dtype == torch.float64
+    for name in ("keps", "born_scale", "born_offset", "descreening"):
+        assert getattr(core, name).dtype == torch.float64
+    converted = core.to(dtype=torch.float32)
+    for name in ("keps", "born_scale", "born_offset", "descreening"):
+        assert getattr(converted, name).dtype == torch.float32
     charges = torch.tensor([0.2, -0.2], **DD)
     energy = _energy(core, positions, charges)
     grads = torch.autograd.grad(energy, (scale, offset, descreening))
     assert all(torch.isfinite(g).all() and (g.abs() > 0).any() for g in grads)
+    with pytest.raises(TypeError, match="different dtypes"):
+        replace(core, born_scale=torch.tensor(1.0, dtype=torch.float32))
 
-    base_setup = setup_generalized_born(_component(numbers), numbers)
-    meta_fields = {
-        name: getattr(base_setup, name).to(device="meta")
-        for name in ("numbers", "alpbet", "keps", "rvdw", "cutoff", "obc")
-    }
-    meta_setup = replace(
-        base_setup,
-        **meta_fields,
-        born_scale=torch.tensor(0.95, device="cpu", dtype=torch.double),
-        born_offset=torch.tensor(0.08, device="cpu", dtype=torch.double),
+    meta_setup = setup_generalized_born(_component(numbers), numbers).to(
+        device="meta"
     )
-    meta_core = meta_setup
-    assert meta_core.born_scale.device.type == "meta"
-    assert meta_core.born_offset.device.type == "meta"
+    assert meta_setup.born_scale.device.type == "meta"
+    assert meta_setup.born_offset.device.type == "meta"
     with pytest.raises(RuntimeError, match="different devices"):
         replace(
-                meta_setup,
-                rvdw=torch.tensor([1.2, 1.2], device="cpu", dtype=torch.double),
-            )
+            meta_setup,
+            rvdw=torch.tensor([1.2, 1.2], device="cpu", dtype=torch.double),
+        )
 
     still_core = setup_generalized_born(_component(numbers, kernel="still"), numbers)
     no_alpb_core = setup_generalized_born(_component(numbers, alpb=False), numbers)
@@ -611,3 +591,27 @@ def test_core_node_mixed_dtype_device_and_context_edge_cases() -> None:
         .generalized_born_setup
         is None
     )
+
+
+@pytest.mark.parametrize("alpb", [True, False])
+def test_padded_batch_matches_single_structures(alpb: bool) -> None:
+    """A padded batch (with ALPB shape correction) equals single systems."""
+    from tad_mctc.batch import pack
+
+    from .samples import samples
+
+    names = ("MB16_43_01", "SiH4")
+    numbers = [samples[name]["numbers"].to(DEVICE) for name in names]
+    positions = [samples[name]["positions"].to(**DD) for name in names]
+
+    def matrix(num: Tensor, pos: Tensor) -> Tensor:
+        component = GeneralizedBorn.create(
+            num, torch.tensor(78.9, **DD), alpb=alpb, **DD
+        )
+        setup = setup_generalized_born(component, num)
+        return build_generalized_born_cache(setup, pos).mat
+
+    batch = matrix(pack(numbers), pack(positions))
+    for i, (num, pos) in enumerate(zip(numbers, positions)):
+        nat = num.shape[-1]
+        torch.testing.assert_close(batch[i, :nat, :nat], matrix(num, pos))

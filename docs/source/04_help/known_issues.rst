@@ -175,6 +175,10 @@ intentionally retired the following stateful legacy APIs:
   setup holds one set (``pair_mask``, ``mask``, ``hubbard``) for the atoms or,
   if ``shells_to_atom`` is set, the shells. ``AES2.get_atom_coulomb_matrix``
   is removed; ``build_aes2_cache`` gives the interaction matrices.
+- Mixed floating-point dtypes in ``GeneralizedBornSetup``: ``born_scale``,
+  ``born_offset`` and ``descreening`` are tensors in the setup's dtype (a
+  float or a tensor of another dtype is converted, keeping its gradient), and
+  ``descreening`` holds one value per atom.
 - Legacy SCF option and composition wrappers (``LegacySCFOptions``,
   ``strict_e6bcompat``, low-level ``scf_results`` override kwargs,
   ``LegacyCompositionResult``, ``LegacySystemRoute``, ``classify_legacy_system``):
