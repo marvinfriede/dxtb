@@ -30,6 +30,8 @@ from dxtb import GFN1_XTB, GFN2_XTB, IndexHelper, ParamModule
 from dxtb._src.calculators.model import Model
 from dxtb.config import Config
 from dxtb._src.components.interactions.coulomb import (
+    ES2,
+    ES3,
     ES2Setup,
     ES3Setup,
     build_es2_coulomb,
@@ -85,7 +87,7 @@ def _es3_setups(shell_resolved: bool):
     ihelp = IndexHelper.from_numbers(numbers, par)
     model = Model(par=par)
     system = model.setup(numbers)
-    interaction = system.es3_interaction
+    interaction = system.term(ES3).component
     assert interaction is not None
     legacy = setup_es3(
         interaction.hubbard_derivs,
@@ -248,13 +250,13 @@ def test_system_setup_owns_core_nodes_and_legacy_setup_contracts_remain() -> (
     numbers, positions = _system_inputs()
     par = ParamModule(GFN1_XTB, dtype=positions.dtype)
     system = Model(par=par).setup(numbers)
-    assert isinstance(system.es2_setup, ES2Setup)
-    assert isinstance(system.es3_setup, ES3Setup)
+    assert isinstance(system.term(ES2).setup, ES2Setup)
+    assert isinstance(system.term(ES3).setup, ES3Setup)
     assert not hasattr(system, "es2_legacy_setup")
     assert not hasattr(system, "es3_legacy_setup")
 
-    es2_interaction = system.es2_interaction
-    es3_interaction = system.es3_interaction
+    es2_interaction = system.term(ES2).component
+    es3_interaction = system.term(ES3).component
     assert es2_interaction is not None and es3_interaction is not None
     es2_cache = es2_interaction.get_cache(
         numbers=numbers, positions=positions, ihelp=system.ihelp
@@ -264,7 +266,8 @@ def test_system_setup_owns_core_nodes_and_legacy_setup_contracts_remain() -> (
     assert isinstance(es3_cache, ES3Cache)
 
     setup_es3_positional = ES3Setup(
-        hubbard_derivs=system.es3_setup.hubbard_derivs, shell_resolved=False
+        hubbard_derivs=system.term(ES3).setup.hubbard_derivs,
+        shell_resolved=False,
     )
     assert isinstance(setup_es3_positional, ES3Setup)
     legacy_es3 = setup_es3(es3_interaction.hubbard_derivs, system.ihelp)
@@ -350,8 +353,8 @@ def test_unhashable_average_keeps_identity_and_legacy_cache_support() -> None:
         config=Config.create(exclude="es2"),
         interaction=(interaction,),
     ).setup(numbers)
-    assert isinstance(system.es2_setup, ES2Setup)
-    assert system.es2_setup.average.function is average
+    assert isinstance(system.term(ES2).setup, ES2Setup)
+    assert system.term(ES2).setup.average.function is average
 
 
 def test_core_setup_stack_and_vmap_preserve_static_context() -> None:

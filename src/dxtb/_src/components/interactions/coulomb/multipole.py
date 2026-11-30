@@ -321,7 +321,11 @@ class AES2(Interaction):
 
     @override
     def build_cache(
-        self, setup: AES2Setup, positions: Tensor | None, **_: Any
+        self,
+        setup: AES2Setup,
+        positions: Tensor | None,
+        *,
+        energy_only: bool = False,
     ) -> AES2Cache:
         """
         Build the multipole interaction matrices for one geometry.
@@ -332,13 +336,22 @@ class AES2(Interaction):
             Setup from :meth:`get_setup`.
         positions : Tensor
             Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        energy_only : bool, optional
+            Not used; the cache is the same for energies and potentials.
+            Defaults to ``False``.
 
         Returns
         -------
         AES2Cache
             Cache object for anisotropic second order electrostatics.
+
+        Raises
+        ------
+        ValueError
+            No positions are given.
         """
-        assert positions is not None
+        if positions is None:
+            raise ValueError("Positions are required for the AES2 cache.")
         return build_aes2_cache(setup, positions)
 
     @override

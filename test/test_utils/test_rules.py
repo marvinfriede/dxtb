@@ -235,9 +235,10 @@ def test_d4sc_uses_frozen_setup_and_call_local_model() -> None:
         assert "self.rcov" not in body
         assert "self.r4r2" not in body
 
+    # The System setup is built once; each call builds a fresh cache from it.
+    assert "return build_d4sc_cache(setup, positions)" in d4sc
     singlepoint = (SRC / "_src" / "calculators" / "singlepoint.py").read_text()
-    assert "system.d4sc_setup" in singlepoint
-    assert "build_d4sc_cache(setup, positions)" in singlepoint
+    assert ".build_cache(t.setup, pos" in singlepoint
 
     interaction_list = (
         SRC / "_src" / "components" / "interactions" / "list.py"

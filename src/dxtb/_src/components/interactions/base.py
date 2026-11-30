@@ -174,10 +174,11 @@ class Interaction(Component):
         on the atomic numbers.
 
         The built-in interactions implement this method together with
-        :meth:`build_cache`. A :class:`~dxtb.calculators.System` builds the
-        setup once and the cache for each geometry from it. Here, the
-        interaction has no setup, and its cache is built with
-        :meth:`get_cache` for each geometry.
+        :meth:`build_cache`: a :class:`~dxtb.calculators.System` builds their
+        setup once and their cache for each geometry from it. Any other
+        interaction, including a subclass of a built-in, builds its cache with
+        :meth:`get_cache` for each geometry; the System does not call this
+        method for it. Here, the interaction has no setup.
 
         Parameters
         ----------

@@ -38,6 +38,7 @@ from dxtb import (
     scf,
 )
 from dxtb._src.calculators.model import Model
+from dxtb._src.components.classicals import DispersionD3
 from dxtb.config import Config
 
 DTYPE = torch.float64
@@ -911,7 +912,8 @@ def test_packed_classical_multiplicity_and_gradients() -> None:
         classical=(d3_h2o_a, d3_h2o_b),
         auto_int_level=False,
     ).setup(numbers_h2o)
-    assert len(sys_h2.d3_setups) == 2 and len(sys_h2o.d3_setups) == 2
+    assert len(sys_h2.terms(DispersionD3)) == 2
+    assert len(sys_h2o.terms(DispersionD3)) == 2
 
     pos_h2 = _geometry((1, 1), 0).clone().requires_grad_(True)
     pos_h2o = _geometry((8, 1, 1), 0).clone().requires_grad_(True)

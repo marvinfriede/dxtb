@@ -29,12 +29,14 @@ from torch.func import vmap
 
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, IndexHelper, ParamModule
 from dxtb._src.calculators.model import Model
+from dxtb._src.components.classicals import IES, DispersionD4, ShortRangeBond
 from dxtb._src.components.classicals.dispersion import new_dispersion
 from dxtb._src.components.classicals.dispersion.d4 import dispersion_d4_energy
 from dxtb._src.components.classicals.ies import ies_energy
 from dxtb._src.components.classicals.shortrangebond import (
     short_range_bond_energy,
 )
+from dxtb._src.components.interactions.coulomb import AES2
 from dxtb._src.components.interactions.coulomb.multipole import build_aes2_cache
 from dxtb._src.xtb import build_hcore, setup_h0
 from dxtb._src.xtb.gfn0 import (
@@ -227,13 +229,18 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
         par=ParamModule(GFN0_XTB.model_copy(deep=True), dtype=torch.float64),
         config=Config.create(exclude="scf"),
     ).setup(no2_num)
-    assert gfn0_sys.ies_setup is not None and gfn0_sys.srb_setup is not None
+    assert (
+        gfn0_sys.term(IES) is not None
+        and gfn0_sys.term(ShortRangeBond) is not None
+    )
     e_ies = ies_energy(
-        gfn0_sys.ies_setup,
+        gfn0_sys.term(IES).setup,
         batched_no2,
         torch.zeros(2, dtype=torch.float64),
     ).sum(-1)
-    e_srb = short_range_bond_energy(gfn0_sys.srb_setup, batched_no2).sum(-1)
+    e_srb = short_range_bond_energy(
+        gfn0_sys.term(ShortRangeBond).setup, batched_no2
+    ).sum(-1)
     assert not torch.allclose(e_ies[0], e_ies[1])
     assert not torch.allclose(e_srb[0], e_srb[1])
     torch.testing.assert_close(e_ies, _REF_IES_ENERGY, rtol=1e-12, atol=1e-13)
@@ -254,10 +261,15 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
     )
 
     # Stacked setup vmap for IES and SRB
-    assert isinstance(gfn0_sys.ies_setup.cutoff, float)
-    assert isinstance(gfn0_sys.srb_setup.cn_cutoff, float)
-    stacked_ies = stack((gfn0_sys.ies_setup, gfn0_sys.ies_setup))
-    stacked_srb = stack((gfn0_sys.srb_setup, gfn0_sys.srb_setup))
+    assert isinstance(gfn0_sys.term(IES).setup.cutoff, float)
+    assert isinstance(gfn0_sys.term(ShortRangeBond).setup.cn_cutoff, float)
+    stacked_ies = stack((gfn0_sys.term(IES).setup, gfn0_sys.term(IES).setup))
+    stacked_srb = stack(
+        (
+            gfn0_sys.term(ShortRangeBond).setup,
+            gfn0_sys.term(ShortRangeBond).setup,
+        )
+    )
     e_ies_vmap = vmap(ies_energy)(
         stacked_ies, batched_no2, torch.zeros(2, dtype=torch.float64)
     ).sum(-1)
@@ -268,18 +280,19 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
     with pytest.raises(ValueError, match="different structure"):
         stack(
             (
-                gfn0_sys.ies_setup,
-                gfn0_sys.ies_setup.replace(
-                    cutoff=gfn0_sys.ies_setup.cutoff + 1.0
+                gfn0_sys.term(IES).setup,
+                gfn0_sys.term(IES).setup.replace(
+                    cutoff=gfn0_sys.term(IES).setup.cutoff + 1.0
                 ),
             )
         )
     with pytest.raises(ValueError, match="different structure"):
         stack(
             (
-                gfn0_sys.srb_setup,
-                gfn0_sys.srb_setup.replace(
-                    cn_cutoff=gfn0_sys.srb_setup.cn_cutoff + 1.0
+                gfn0_sys.term(ShortRangeBond).setup,
+                gfn0_sys.term(ShortRangeBond).setup.replace(
+                    cn_cutoff=gfn0_sys.term(ShortRangeBond).setup.cn_cutoff
+                    + 1.0
                 ),
             )
         )
@@ -296,9 +309,14 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
         par=gfn2_pm,
         config=Config.create(exclude=("scf", "d4sc")),
     ).setup(lih_num)
-    assert gfn2_sys.d4_setup is not None and gfn2_sys.aes2_setup is not None
+    assert (
+        gfn2_sys.term(DispersionD4) is not None
+        and gfn2_sys.term(AES2).setup is not None
+    )
     e_d4_vmap = vmap(
-        lambda p, q: dispersion_d4_energy(gfn2_sys.d4_setup, p, q)
+        lambda p, q: dispersion_d4_energy(
+            gfn2_sys.term(DispersionD4).setup, p, q
+        )
     )(batched_lih, torch.zeros(2, dtype=torch.float64)).sum(-1)
     batched_lih_num = lih_num.unsqueeze(0).expand(2, -1)
     disp = new_dispersion(
@@ -319,7 +337,7 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
     torch.testing.assert_close(
         e_d4_packed, _REF_D4_ENERGY, rtol=1e-12, atol=1e-13
     )
-    aes2_data = build_aes2_cache(gfn2_sys.aes2_setup, batched_lih)
+    aes2_data = build_aes2_cache(gfn2_sys.term(AES2).setup, batched_lih)
     mrad_sum = aes2_data.mrad.sum(-1)
     assert not torch.allclose(mrad_sum[0], mrad_sum[1])
     torch.testing.assert_close(
@@ -467,16 +485,19 @@ def test_cn_model_callers_compile_fullgraph() -> None:
         config=Config.create(exclude="scf"),
     )
     gfn0_sys = gfn0_model.setup(numbers)
-    assert gfn0_sys.ies_setup is not None and gfn0_sys.srb_setup is not None
+    assert (
+        gfn0_sys.term(IES) is not None
+        and gfn0_sys.term(ShortRangeBond) is not None
+    )
 
     charge_zero = torch.tensor(0.0, dtype=torch.float64)
-    eager_ies = ies_energy(gfn0_sys.ies_setup, positions, charge_zero)
+    eager_ies = ies_energy(gfn0_sys.term(IES).setup, positions, charge_zero)
     comp_ies = torch.compile(ies_energy, fullgraph=True)(
-        gfn0_sys.ies_setup, positions, charge_zero
+        gfn0_sys.term(IES).setup, positions, charge_zero
     )
     torch.testing.assert_close(comp_ies, eager_ies, rtol=1e-12, atol=1e-13)
 
-    stacked_ies = stack((gfn0_sys.ies_setup, gfn0_sys.ies_setup))
+    stacked_ies = stack((gfn0_sys.term(IES).setup, gfn0_sys.term(IES).setup))
     charges_batch = torch.zeros(2, dtype=torch.float64)
     eager_vmap_ies = vmap(ies_energy)(stacked_ies, batched_pos, charges_batch)
     comp_vmap_ies = torch.compile(vmap(ies_energy), fullgraph=True)(
@@ -486,13 +507,20 @@ def test_cn_model_callers_compile_fullgraph() -> None:
         comp_vmap_ies, eager_vmap_ies, rtol=1e-12, atol=1e-13
     )
 
-    eager_srb = short_range_bond_energy(gfn0_sys.srb_setup, positions)
+    eager_srb = short_range_bond_energy(
+        gfn0_sys.term(ShortRangeBond).setup, positions
+    )
     comp_srb = torch.compile(short_range_bond_energy, fullgraph=True)(
-        gfn0_sys.srb_setup, positions
+        gfn0_sys.term(ShortRangeBond).setup, positions
     )
     torch.testing.assert_close(comp_srb, eager_srb, rtol=1e-12, atol=1e-13)
 
-    stacked_srb = stack((gfn0_sys.srb_setup, gfn0_sys.srb_setup))
+    stacked_srb = stack(
+        (
+            gfn0_sys.term(ShortRangeBond).setup,
+            gfn0_sys.term(ShortRangeBond).setup,
+        )
+    )
     eager_vmap_srb = vmap(short_range_bond_energy)(stacked_srb, batched_pos)
     comp_vmap_srb = torch.compile(
         vmap(short_range_bond_energy), fullgraph=True
@@ -514,11 +542,15 @@ def test_cn_model_callers_compile_fullgraph() -> None:
         )
         sys = gfn0_model.setup_functional(numbers, tree)
         assert sys.h0_setup is not None
-        assert sys.ies_setup is not None and sys.srb_setup is not None
+        assert (
+            sys.term(IES) is not None and sys.term(ShortRangeBond) is not None
+        )
         assert isinstance(sys.h0_setup.cn_cutoff, float)
-        assert isinstance(sys.ies_setup.cutoff, float)
-        assert isinstance(sys.srb_setup.cn_cutoff, float)
-        return short_range_bond_energy(sys.srb_setup, positions).sum()
+        assert isinstance(sys.term(IES).setup.cutoff, float)
+        assert isinstance(sys.term(ShortRangeBond).setup.cn_cutoff, float)
+        return short_range_bond_energy(
+            sys.term(ShortRangeBond).setup, positions
+        ).sum()
 
     g_grad = grad(functional_gfn0_classical)(base_prefactor)
     _, g_jvp = jvp(

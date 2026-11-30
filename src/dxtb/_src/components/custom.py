@@ -18,8 +18,10 @@
 Components: Custom
 ==================
 
-Setup data for user-defined :class:`~dxtb.components.base.Classical` and
-:class:`~dxtb.components.base.Interaction` components.
+Validation of the setup or cache data that user-defined
+:class:`~dxtb.components.base.Classical` and
+:class:`~dxtb.components.base.Interaction` components return from
+``get_cache``.
 
 Components and their caches are :class:`~tad_mctc.tree.Node` objects, so a
 custom component together with its cache is a pytree: it passes through

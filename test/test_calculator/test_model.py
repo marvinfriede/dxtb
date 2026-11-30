@@ -87,15 +87,16 @@ def test_single_system_setup_does_not_use_generic_classical_cache(
     monkeypatch.setattr(ClassicalList, "get_cache", fail_get_cache)
     system = Model(par=ParamModule(GFN1_XTB, **DD)).setup(numbers)
 
-    assert type(system.repulsion_setup).__name__ == "RepulsionSetup"
-    assert len(system.d3_setups) == 1
-    assert type(system.d3_setups[0][1]).__name__ == "DispersionD3Setup"
+    assert type(system.term(Repulsion).setup).__name__ == "RepulsionSetup"
+    assert len(system.terms(DispersionD3)) == 1
+    d3 = system.term(DispersionD3)
+    assert type(d3.setup).__name__ == "DispersionD3Setup"
     assert not hasattr(system, "_packed_classical_cache")
     assert set(system.classical_cache) == {
         component.label for component in system.classicals.components
     }
     assert system.classical_cache is not system.classical_cache
-    assert system.classical_cache["Repulsion"] is system.repulsion_setup
+    assert system.classical_cache["Repulsion"] is system.term(Repulsion).setup
     assert list(system.classical_cache) == [
         component.label for component in system.classicals.components
     ]
@@ -103,8 +104,20 @@ def test_single_system_setup_does_not_use_generic_classical_cache(
     second_view = system.classical_cache
     first_view["Repulsion"] = object()
     assert first_view is not second_view
-    assert second_view["Repulsion"] is system.repulsion_setup
-    assert system.classical_cache["Repulsion"] is system.repulsion_setup
+    assert second_view["Repulsion"] is system.term(Repulsion).setup
+    assert system.classical_cache["Repulsion"] is system.term(Repulsion).setup
+
+
+def test_unknown_method_name_has_no_default_integral_level() -> None:
+    """A parametrization of unknown method keeps the configured level."""
+    custom = GFN1_XTB.model_copy(deep=True)
+    assert custom.meta is not None
+    custom.meta.name = "custom"
+    config = Config.create(int_level=0, exclude=("all",))
+    system = Model(par=ParamModule(custom, **DD), config=config).setup(
+        torch.tensor([1, 1], device=DEVICE)
+    )
+    assert system.config.ints.level == 0
 
 
 def test_builtin_multipole_interaction_raises_integral_level() -> None:
@@ -404,10 +417,10 @@ def test_single_system_d3_labels_preserve_order_and_identity() -> None:
     assert list(system.classical_cache) == [
         component.label for component in system.classicals.components
     ]
-    assert len(system.d3_setups) == 2
+    first, second = system.terms(DispersionD3)
     view = system.classical_cache
-    assert view["D3:first"] is system.d3_setups[0][1]
-    assert view["D3:second"] is system.d3_setups[1][1]
+    assert view["D3:first"] is first.setup
+    assert view["D3:second"] is second.setup
 
 
 def test_single_system_rejects_multiple_exact_single_setup_families() -> None:
@@ -452,9 +465,8 @@ def test_custom_ordinary_es2_replaces_excluded_builtin() -> None:
     )
     system = model.setup(numbers)
 
-    assert system.es2_interaction is custom
-    assert system.es2_setup is not None
-    torch.testing.assert_close(system.es2_setup.gexp, custom.gexp)
+    assert system.term(ES2).component is custom
+    torch.testing.assert_close(system.term(ES2).setup.gexp, custom.gexp)
     assert torch.isfinite(system.singlepoint(positions).energy).all()
 
 
@@ -477,10 +489,9 @@ def test_es3_custom_exact_replaces_excluded_builtin() -> None:
         interaction=(custom,),
     ).setup(numbers)
 
-    assert system.es3_interaction is custom
-    assert system.es3_setup is not None
+    assert system.term(ES3).component is custom
     expected = system.ihelp.spread_uspecies_to_atom(custom.hubbard_derivs)
-    torch.testing.assert_close(system.es3_setup.hubbard_derivs, expected)
+    torch.testing.assert_close(system.term(ES3).setup.hubbard_derivs, expected)
     result = system.singlepoint(positions)
     assert torch.isfinite(result.energy).all()
     assert not torch.isclose(result.energy.sum(), reference_result.energy.sum())
@@ -521,8 +532,7 @@ def test_es2_subclass_evaluates_via_custom_interaction_path() -> None:
         interaction=(custom,),
     ).setup(numbers)
 
-    assert system.es2_setup is None
-    assert system.es2_interaction is None
+    assert system.term(ES2) is None
     result = system.singlepoint(positions)
     assert len(cache_calls) == 1
     torch.testing.assert_close(
@@ -541,17 +551,16 @@ def test_es2_setup_does_not_alias_legacy_gexp() -> None:
         [[0.0, 0.0, 0.0], [1.4, 0.0, 0.0], [-1.4, 0.0, 0.0]], **DD
     )
     system = Model(par=ParamModule(GFN1_XTB, **DD)).setup(numbers)
-    assert system.es2_setup is not None
-    assert system.es2_interaction is not None
-    setup_gexp = system.es2_setup.gexp.clone()
-    matrix = build_es2_coulomb(system.es2_setup, positions)
+    assert system.term(ES2).setup is not None
+    setup_gexp = system.term(ES2).setup.gexp.clone()
+    matrix = build_es2_coulomb(system.term(ES2).setup, positions)
 
     with torch.no_grad():
-        system.es2_interaction.gexp.add_(0.5)
+        system.term(ES2).component.gexp.add_(0.5)
 
-    torch.testing.assert_close(system.es2_setup.gexp, setup_gexp)
+    torch.testing.assert_close(system.term(ES2).setup.gexp, setup_gexp)
     torch.testing.assert_close(
-        build_es2_coulomb(system.es2_setup, positions.clone()), matrix
+        build_es2_coulomb(system.term(ES2).setup, positions.clone()), matrix
     )
 
 
@@ -587,8 +596,8 @@ def test_calculator_reset_preserves_es2_es3_setup() -> None:
     gam.requires_grad_(True)
     gam3.requires_grad_(True)
     calc = Calculator(numbers, par, dtype=torch.double, opts={"verbosity": 0})
-    es2_setup = calc.system.es2_setup
-    es3_setup = calc.system.es3_setup
+    es2_setup = calc.system.term(ES2).setup
+    es3_setup = calc.system.term(ES3).setup
     assert es2_setup is not None and es3_setup is not None
 
     first = calc.singlepoint(positions)
@@ -596,8 +605,8 @@ def test_calculator_reset_preserves_es2_es3_setup() -> None:
     es3_parameters = es3_setup.hubbard_derivs
     second = calc.singlepoint(positions.clone())
 
-    assert calc.system.es2_setup is es2_setup
-    assert calc.system.es3_setup is es3_setup
+    assert calc.system.term(ES2).setup is es2_setup
+    assert calc.system.term(ES3).setup is es3_setup
     assert es2_setup.hubbard is es2_parameters[0]
     assert es2_setup.gexp is es2_parameters[1]
     assert es3_setup.hubbard_derivs is es3_parameters
@@ -618,13 +627,13 @@ def test_calculator_type_converts_es2_es3_setup() -> None:
     calc = Calculator(
         numbers, GFN1_XTB, dtype=torch.double, opts={"verbosity": 0}
     )
-    assert calc.system.es2_setup is not None
-    assert calc.system.es3_setup is not None
+    assert calc.system.term(ES2).setup is not None
+    assert calc.system.term(ES3).setup is not None
 
     calc.type(torch.float32)
 
-    assert calc.system.es2_setup.gexp.dtype == torch.float32
-    assert calc.system.es3_setup.hubbard_derivs.dtype == torch.float32
+    assert calc.system.term(ES2).setup.gexp.dtype == torch.float32
+    assert calc.system.term(ES3).setup.hubbard_derivs.dtype == torch.float32
 
 
 def test_system_does_not_retain_mutable_integral_layer() -> None:

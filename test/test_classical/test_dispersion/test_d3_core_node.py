@@ -356,12 +356,12 @@ def test_model_setup_owns_core_and_singlepoint_uses_it() -> None:
     assert len(d3_components) == 1
     component = d3_components[0]
     setups = [
-        setup for selected, setup in system.d3_setups if selected is component
+        t.setup for t in system.terms(DispersionD3) if t.component is component
     ]
     assert len(setups) == 1
     setup = setups[0]
     assert type(setup) is DispersionD3Setup
-    assert system.d3_setup is setup
+    assert system.term(DispersionD3).setup is setup
     assert system.classical_cache[component.label] is setup
     result = system.singlepoint(positions)
     contributions = dict(result.classical)
@@ -380,7 +380,8 @@ def test_system_d3_setup_preserves_parameter_graph_and_snapshot() -> None:
     par = ParamModule(GFN1_XTB, dtype=torch.double)
     par.set_differentiable("dispersion", "d3", "s6")
     system = Model(par=par, config=Config.create(exclude="scf")).setup(numbers)
-    component, setup = system.d3_setups[0]
+    d3 = system.terms(DispersionD3)[0]
+    component, setup = d3.component, d3.setup
     assert type(component) is DispersionD3
     before = dispersion_d3_energy(setup, positions).sum()
     leaf = par.get("dispersion.d3.s6")
@@ -408,7 +409,7 @@ def test_system_d3_geometry_history_is_independent() -> None:
         par=ParamModule(GFN1_XTB, dtype=torch.double),
         config=Config.create(exclude="scf"),
     ).setup(numbers)
-    setup = system.d3_setup
+    setup = system.term(DispersionD3).setup
     assert setup is not None
     position_a_first = positions_a.clone().requires_grad_(True)
     first = dict(system.singlepoint(position_a_first).classical)["DispersionD3"]
@@ -419,7 +420,7 @@ def test_system_d3_geometry_history_is_independent() -> None:
     position_a_last = positions_a.clone().requires_grad_(True)
     last = dict(system.singlepoint(position_a_last).classical)["DispersionD3"]
     last_gradient = torch.autograd.grad(last.sum(), position_a_last)[0]
-    assert system.d3_setup is setup
+    assert system.term(DispersionD3).setup is setup
     torch.testing.assert_close(first, last)
     torch.testing.assert_close(first_gradient, last_gradient)
 
@@ -540,8 +541,9 @@ def test_exact_custom_d3_replacement_is_captured() -> None:
         classical=(replacement,),
     )
     system = model.setup(numbers)
-    assert len(system.d3_setups) == 1
-    selected, setup = system.d3_setups[0]
+    assert len(system.terms(DispersionD3)) == 1
+    d3 = system.terms(DispersionD3)[0]
+    selected, setup = d3.component, d3.setup
     assert selected is replacement
     assert setup.param["s6"].item() == pytest.approx(0.3)
     result = system.singlepoint(positions)
@@ -572,12 +574,12 @@ def test_multiple_distinct_custom_d3_labels_keep_order_and_setups() -> None:
         if c is first or c is second
     )
     assert selected == (first.label, second.label)
-    assert len(system.d3_setups) == 2
+    assert len(system.terms(DispersionD3)) == 2
     contributions = dict(system.singlepoint(positions).classical)
-    for component, setup in system.d3_setups:
+    for d3 in system.terms(DispersionD3):
         torch.testing.assert_close(
-            contributions[component.label],
-            dispersion_d3_energy(setup, positions),
+            contributions[d3.component.label],
+            dispersion_d3_energy(d3.setup, positions),
         )
 
 
@@ -591,7 +593,7 @@ def test_normal_singlepoint_uses_captured_d3_core() -> None:
         par=ParamModule(GFN1_XTB, dtype=torch.double),
         config=Config.create(exclude=("rep", "hal", "ies", "srb")),
     ).setup(numbers)
-    setup = system.d3_setup
+    setup = system.term(DispersionD3).setup
     assert setup is not None
     result = system.singlepoint(positions)
     assert result.scf is not None
@@ -626,7 +628,7 @@ def test_d3_subclass_evaluates_via_custom_classical_path() -> None:
         config=Config.create(exclude=("disp", "scf")),
         classical=(extension,),
     ).setup(numbers)
-    assert system.d3_setups == ()
+    assert system.terms(DispersionD3) == ()
     assert isinstance(
         system.classical_cache[extension.label], DispersionD3Setup
     )

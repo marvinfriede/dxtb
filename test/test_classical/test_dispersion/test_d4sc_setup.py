@@ -121,10 +121,10 @@ def test_setup_is_frozen_and_contains_only_static_data() -> None:
     numbers, _ = _sample()
     par = _parameters()
     system = _model(par, exclude=("es2", "es3", "aes2")).setup(numbers)
-    setup = system.d4sc_setup
+    setup = system.term(DispersionD4SC).setup
 
     assert isinstance(setup, DispersionD4SCSetup)
-    assert system.d4sc_interaction is not None
+    assert system.term(DispersionD4SC).setup is not None
     assert setup is not None
     assert {field.name for field in fields(setup)} == {
         "numbers",
@@ -137,7 +137,7 @@ def test_setup_is_frozen_and_contains_only_static_data() -> None:
     }
     assert isinstance(setup.param, dict)
     assert isinstance(
-        setup_d4sc(system.d4sc_interaction, numbers),
+        setup_d4sc(system.term(DispersionD4SC).component, numbers),
         DispersionD4SCSetup,
     )
     assert not any(
@@ -166,7 +166,7 @@ def test_core_singlepoint_bypasses_exact_get_cache(monkeypatch) -> None:
     system = _model(_parameters(), exclude=("es2", "es3", "aes2")).setup(
         numbers
     )
-    interaction = system.d4sc_interaction
+    interaction = system.term(DispersionD4SC).component
     assert interaction is not None
 
     def fail_get_cache(*args, **kwargs):
@@ -215,8 +215,8 @@ def test_custom_model_subclass_is_reconstructed_for_direct_compatibility() -> (
         config=Config.create(exclude=("d4sc", "es2", "es3", "aes2")),
         auto_int_level=False,
     ).setup(numbers)
-    assert system.d4sc_setup is not None
-    call_data = build_d4sc_cache(system.d4sc_setup, positions)
+    assert system.term(DispersionD4SC).setup is not None
+    call_data = build_d4sc_cache(system.term(DispersionD4SC).setup, positions)
     assert type(call_data.model) is ScaledD4Model
 
 
@@ -342,8 +342,8 @@ def test_stale_component_mutation_does_not_change_existing_setup() -> None:
     numbers, positions = _sample("SiH4")
     par = _parameters()
     system = _model(par, exclude=("es2", "es3", "aes2")).setup(numbers)
-    interaction = system.d4sc_interaction
-    setup = system.d4sc_setup
+    interaction = system.term(DispersionD4SC).component
+    setup = system.term(DispersionD4SC).setup
     assert interaction is not None and setup is not None
     q = torch.tensor([0.03, -0.02, -0.01, 0.01, -0.01], **DD)
 
@@ -365,19 +365,20 @@ def test_stale_component_mutation_does_not_change_existing_setup() -> None:
         config=Config.create(exclude=("d4sc", "es2", "es3", "aes2")),
         auto_int_level=False,
     ).setup(numbers)
-    assert component_system.d4sc_setup is not None
+    assert component_system.term(DispersionD4SC).setup is not None
     torch.testing.assert_close(
-        component_system.d4sc_setup.param["a1"],
+        component_system.term(DispersionD4SC).setup.param["a1"],
         interaction.param["a1"],
     )
-    assert not torch.allclose(energy(component_system.d4sc_setup), before)
+    component_setup = component_system.term(DispersionD4SC).setup
+    assert not torch.allclose(energy(component_setup), before)
 
     leaf = par.get("dispersion.d4.a1")
     with torch.no_grad():
         leaf.add_(0.2)
     fresh = _model(par, exclude=("es2", "es3", "aes2")).setup(numbers)
-    assert fresh.d4sc_setup is not None
-    assert not torch.allclose(energy(fresh.d4sc_setup), before)
+    assert fresh.term(DispersionD4SC).setup is not None
+    assert not torch.allclose(energy(fresh.term(DispersionD4SC).setup), before)
 
 
 def test_d4sc_charge_and_geometry_history_is_independent() -> None:
@@ -541,10 +542,10 @@ def test_calculator_reset_preserves_exact_d4sc_setup() -> None:
         auto_int_level=False,
         **DD,
     )
-    setup = calc.system.d4sc_setup
-    interaction = calc.system.d4sc_interaction
+    setup = calc.system.term(DispersionD4SC).setup
+    interaction = calc.system.term(DispersionD4SC).component
     assert setup is not None and interaction is not None
-    assert calc.system.d4sc_setup is setup
+    assert calc.system.term(DispersionD4SC).setup is setup
     data = build_d4sc_cache(setup, positions)
     q = torch.tensor([0.1, -0.1], **DD)
     energy = interaction.get_monopole_atom_energy(data, q).sum()
@@ -585,23 +586,23 @@ def test_system_setup_carries_exact_replacement_parameters() -> None:
         config=Config.create(exclude=("d4sc", "es2", "es3", "aes2")),
         auto_int_level=False,
     ).setup(numbers)
-    assert replaced.d4sc_interaction is custom
-    assert replaced.d4sc_setup is not None
-    assert replaced.d4sc_setup.param["a1"] == custom.param["a1"]
+    assert replaced.term(DispersionD4SC).component is custom
+    assert replaced.term(DispersionD4SC).setup.param["a1"] == custom.param["a1"]
 
     default = Model(
         par=_parameters(),
         config=Config.create(exclude=("es2", "es3", "aes2")),
         auto_int_level=False,
     ).setup(numbers)
-    assert default.d4sc_setup is not None
+    assert default.term(DispersionD4SC).setup is not None
     q = torch.tensor([0.03, -0.02, -0.01, 0.01, -0.01], **DD)
     energy_custom = custom.get_monopole_atom_energy(
-        build_d4sc_cache(replaced.d4sc_setup, positions), q
+        build_d4sc_cache(replaced.term(DispersionD4SC).setup, positions), q
     ).sum()
-    assert default.d4sc_interaction is not None
-    energy_default = default.d4sc_interaction.get_monopole_atom_energy(
-        build_d4sc_cache(default.d4sc_setup, positions), q
+    assert default.term(DispersionD4SC).setup is not None
+    default_term = default.term(DispersionD4SC)
+    energy_default = default_term.component.get_monopole_atom_energy(
+        build_d4sc_cache(default_term.setup, positions), q
     ).sum()
     assert not torch.allclose(energy_custom, energy_default)
 
@@ -626,11 +627,11 @@ def test_sparse_d4_parameters_are_preserved(missing: str) -> None:
         config=Config.create(exclude=("d4sc", "es2", "es3", "aes2")),
         auto_int_level=False,
     ).setup(numbers)
-    assert system.d4sc_setup is not None
-    supplied = system.d4sc_setup.param
+    assert system.term(DispersionD4SC).setup is not None
+    supplied = system.term(DispersionD4SC).setup.param
     assert set(supplied) == set(custom.param)
     assert missing not in supplied
-    call_data = build_d4sc_cache(system.d4sc_setup, positions)
+    call_data = build_d4sc_cache(system.term(DispersionD4SC).setup, positions)
     energy = custom.get_monopole_atom_energy(call_data, charges)
     assert torch.isfinite(energy).all()
 

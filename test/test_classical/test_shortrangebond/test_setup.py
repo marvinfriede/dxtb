@@ -62,7 +62,7 @@ def test_setup_is_frozen_and_contains_only_resolved_values() -> None:
     """System SRB setup has explicit values and no legacy component state."""
     model, numbers, _ = _system()
     system = model.setup(numbers)
-    setup = system.srb_setup
+    setup = system.term(ShortRangeBond).setup
 
     assert isinstance(setup, Node)
     assert isinstance(setup, ShortRangeBondSetup)
@@ -182,7 +182,7 @@ def test_srb_transform_suite() -> None:
     from torch.func import jacfwd, jvp, vmap
 
     model, numbers, positions = _system()
-    setup = model.setup(numbers).srb_setup
+    setup = model.setup(numbers).term(ShortRangeBond).setup
     assert setup is not None
     moved = positions.clone()
     moved[1, 1] += 0.04
@@ -240,8 +240,7 @@ def test_core_history_and_setup_authority() -> None:
     """SRB values and gradients stay stable across geometry calls."""
     model, numbers, positions_a = _system()
     system = model.setup(numbers)
-    assert system.srb_classical is not None
-    assert system.srb_setup is not None
+    assert system.term(ShortRangeBond) is not None
     positions_b = positions_a.clone()
     positions_b[1, 1] += 0.04
 
@@ -272,10 +271,12 @@ def test_core_history_and_setup_authority() -> None:
     torch.testing.assert_close(energy_a, energy_a_again)
     torch.testing.assert_close(gradient_a, gradient_a_again)
 
-    before = system.srb_setup.prefactor.clone()
+    before = system.term(ShortRangeBond).setup.prefactor.clone()
     with torch.no_grad():
-        system.srb_classical.prefactor.add_(1.0)
-    torch.testing.assert_close(system.srb_setup.prefactor, before)
+        system.term(ShortRangeBond).component.prefactor.add_(1.0)
+    torch.testing.assert_close(
+        system.term(ShortRangeBond).setup.prefactor, before
+    )
     torch.testing.assert_close(
         _srb_energy(system.singlepoint(positions_a)), value_a
     )
@@ -303,8 +304,7 @@ def test_exact_replacement_and_update_reset_contract() -> None:
         classical=(replacement,),
     )
     system = model.setup(numbers)
-    assert system.srb_classical is replacement
-    assert system.srb_setup is not None
+    assert system.term(ShortRangeBond).component is replacement
     positions = samples["NO2"]["positions"].to(**DD64)
     replacement_energy = _srb_energy(system.singlepoint(positions))
     assert torch.isfinite(replacement_energy)
@@ -316,8 +316,7 @@ def test_exact_replacement_and_update_reset_contract() -> None:
         replacement_energy, _srb_energy(default.singlepoint(positions))
     )
 
-    assert system.srb_classical is replacement
-    assert system.srb_setup is not None
+    assert system.term(ShortRangeBond).component is replacement
 
     # The setup helper is also available directly for compatibility callers.
     first = replacement.get_cache(numbers, ihelp)
@@ -341,11 +340,11 @@ def test_calculator_reset_preserves_srb_setup_and_parameter_graph() -> None:
         dtype=torch.double,
         opts={"exclude": "scf", "verbosity": 0},
     )
-    setup = calc.system.srb_setup
+    setup = calc.system.term(ShortRangeBond).setup
     first = calc.singlepoint(positions)
     second = calc.singlepoint(positions.clone())
 
-    assert calc.system.srb_setup is setup
+    assert calc.system.term(ShortRangeBond).setup is setup
     torch.testing.assert_close(_srb_energy(first), _srb_energy(second))
     (gradient,) = torch.autograd.grad(setup.prefactor.sum(), parameter)
     assert torch.isfinite(gradient).all()

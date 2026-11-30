@@ -27,6 +27,8 @@ from tad_mctc.convert import str_to_device
 from tad_mctc.typing import MockTensor
 
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, IndexHelper, Param, ParamModule
+from dxtb._src.components.classicals import Halogen
+from dxtb._src.components.interactions.coulomb import AES2
 from dxtb._src.xtb import (
     GFN0H0Setup,
     H0Setup,
@@ -194,5 +196,5 @@ def test_occupation_per_method_models_and_removed_legacy_classes() -> None:
     hybrid = GFN1_XTB.model_copy(deep=True)
     hybrid.multipole = GFN2_XTB.model_copy(deep=True).multipole
     hybrid_sys = new_gfn1_model(par=hybrid, dtype=torch.float64).setup(numbers)
-    assert hybrid_sys.aes2_setup is not None
-    assert hybrid_sys.halogen_setup is not None
+    assert hybrid_sys.term(AES2).setup is not None
+    assert hybrid_sys.term(Halogen) is not None

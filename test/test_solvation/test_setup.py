@@ -313,7 +313,7 @@ def test_system_setup_bypasses_cache_and_freezes_configuration(
         auto_int_level=False,
     )
     system = model.setup(numbers)
-    setup = system.generalized_born_setup
+    setup = system.term(GeneralizedBorn).setup
     assert setup is not None
 
     def fail_get_cache(*args, **kwargs):
@@ -331,7 +331,7 @@ def test_system_setup_bypasses_cache_and_freezes_configuration(
     torch.testing.assert_close(
         data[component.label].mat, same_system_data[component.label].mat
     )
-    assert system.generalized_born_setup is setup
+    assert system.term(GeneralizedBorn).setup is setup
     result = system.singlepoint(positions)
     assert torch.isfinite(result.energy).all()
     torch.testing.assert_close(result.energy, baseline_energy)
@@ -341,11 +341,11 @@ def test_system_setup_bypasses_cache_and_freezes_configuration(
         interaction=(component,),
         auto_int_level=model.auto_int_level,
     ).setup(numbers)
-    assert changed.generalized_born_setup is not None
-    assert changed.generalized_born_setup.kernel == "still"
+    assert changed.term(GeneralizedBorn).setup is not None
+    assert changed.term(GeneralizedBorn).setup.kernel == "still"
     assert not torch.allclose(
         build_generalized_born_cache(
-            changed.generalized_born_setup, positions
+            changed.term(GeneralizedBorn).setup, positions
         ).mat,
         data[component.label].mat,
     )
@@ -496,8 +496,8 @@ def test_exact_mutation_rejected_and_duplicates_rejected() -> None:
     calculator = Calculator(
         numbers, GFN1_XTB, interaction=[component], dtype=torch.double
     )
-    setup = calculator.system.generalized_born_setup
-    assert calculator.system.generalized_born_setup is setup
+    setup = calculator.system.term(GeneralizedBorn).setup
+    assert calculator.system.term(GeneralizedBorn).setup is setup
 
 
 def test_python_dielectric_uses_requested_dtype() -> None:
@@ -588,7 +588,7 @@ def test_setup_converts_parameters_and_keeps_static_context() -> None:
     assert (
         Model(par=ParamModule(GFN1_XTB, **DD))
         .setup(numbers)
-        .generalized_born_setup
+        .term(GeneralizedBorn)
         is None
     )
 

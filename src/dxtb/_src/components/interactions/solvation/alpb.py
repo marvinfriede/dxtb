@@ -458,7 +458,8 @@ class GeneralizedBorn(Interaction):
         self,
         setup: GeneralizedBornSetup,
         positions: Tensor | None,
-        **_: Any,
+        *,
+        energy_only: bool = False,
     ) -> GeneralizedBornCache:
         """
         Build the Born radii and the Born matrix for one geometry.
@@ -469,13 +470,24 @@ class GeneralizedBorn(Interaction):
             Setup from :meth:`get_setup`.
         positions : Tensor
             Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        energy_only : bool, optional
+            Not used; the cache is the same for energies and potentials.
+            Defaults to ``False``.
 
         Returns
         -------
         GeneralizedBornCache
             Cache object for the solvation model.
+
+        Raises
+        ------
+        ValueError
+            No positions are given.
         """
-        assert positions is not None
+        if positions is None:
+            raise ValueError(
+                "Positions are required for the GeneralizedBorn cache."
+            )
         return build_generalized_born_cache(setup, positions)
 
     @override

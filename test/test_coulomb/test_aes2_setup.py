@@ -310,10 +310,9 @@ def test_exact_aes2_update_reset_and_setup_authority() -> None:
         interaction=(interaction,),
     )
     system = model.setup(numbers)
-    assert system.aes2_interaction is interaction
-    assert system.aes2_setup is not None
-    assert torch.allclose(system.aes2_setup.dmp3, interaction.dmp3)
-    assert system.aes2_setup is not None
+    assert system.term(AES2).component is interaction
+    assert torch.allclose(system.term(AES2).setup.dmp3, interaction.dmp3)
+    assert system.term(AES2).setup is not None
 
     calc = Calculator(
         numbers,
@@ -326,9 +325,9 @@ def test_exact_aes2_update_reset_and_setup_authority() -> None:
             "exclude": ("d4sc", "disp"),
         },
     )
-    calculator_setup = calc.system.aes2_setup
+    calculator_setup = calc.system.term(AES2).setup
     assert calculator_setup is not None
-    assert calc.system.aes2_setup is calculator_setup
+    assert calc.system.term(AES2).setup is calculator_setup
 
 
 def test_aes2_exact_replacement_and_duplicate_label_rejection() -> None:
@@ -350,10 +349,9 @@ def test_aes2_exact_replacement_and_duplicate_label_rejection() -> None:
         config=Config.create(exclude=("aes2", "d4sc", "disp")),
         interaction=(custom,),
     ).setup(numbers)
-    assert system.aes2_interaction is custom
-    assert system.aes2_setup is not None
-    torch.testing.assert_close(system.aes2_setup.dmp3, custom.dmp3)
-    assert not torch.isclose(system.aes2_setup.dmp3, custom_base.dmp3)
+    assert system.term(AES2).component is custom
+    torch.testing.assert_close(system.term(AES2).setup.dmp3, custom.dmp3)
+    assert not torch.isclose(system.term(AES2).setup.dmp3, custom_base.dmp3)
 
     default_system = Model(
         par=parameters,
@@ -409,7 +407,7 @@ def test_singlepoint_core_bypasses_exact_aes2_get_cache(
     system = Model(par=parameters, config=config, auto_int_level=False).setup(
         numbers
     )
-    assert system.aes2_setup is not None
+    assert system.term(AES2).setup is not None
 
     def fail_cache(*_: object, **__: object) -> AES2Cache:
         raise AssertionError("single-system core called AES2.get_cache")
@@ -432,12 +430,11 @@ def test_singlepoint_uses_setup_after_component_and_parameter_mutation() -> (
     system = Model(par=parameters, config=config, auto_int_level=False).setup(
         numbers
     )
-    assert system.aes2_setup is not None
-    assert system.aes2_interaction is not None
+    assert system.term(AES2).setup is not None
 
     initial = system.singlepoint(positions).energy
     with torch.no_grad():
-        system.aes2_interaction.dmp3.fill_(20.0)
+        system.term(AES2).component.dmp3.fill_(20.0)
     after_component_mutation = system.singlepoint(positions.clone()).energy
     torch.testing.assert_close(after_component_mutation, initial)
 
@@ -447,7 +444,7 @@ def test_singlepoint_uses_setup_after_component_and_parameter_mutation() -> (
     fresh_system = Model(
         par=parameters, config=config, auto_int_level=False
     ).setup(numbers)
-    assert fresh_system.aes2_setup is not None
+    assert fresh_system.term(AES2).setup is not None
     assert not torch.allclose(
         fresh_system.singlepoint(positions).energy, initial
     )
@@ -457,7 +454,7 @@ def test_core_interaction_data_is_call_local_after_geometry_change() -> None:
     """System keeps setup only while call-local matrices track geometry."""
     numbers, positions, parameters, _, _ = _inputs()
     system = Model(par=parameters, auto_int_level=False).setup(numbers)
-    assert system.aes2_setup is not None
+    assert system.term(AES2).setup is not None
     first = _interaction_cache(system, positions)["AES2"]
     moved = positions.clone()
     moved[1, 2] += 0.1
@@ -469,11 +466,10 @@ def test_core_interaction_data_is_call_local_after_geometry_change() -> None:
 
 
 def test_absent_aes2_leaves_system_setup_none() -> None:
-    """Excluding AES2 leaves System.aes2_setup and System.aes2_interaction as None."""
+    """Excluding AES2 leaves no AES2 term on the System."""
     numbers, _, parameters, _, _ = _inputs()
     system = Model(
         par=parameters,
         config=Config.create(exclude=("aes2", "d4sc", "disp")),
     ).setup(numbers)
-    assert system.aes2_setup is None
-    assert system.aes2_interaction is None
+    assert system.term(AES2) is None

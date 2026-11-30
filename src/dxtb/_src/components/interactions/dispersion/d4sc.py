@@ -627,8 +627,16 @@ class DispersionD4SC(Interaction):
         -------
         DispersionD4SCCache
             Restart data for the interaction.
+
+        Raises
+        ------
+        ValueError
+            No positions are given.
         """
-        assert positions is not None
+        if positions is None:
+            raise ValueError(
+                "Positions are required for the DispersionD4SC cache."
+            )
         if energy_only:
             return build_d4sc_energy_cache(setup, positions)
         return build_d4sc_cache(setup, positions)

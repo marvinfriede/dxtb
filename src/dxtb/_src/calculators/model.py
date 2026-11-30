@@ -100,6 +100,19 @@ _BUILTIN_CLASSICALS = (
 )
 
 
+def _require_instances(items: tuple[Any, ...], cls: type) -> None:
+    """Raise a ``TypeError`` if an entry of ``items`` is not a ``cls``."""
+    bad = [c for c in items if not isinstance(c, cls)]
+    if bad:
+        names = ", ".join(
+            f"{type(c).__module__}.{type(c).__qualname__}" for c in bad
+        )
+        raise TypeError(
+            f"All {cls.__name__} Components must inherit from {cls.__name__}; "
+            f"got {names}."
+        )
+
+
 def _required_int_level(inter: Interaction) -> int:
     """
     Integral level an interaction needs: quadrupole or dipole integrals if it
@@ -189,20 +202,6 @@ class _ModelSetupAdapter(nn.Module):
         return self._model.setup(numbers, batch_mode=batch_mode, dd=dd)
 
 
-def _cls_prop(cls: type, slot: int) -> property:
-    def getter(self: System) -> Any:
-        return self._classical_pair(cls)[slot]
-
-    return property(getter)
-
-
-def _int_prop(cls: type, slot: int) -> property:
-    def getter(self: System) -> Any:
-        return self._interaction_pair(cls)[slot]
-
-    return property(getter)
-
-
 def _func_method(fn_name: str, doc: str) -> Callable[..., Any]:
     def method(
         self: System, positions: Tensor, *args: Any, **kwargs: Any
@@ -284,70 +283,61 @@ class System(Node):
             cache[t.label] = t.setup
         return cache
 
-    def _classical_pair(self, cls: type) -> tuple[Any, Any]:
-        return next(
-            (
-                (t.component, t.setup)
-                for t in self.classical_terms
-                if type(t.component) is cls
-            ),
-            (None, None),
-        )
+    def terms(
+        self, cls: type
+    ) -> tuple[ClassicalTermDescriptor | InteractionTermDescriptor, ...]:
+        """
+        Get all terms whose component has exactly the type ``cls``.
 
-    def _interaction_pair(self, cls: type) -> tuple[Any, Any]:
-        return next(
-            (
-                (t.component, t.setup)
-                for t in self.interaction_terms
-                if type(t.component) is cls
-            ),
-            (None, None),
-        )
+        A subclass of a built-in component is a custom component and is not
+        matched by the built-in class.
 
-    repulsion_classical = _cls_prop(_cls.Repulsion, 0)
-    repulsion_setup = _cls_prop(_cls.Repulsion, 1)
-    srb_classical = _cls_prop(_cls.ShortRangeBond, 0)
-    srb_setup = _cls_prop(_cls.ShortRangeBond, 1)
-    d4_classical = _cls_prop(_cls.DispersionD4, 0)
-    d4_setup = _cls_prop(_cls.DispersionD4, 1)
-    ies_classical = _cls_prop(_cls.IES, 0)
-    ies_setup = _cls_prop(_cls.IES, 1)
-    halogen_classical = _cls_prop(_cls.Halogen, 0)
-    halogen_setup = _cls_prop(_cls.Halogen, 1)
+        Parameters
+        ----------
+        cls : type
+            Component class, e.g.,
+            :class:`~dxtb.components.repulsion.Repulsion`.
 
-    @property
-    def d3_setups(self) -> tuple[tuple[Any, Any], ...]:
+        Returns
+        -------
+        tuple[ClassicalTermDescriptor | InteractionTermDescriptor, ...]
+            Matching classical and interaction terms in evaluation order.
+        """
         return tuple(
-            (t.component, t.setup)
-            for t in self.classical_terms
-            if type(t.component) is _cls.DispersionD3
+            t
+            for t in (*self.classical_terms, *self.interaction_terms)
+            if type(t.component) is cls
         )
 
-    @property
-    def d3_setup(self) -> Any:
-        pairs = self.d3_setups
-        return pairs[0][1] if len(pairs) == 1 else None
+    def term(
+        self, cls: type
+    ) -> ClassicalTermDescriptor | InteractionTermDescriptor | None:
+        """
+        Get the term whose component has exactly the type ``cls``.
 
-    es2_interaction = _int_prop(_coul.ES2, 0)
-    es2_setup = _int_prop(_coul.ES2, 1)
-    es3_interaction = _int_prop(_coul.ES3, 0)
-    es3_setup = _int_prop(_coul.ES3, 1)
-    aes2_interaction = _int_prop(_coul.AES2, 0)
-    aes2_setup = _int_prop(_coul.AES2, 1)
-    d4sc_interaction = _int_prop(DispersionD4SC, 0)
-    d4sc_setup = _int_prop(DispersionD4SC, 1)
-    generalized_born_interaction = _int_prop(GeneralizedBorn, 0)
-    generalized_born_setup = _int_prop(GeneralizedBorn, 1)
+        Parameters
+        ----------
+        cls : type
+            Component class, e.g.,
+            :class:`~dxtb.components.repulsion.Repulsion`.
 
-    def interaction_setup(self, component: Interaction) -> Any:
-        return next(
-            (
-                t.setup
-                for t in self.interaction_terms
-                if t.component is component
-            ),
-            None,
-        )
+        Returns
+        -------
+        ClassicalTermDescriptor | InteractionTermDescriptor | None
+            Matching term (component and setup), or ``None``.
+
+        Raises
+        ------
+        ValueError
+            Several terms match (e.g., two D3 dispersions); use :meth:`terms`.
+        """
+        found = self.terms(cls)
+        if len(found) > 1:
+            raise ValueError(
+                f"System has {len(found)} terms of type {cls.__name__}; use "
+                "System.terms."
+            )
+        return found[0] if found else None
 
     def singlepoint(
         self,
@@ -502,19 +492,7 @@ class Model:
             raise TypeError("The additional classicals must be a tuple.")
         if not isinstance(self.interaction, tuple):
             raise TypeError("The additional interactions must be a tuple.")
-        for items, cls in (
-            (self.classical, Classical),
-            (self.interaction, Interaction),
-        ):
-            bad = [c for c in items if not isinstance(c, cls)]
-            if bad:
-                names = ", ".join(
-                    f"{type(c).__module__}.{type(c).__qualname__}" for c in bad
-                )
-                raise TypeError(
-                    f"All {cls.__name__} Components must inherit from "
-                    f"{cls.__name__}; got {names}."
-                )
+        _require_instances(self.interaction, Interaction)
         if any(
             type(i) in (efield.ElectricField, efield_grad.ElectricFieldGrad)
             for i in self.interaction
@@ -522,6 +500,7 @@ class Model:
             raise ValueError(
                 "Pass field= or field_grad= instead of storing field interactions on Model."
             )
+        _require_instances(self.classical, Classical)
 
     @property
     @_serialize_parameter_setup
@@ -633,8 +612,10 @@ class Model:
         # the interactions need.
         req = 0
         if self.auto_int_level:
-            if not par.is_none("meta.name"):
+            try:
                 req = _METHOD_INT_LEVEL[_xtb.get_method(par)]
+            except ValueError:
+                pass  # no or unknown method name: no method default
             req = max((req, *(_required_int_level(i) for i in ic)))
         # A custom interaction labelled as a field takes the field's place in
         # the SCF and needs its integrals, also without `auto_int_level`.

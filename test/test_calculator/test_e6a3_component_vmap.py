@@ -381,7 +381,7 @@ def test_gfn1_alpb_public_vmap_matches_serial_and_position_gradients() -> None:
         "ES3",
         "GeneralizedBorn",
     ]
-    assert system.generalized_born_setup is not None
+    assert system.term(GeneralizedBorn).setup is not None
     without_solvation, _ = _model()
     no_solvation_result = without_solvation.setup(numbers).singlepoint(
         positions[0]

@@ -75,10 +75,10 @@ def test_setup_is_frozen_and_uses_immutable_parameter_structure() -> None:
     """D4 setup stores resolved data, not mutable component/cache objects."""
     numbers, _ = _geometry()
     system = _system(_parameters(self_consistent=False)).setup(numbers)
-    setup = system.d4_setup
+    setup = system.term(DispersionD4).setup
 
     assert type(setup) is DispersionD4Setup
-    assert system.d4_classical is not None
+    assert system.term(DispersionD4) is not None
     assert system.classical_cache["DispersionD4"] is setup
     assert {field.name for field in fields(setup)} == {
         "numbers",
@@ -101,15 +101,15 @@ def test_setup_is_frozen_and_uses_immutable_parameter_structure() -> None:
     with pytest.raises(FrozenInstanceError):
         setup.damping = None  # type: ignore[misc]
 
-    first = system.d4_classical.get_cache(numbers)
-    second = system.d4_classical.get_cache(numbers)
+    first = system.term(DispersionD4).component.get_cache(numbers)
+    second = system.term(DispersionD4).component.get_cache(numbers)
     assert type(first) is DispersionD4Setup
     assert type(second) is DispersionD4Setup
     assert first is not second
     direct_classical_cache = system.classicals.get_cache(numbers, system.ihelp)
     assert type(direct_classical_cache["DispersionD4"]) is DispersionD4Setup
-    assert not hasattr(system.d4_classical, "cache")
-    assert not hasattr(system.d4_classical, "_cachevars")
+    assert not hasattr(system.term(DispersionD4).component, "cache")
+    assert not hasattr(system.term(DispersionD4).component, "_cachevars")
 
     assert isinstance(setup, Node)
     leaves, spec = _pytree.tree_flatten(setup)
@@ -134,12 +134,13 @@ def test_gfn2_d4_classical_list_compatibility_view_parity() -> None:
     first_view = system.classical_cache
     second_view = system.classical_cache
     assert first_view is not second_view
-    assert first_view["DispersionD4"] is system.d4_setup
-    assert second_view["DispersionD4"] is system.d4_setup
+    assert first_view["DispersionD4"] is system.term(DispersionD4).setup
+    assert second_view["DispersionD4"] is system.term(DispersionD4).setup
 
     # The view is intentionally not write-through to System setup ownership.
     first_view["DispersionD4"] = object()
-    assert system.classical_cache["DispersionD4"] is system.d4_setup
+    d4_setup = system.term(DispersionD4).setup
+    assert system.classical_cache["DispersionD4"] is d4_setup
 
     charge = torch.tensor(0.4, **DD)
     compatibility = system.classicals.get_energy(
@@ -195,8 +196,8 @@ def test_classical_d4_modes_keep_distinct_configuration() -> None:
         config=Config.create(exclude="scf"),
     ).setup(numbers)
 
-    ordinary_setup = ordinary.d4_setup
-    atm_setup = gfn2.d4_setup
+    ordinary_setup = ordinary.term(DispersionD4).setup
+    atm_setup = gfn2.term(DispersionD4).setup
     assert ordinary_setup is not None and atm_setup is not None
     ordinary_param = ordinary_setup.param
     atm_param = atm_setup.param
@@ -235,7 +236,7 @@ def test_d4_model_tables_are_not_mutated_by_geometry_or_charge_calls() -> None:
     """Setup values stay unchanged across A/B/A evaluations."""
     numbers, positions = _geometry()
     system = _system(_parameters(self_consistent=False)).setup(numbers)
-    setup = system.d4_setup
+    setup = system.term(DispersionD4).setup
     assert setup is not None
     before_numbers = setup.numbers.clone()
     before_parameters = {k: v.clone() for k, v in setup.param.items()}
@@ -279,8 +280,8 @@ def test_actual_parameter_leaf_survives_setup_and_stale_object_mutation() -> (
     a1.requires_grad_(True)
     model = _system(par)
     system = model.setup(numbers)
-    setup = system.d4_setup
-    assert setup is not None and system.d4_classical is not None
+    setup = system.term(DispersionD4).setup
+    assert setup is not None and system.term(DispersionD4) is not None
 
     before = _classical_energy(system.singlepoint(positions))
     (gradient,) = torch.autograd.grad(before, a1)
@@ -288,7 +289,7 @@ def test_actual_parameter_leaf_survives_setup_and_stale_object_mutation() -> (
     assert torch.count_nonzero(gradient) > 0
 
     # Replacing the compatibility object's mapping entry cannot alter setup.
-    system.d4_classical.param["a1"] = torch.tensor(9.0, **DD)
+    system.term(DispersionD4).component.param["a1"] = torch.tensor(9.0, **DD)
     after = _classical_energy(system.singlepoint(positions.clone()))
     torch.testing.assert_close(before, after)
 
@@ -374,7 +375,8 @@ def test_d4_jacfwd_and_jvp_match_reverse_derivative() -> None:
     from torch.func import jacfwd, jvp
 
     numbers, positions = _geometry()
-    setup = _system(_parameters(self_consistent=False)).setup(numbers).d4_setup
+    system = _system(_parameters(self_consistent=False)).setup(numbers)
+    setup = system.term(DispersionD4).setup
     assert setup is not None
 
     def energy(pos: Tensor) -> Tensor:
@@ -424,14 +426,14 @@ def test_exact_d4_update_reset_and_calculator_reset_preserve_setup() -> None:
     numbers, positions = _geometry()
     par = _parameters(self_consistent=False)
     system = _system(par).setup(numbers)
-    d4_component = system.d4_classical
-    setup = system.d4_setup
+    d4_component = system.term(DispersionD4).component
+    setup = system.term(DispersionD4).setup
     assert d4_component is not None and setup is not None
 
 
     before = _classical_energy(system.singlepoint(positions))
     after = _classical_energy(system.singlepoint(positions.clone()))
-    assert system.d4_setup is setup
+    assert system.term(DispersionD4).setup is setup
     torch.testing.assert_close(before, after)
 
     calc_parameters = _parameters(self_consistent=False)
@@ -442,10 +444,10 @@ def test_exact_d4_update_reset_and_calculator_reset_preserve_setup() -> None:
         dtype=torch.double,
         opts={"verbosity": 0, "exclude": ["scf", "d4sc"]},
     )
-    calc_setup = calc.system.d4_setup
+    calc_setup = calc.system.term(DispersionD4).setup
     calc_before = _classical_energy(calc.singlepoint(positions))
     calc_after = _classical_energy(calc.singlepoint(positions.clone()))
-    assert calc.system.d4_setup is calc_setup
+    assert calc.system.term(DispersionD4).setup is calc_setup
     torch.testing.assert_close(calc_before, calc_after)
     leaf = calc.model.par.get("dispersion.d4.a1")
     (gradient,) = torch.autograd.grad(calc_before, leaf)
@@ -464,9 +466,8 @@ def test_exact_user_d4_replaces_excluded_builtin() -> None:
         classical=(dispersion,),
     ).setup(numbers)
 
-    assert system.d4_classical is dispersion
-    assert system.d4_setup is not None
-    assert system.d4_setup.param["a1"].item() == 0.2
+    assert system.term(DispersionD4).component is dispersion
+    assert system.term(DispersionD4).setup.param["a1"].item() == 0.2
     result = system.singlepoint(positions, chrg=0.0)
     assert torch.isfinite(_classical_energy(result))
 
@@ -500,9 +501,8 @@ def test_duplicate_classical_d4_labels_are_rejected() -> None:
 def test_core_node_call_q_model_gradients_and_unsupported_types() -> None:
     """D4 setup takes call-time charges, model tensor gradients and custom models."""
     numbers, positions = _geometry()
-    dispersion = (
-        _system(_parameters(self_consistent=False)).setup(numbers).d4_classical
-    )
+    system = _system(_parameters(self_consistent=False)).setup(numbers)
+    dispersion = system.term(DispersionD4).component
     assert dispersion is not None
     q = torch.linspace(-0.2, 0.2, numbers.numel(), **DD)
     base_core = dispersion.get_cache(numbers)

@@ -317,7 +317,7 @@ def test_setup_has_only_gathered_values_and_core_bypasses_es2_cache(
     system = Model(par=ParamModule(GFN1_XTB, dtype=positions.dtype)).setup(
         numbers
     )
-    assert system.es2_setup is not None
+    assert system.term(ES2).setup is not None
 
     def fail_cache(*_: object, **__: object) -> ES2Cache:
         raise AssertionError("single-system core called ES2.get_cache")

@@ -46,18 +46,19 @@ def _inputs() -> tuple[torch.Tensor, torch.Tensor]:
 
 
 def _energy(system, charges: Charges) -> torch.Tensor:
-    assert system.es3_setup is not None
-    assert system.es3_interaction is not None
+    assert system.term(ES3).setup is not None
     cache = ES3Cache(
-        hd=system.es3_setup.hubbard_derivs,
-        shell_resolved=system.es3_setup.shell_resolved,
+        hd=system.term(ES3).setup.hubbard_derivs,
+        shell_resolved=system.term(ES3).setup.shell_resolved,
     )
     orbital_charges = Charges(
         mono=system.ihelp.spread_atom_to_orbital(charges.mono)
     )
-    return system.es3_interaction.get_energy(
-        cache, orbital_charges, system.ihelp
-    ).sum()
+    return (
+        system.term(ES3)
+        .component.get_energy(cache, orbital_charges, system.ihelp)
+        .sum()
+    )
 
 
 def test_es3_setup_and_get_cache_are_call_local() -> None:
@@ -66,26 +67,28 @@ def test_es3_setup_and_get_cache_are_call_local() -> None:
     par = ParamModule(GFN1_XTB, device=DEVICE, dtype=torch.float64)
     system = Model(par=par).setup(numbers)
 
-    assert isinstance(system.es3_setup, ES3Setup)
-    assert system.es3_interaction is not None
-    assert {field.name for field in fields(system.es3_setup)} == {
+    assert isinstance(system.term(ES3).setup, ES3Setup)
+    assert system.term(ES3).setup is not None
+    assert {field.name for field in fields(system.term(ES3).setup)} == {
         "hubbard_derivs",
         "shell_resolved",
     }
-    assert isinstance(system.es3_setup.hubbard_derivs, torch.Tensor)
-    assert system.es3_setup.hubbard_derivs.shape == numbers.shape
+    assert isinstance(system.term(ES3).setup.hubbard_derivs, torch.Tensor)
+    assert system.term(ES3).setup.hubbard_derivs.shape == numbers.shape
     forbidden = (Param, ParamModule, Model, ES3, ES3Cache, InteractionList)
-    for field in fields(system.es3_setup):
-        assert not isinstance(getattr(system.es3_setup, field.name), forbidden)
+    for field in fields(system.term(ES3).setup):
+        assert not isinstance(
+            getattr(system.term(ES3).setup, field.name), forbidden
+        )
 
-    interaction = system.es3_interaction
+    interaction = system.term(ES3).component
     first = interaction.get_cache(numbers=numbers, ihelp=system.ihelp)
     second = interaction.get_cache(numbers=numbers, ihelp=system.ihelp)
     assert first is not second
     assert not hasattr(interaction, "cache")
     assert not hasattr(interaction, "_cachevars")
     assert not hasattr(interaction, "_cachegrad")
-    torch.testing.assert_close(first.hd, system.es3_setup.hubbard_derivs)
+    torch.testing.assert_close(first.hd, system.term(ES3).setup.hubbard_derivs)
     torch.testing.assert_close(second.hd, first.hd)
 
 
@@ -136,8 +139,8 @@ def test_gfn2_shell_scale_parameter_gradient_rebuilds_system(
 
     def loss() -> torch.Tensor:
         system = model.setup(numbers)
-        assert system.es3_setup is not None
-        assert system.es3_setup.shell_resolved
+        assert system.term(ES3).setup is not None
+        assert system.term(ES3).setup.shell_resolved
         return system.singlepoint(positions).scf.sum()
 
     (grad1,) = torch.autograd.grad(loss(), parameter)
@@ -154,7 +157,7 @@ def test_setup_es3_atom_and_shell_resolution() -> None:
     numbers, _ = _inputs()
     par = ParamModule(GFN1_XTB, device=DEVICE, dtype=torch.float64)
     system = Model(par=par).setup(numbers)
-    interaction = system.es3_interaction
+    interaction = system.term(ES3).component
     assert interaction is not None
 
     atom_setup = setup_es3(interaction.hubbard_derivs, system.ihelp)
@@ -185,7 +188,7 @@ def test_system_core_bypasses_es3_get_cache(
     numbers, positions = _inputs()
     par = ParamModule(GFN1_XTB, device=DEVICE, dtype=positions.dtype)
     system = Model(par=par).setup(numbers)
-    assert system.es3_setup is not None
+    assert system.term(ES3).setup is not None
 
     def fail_cache(*_: object, **__: object) -> ES3Cache:
         raise AssertionError("single-system core called ES3.get_cache")

@@ -32,8 +32,25 @@ from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, Calculator, labels
 from dxtb._src.basis.indexhelper import IndexHelper
 from dxtb._src.calculators.model import Model, System
 from dxtb._src.calculators.singlepoint import _interaction_cache, singlepoint
-from dxtb._src.components.classicals import Classical, DispersionD3
+from dxtb._src.components.classicals import (
+    IES,
+    Classical,
+    DispersionD3,
+    DispersionD4,
+    Halogen,
+    Repulsion,
+    ShortRangeBond,
+)
 from dxtb._src.components.classicals.dispersion import new_dispersion
+from dxtb._src.components.classicals.dispersion.d3 import dispersion_d3_energy
+from dxtb._src.components.classicals.dispersion.d4 import dispersion_d4_energy
+from dxtb._src.components.classicals.halogen import halogen_energy
+from dxtb._src.components.classicals.ies import ies_energy
+from dxtb._src.components.classicals.repulsion import repulsion_energy
+from dxtb._src.components.classicals.shortrangebond import (
+    short_range_bond_energy,
+)
+from dxtb._src.components.interactions.coulomb import ES2, ES3
 from dxtb._src.integral.driver.pytorch import build_overlap
 from dxtb._src.param import ParamModule
 from dxtb._src.scf import iterator as scf_iterator
@@ -80,10 +97,10 @@ def test_single_system_node_ownership_and_packed_mode_rejection() -> None:
     assert single.batch_mode == 0
     assert not hasattr(single, "exact_core")
     assert single.dtype is torch.float64
-    assert single.repulsion_setup is not None
-    assert type(single.repulsion_setup).__name__ == "RepulsionSetup"
+    assert single.term(Repulsion) is not None
+    assert type(single.term(Repulsion).setup).__name__ == "RepulsionSetup"
     assert single.classical_cache is not single.classical_cache
-    assert single.classical_cache["Repulsion"] is single.repulsion_setup
+    assert single.classical_cache["Repulsion"] is single.term(Repulsion).setup
     assert single.integral_setup is not None
     assert not hasattr(single.integral_setup, "index")
     assert not hasattr(single.integral_setup.backend, "index")
@@ -94,8 +111,8 @@ def test_single_system_node_ownership_and_packed_mode_rejection() -> None:
     assert [term.label for term in single.interaction_terms] == [
         component.label for component in single.interactions.components
     ]
-    assert single.interaction_setup(single.es2_interaction) is single.es2_setup
-    assert single.interaction_setup(single.es3_interaction) is single.es3_setup
+    assert single.term(ES2).setup is not None
+    assert single.term(ES3).setup is not None
 
     packed_numbers = torch.tensor([[1, 1], [1, 1]])
     for mode in (1, 2):
@@ -116,7 +133,7 @@ def test_classical_terms_evaluate_through_their_components(
     method: object,
     method_label: int,
 ) -> None:
-    """Classical terms keep their order and match the component energies."""
+    """Classical terms keep their order and match the energy functions."""
     numbers = torch.tensor([1, 1])
     positions = torch.tensor(
         [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], dtype=torch.float64
@@ -134,13 +151,21 @@ def test_classical_terms_evaluate_through_their_components(
         component.label for component in system.classicals.components
     ]
     charge = torch.zeros(1, dtype=positions.dtype, device=positions.device)
-    legacy = system.classicals.get_energy(
-        positions, system.classical_cache, charge=charge
-    )
+    functions = {
+        DispersionD3: lambda s: dispersion_d3_energy(s, positions),
+        DispersionD4: lambda s: dispersion_d4_energy(s, positions, charge),
+        Halogen: lambda s: halogen_energy(s, positions),
+        IES: lambda s: ies_energy(s, positions, charge),
+        Repulsion: lambda s: repulsion_energy(s, positions),
+        ShortRangeBond: lambda s: short_range_bond_energy(s, positions),
+    }
     actual = system.singlepoint(positions, chrg=charge)
-    assert [label for label, _ in actual.classical] == list(legacy)
-    for label, energy in actual.classical:
-        torch.testing.assert_close(energy, legacy[label])
+    assert [label for label, _ in actual.classical] == [
+        term.label for term in system.classical_terms
+    ]
+    for term, (_, energy) in zip(system.classical_terms, actual.classical):
+        expected = functions[type(term.component)](term.setup)
+        torch.testing.assert_close(energy, expected)
 
 
 @pytest.mark.parametrize(

@@ -40,6 +40,8 @@ from dxtb._src.calculators.model import (
     _ModelSetupAdapter,
     _parameter_setup_lock,
 )
+from dxtb._src.components.classicals import DispersionD3, Repulsion
+from dxtb._src.components.interactions.coulomb import ES2
 from dxtb._src.exlibs.available import has_libcint
 from dxtb._src.integral.driver.libcint.driver import LibcintIntegralSetup
 from dxtb._src.integral.driver.pytorch.setup import PytorchIntegralSetup
@@ -234,16 +236,14 @@ def test_functional_repulsion_parameter_reaches_setup_and_energy() -> None:
         model, tree, name, replacement, numbers, positions
     )
 
-    assert system_a.repulsion_setup is not None
-    assert system_b.repulsion_setup is not None
-    torch.testing.assert_close(system_a.repulsion_setup.arep[0, 1], replacement)
-    torch.testing.assert_close(system_b.repulsion_setup.arep[0, 1], changed)
-    repulsion_descriptor = next(
-        term
-        for term in system_a.classical_terms
-        if term.component is system_a.repulsion_classical
+    assert system_a.term(Repulsion) is not None
+    assert system_b.term(Repulsion) is not None
+    torch.testing.assert_close(
+        system_a.term(Repulsion).setup.arep[0, 1], replacement
     )
-    assert repulsion_descriptor.setup is system_a.repulsion_setup
+    torch.testing.assert_close(
+        system_b.term(Repulsion).setup.arep[0, 1], changed
+    )
     assert not hasattr(system_a, "par")
     assert system_a.integral_setup is not None
     assert system_a.integral_setup.backend is not None
@@ -252,7 +252,7 @@ def test_functional_repulsion_parameter_reaches_setup_and_energy() -> None:
     assert not torch.equal(energy_a, energy_b)
     torch.testing.assert_close(energy_a2, energy_a)
     torch.testing.assert_close(
-        system_a2.repulsion_setup.arep[0, 1], replacement
+        system_a2.term(Repulsion).setup.arep[0, 1], replacement
     )
 
     # An independent ParamModule using its established get() API is the
@@ -358,10 +358,10 @@ def test_functional_es2_parameter_reaches_setup_and_energy() -> None:
     energy_b, system_b = _functional_energy(
         model, tree, name, changed, numbers, positions
     )
-    assert system_a.es2_setup is not None
-    assert system_b.es2_setup is not None
-    torch.testing.assert_close(system_a.es2_setup.gexp, replacement)
-    torch.testing.assert_close(system_b.es2_setup.gexp, changed)
+    assert system_a.term(ES2).setup is not None
+    assert system_b.term(ES2).setup is not None
+    torch.testing.assert_close(system_a.term(ES2).setup.gexp, replacement)
+    torch.testing.assert_close(system_b.term(ES2).setup.gexp, changed)
     assert not torch.equal(energy_a, energy_b)
     gradient = torch.func.grad(
         lambda value: _functional_energy(
@@ -504,24 +504,25 @@ def test_functional_parameter_tree_dtype_conversion_drives_numerics() -> None:
     system32 = model64.setup_functional(numbers, tree32)
     assert system32.dtype is torch.float32
     assert system32.dd["dtype"] is torch.float32
-    assert system32.repulsion_setup is not None
+    assert system32.term(Repulsion) is not None
     assert system32.h0_setup is not None
-    assert system32.repulsion_setup.arep.dtype is torch.float32
+    assert system32.term(Repulsion).setup.arep.dtype is torch.float32
     assert system32.h0_setup.hscale.dtype is torch.float32
     converted_parameter = tree32.parameters.params[
         "parameter_tree.element.H.arep.param"
     ]
     torch.testing.assert_close(
-        system32.repulsion_setup.arep[0, 1], converted_parameter
+        system32.term(Repulsion).setup.arep[0, 1], converted_parameter
     )
     functional_energy = system32.singlepoint(positions).energy.sum()
 
     direct32 = _model(ParamModule(GFN1_XTB, dtype=torch.float32))
     direct_tree = direct32.parameter_tree
     direct_system = direct32.setup(numbers)
-    assert direct_system.repulsion_setup is not None
+    assert direct_system.term(Repulsion) is not None
     torch.testing.assert_close(
-        system32.repulsion_setup.arep, direct_system.repulsion_setup.arep
+        system32.term(Repulsion).setup.arep,
+        direct_system.term(Repulsion).setup.arep,
     )
     direct_energy = direct_system.singlepoint(positions).energy.sum()
     torch.testing.assert_close(functional_energy, direct_energy)
@@ -688,7 +689,7 @@ def test_functional_parameter_tree_accepts_structural_integer_dtype() -> None:
     assert value.dtype is torch.uint8
     valid = _replace_tree_value(tree, name, value.clone())
     system = model.setup_functional(torch.tensor([1, 1]), valid)
-    assert system.repulsion_setup is not None
+    assert system.term(Repulsion) is not None
 
 
 def test_functional_setup_uses_one_shallow_state_snapshot(
@@ -739,12 +740,14 @@ def test_functional_setup_uses_one_shallow_state_snapshot(
 
     monkeypatch.setattr(torch.func, "functional_call", inspect_functional_call)
     system = model.setup_functional(torch.tensor([1, 1]), state_tree)
-    assert system.repulsion_setup is not None
-    torch.testing.assert_close(system.repulsion_setup.arep[0, 1], replacement)
+    assert system.term(Repulsion) is not None
+    torch.testing.assert_close(
+        system.term(Repulsion).setup.arep[0, 1], replacement
+    )
     assert source[name] is replacement
     assert forwarded[f"par.{name}"] is replacement
     assert source.reads == 0
-    loss = system.repulsion_setup.arep[0, 1]
+    loss = system.term(Repulsion).setup.arep[0, 1]
     (gradient,) = torch.autograd.grad(loss, replacement)
     torch.testing.assert_close(gradient, torch.ones_like(replacement))
 
@@ -757,7 +760,7 @@ def test_functional_parameter_tree_accepts_partition_reconstruction() -> None:
     rebuilt = combine(selected, remainder)
     assert isinstance(rebuilt, ModelParameterNode)
     system = model.setup_functional(torch.tensor([1, 1]), rebuilt)
-    assert system.repulsion_setup is not None
+    assert system.term(Repulsion) is not None
 
 
 def test_functional_setup_failure_restores_module_state() -> None:
@@ -777,17 +780,18 @@ def test_functional_setup_failure_restores_module_state() -> None:
     ordinary = model.setup(numbers)
     successful = model.setup_functional(numbers, substituted)
     ordinary_again = model.setup(numbers)
-    assert ordinary.repulsion_setup is not None
-    assert successful.repulsion_setup is not None
-    assert ordinary_again.repulsion_setup is not None
+    assert ordinary.term(Repulsion) is not None
+    assert successful.term(Repulsion) is not None
+    assert ordinary_again.term(Repulsion) is not None
     torch.testing.assert_close(
-        ordinary.repulsion_setup.arep, ordinary_again.repulsion_setup.arep
+        ordinary.term(Repulsion).setup.arep,
+        ordinary_again.term(Repulsion).setup.arep,
     )
     torch.testing.assert_close(
-        ordinary.repulsion_setup.arep[0, 1], tree.parameters.params[name]
+        ordinary.term(Repulsion).setup.arep[0, 1], tree.parameters.params[name]
     )
     torch.testing.assert_close(
-        successful.repulsion_setup.arep[0, 1], replacement
+        successful.term(Repulsion).setup.arep[0, 1], replacement
     )
     _assert_state_snapshot(model.par, snapshot)
 
@@ -809,10 +813,10 @@ def test_functional_setup_serializes_shared_parammodule_substitution(
     second_substitution = _replace_tree_value(second_tree, name, second_value)
     sequential_first = first.setup_functional(numbers, first_substitution)
     sequential_second = second.setup_functional(numbers, second_substitution)
-    assert sequential_first.repulsion_setup is not None
-    assert sequential_second.repulsion_setup is not None
-    expected_first = sequential_first.repulsion_setup.arep[0, 1].clone()
-    expected_second = sequential_second.repulsion_setup.arep[0, 1].clone()
+    assert sequential_first.term(Repulsion) is not None
+    assert sequential_second.term(Repulsion) is not None
+    expected_first = sequential_first.term(Repulsion).setup.arep[0, 1].clone()
+    expected_second = sequential_second.term(Repulsion).setup.arep[0, 1].clone()
     ordinary_reference = first.setup(numbers)
     positions = torch.tensor(
         [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], dtype=torch.float64
@@ -865,18 +869,18 @@ def test_functional_setup_serializes_shared_parammodule_substitution(
         release_first.set()
 
     assert not second_overlapped
-    assert first_system.repulsion_setup is not None
-    assert second_system.repulsion_setup is not None
+    assert first_system.term(Repulsion) is not None
+    assert second_system.term(Repulsion) is not None
     torch.testing.assert_close(
-        first_system.repulsion_setup.arep[0, 1], expected_first
+        first_system.term(Repulsion).setup.arep[0, 1], expected_first
     )
     torch.testing.assert_close(
-        second_system.repulsion_setup.arep[0, 1], expected_second
+        second_system.term(Repulsion).setup.arep[0, 1], expected_second
     )
     _assert_state_snapshot(par, snapshot)
     ordinary = first.setup(numbers)
-    assert ordinary.repulsion_setup is not None
-    torch.testing.assert_close(ordinary.repulsion_setup.arep[0, 1], base)
+    assert ordinary.term(Repulsion) is not None
+    torch.testing.assert_close(ordinary.term(Repulsion).setup.arep[0, 1], base)
     torch.testing.assert_close(
         ordinary.singlepoint(positions).energy, ordinary_reference_energy
     )
@@ -964,13 +968,13 @@ def test_ordinary_setup_waits_for_functional_substitution(
         release.set()
 
     assert not ordinary_overlapped
-    assert functional_system.repulsion_setup is not None
-    assert ordinary_system.repulsion_setup is not None
+    assert functional_system.term(Repulsion) is not None
+    assert ordinary_system.term(Repulsion) is not None
     torch.testing.assert_close(
-        functional_system.repulsion_setup.arep[0, 1], replacement
+        functional_system.term(Repulsion).setup.arep[0, 1], replacement
     )
     torch.testing.assert_close(
-        ordinary_system.repulsion_setup.arep[0, 1], baseline
+        ordinary_system.term(Repulsion).setup.arep[0, 1], baseline
     )
 
 
@@ -1039,9 +1043,9 @@ def test_parameter_tree_snapshot_waits_for_functional_substitution(
         release.set()
 
     assert not snapshot_overlapped
-    assert functional_system.repulsion_setup is not None
+    assert functional_system.term(Repulsion) is not None
     torch.testing.assert_close(
-        functional_system.repulsion_setup.arep[0, 1], baseline + 0.6
+        functional_system.term(Repulsion).setup.arep[0, 1], baseline + 0.6
     )
     assert restored_tree.parameters.params[name] is baseline
 
@@ -1137,7 +1141,6 @@ def test_functional_setup_rejects_packed_modes() -> None:
 
 def test_functional_setup_preserves_additional_classical_component() -> None:
     """Functional setup retains an additional Classical's identity and order."""
-    from dxtb._src.components.classicals import DispersionD3
     from dxtb._src.components.classicals.dispersion import new_dispersion
 
     par = ParamModule(GFN1_XTB, dtype=torch.float64)
@@ -1165,8 +1168,9 @@ def test_functional_setup_preserves_additional_classical_component() -> None:
         component is extension for component in system.classicals.components
     )
     assert system.classicals.components[-1] is extension
-    assert system.d3_setups[-1][0] is extension
-    assert system.classical_cache[extension.label] is system.d3_setups[-1][1]
+    d3 = system.terms(DispersionD3)[-1]
+    assert d3.component is extension
+    assert system.classical_cache[extension.label] is d3.setup
     assert any(term.label == extension.label for term in system.classical_terms)
 
 

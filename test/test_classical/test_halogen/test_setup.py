@@ -95,10 +95,10 @@ def test_setup_is_frozen_and_contains_only_structural_values() -> None:
     """Halogen setup is a frozen bundle of gathered numbers-only data."""
     numbers, _ = _geometry()
     system = _model(get_param_module("gfn1", **DD)).setup(numbers)
-    setup = system.halogen_setup
+    setup = system.term(Halogen).setup
 
     assert type(setup) is HalogenSetup
-    assert system.halogen_classical is not None
+    assert system.term(Halogen) is not None
     assert {field.name for field in fields(setup)} == {
         "numbers",
         "xbond",
@@ -124,17 +124,17 @@ def test_setup_is_frozen_and_contains_only_structural_values() -> None:
         for field in fields(setup)
     )
     assert setup.numbers is system.numbers
-    assert setup.damp is not system.halogen_classical.damp
+    assert setup.damp is not system.term(Halogen).component.damp
     with pytest.raises(FrozenInstanceError):
         setup.cutoff = torch.tensor(2.0, **DD)  # type: ignore[misc]
 
-    first = system.halogen_classical.get_cache(numbers, system.ihelp)
-    second = system.halogen_classical.get_cache(numbers, system.ihelp)
+    first = system.term(Halogen).component.get_cache(numbers, system.ihelp)
+    second = system.term(Halogen).component.get_cache(numbers, system.ihelp)
     assert type(first) is HalogenSetup
     assert type(second) is HalogenSetup
     assert first is not second
-    assert not hasattr(system.halogen_classical, "cache")
-    assert not hasattr(system.halogen_classical, "_cachevars")
+    assert not hasattr(system.term(Halogen).component, "cache")
+    assert not hasattr(system.term(Halogen).component, "_cachevars")
 
     assert isinstance(setup, Node)
     leaves, spec = _pytree.tree_flatten(setup)
@@ -175,8 +175,8 @@ def test_no_halogen_no_base_and_cutoff_masks_return_finite_zero() -> None:
         ),
     ):
         system = _model(par).setup(numbers)
-        assert system.halogen_setup is not None
-        value = halogen_energy(system.halogen_setup, positions)
+        assert system.term(Halogen) is not None
+        value = halogen_energy(system.term(Halogen).setup, positions)
         assert torch.isfinite(value).all()
         torch.testing.assert_close(value, torch.zeros_like(value))
 
@@ -200,12 +200,13 @@ def test_setup_honors_component_species_lists_and_freezes_them() -> None:
         config=Config.create(exclude=(*_EXCLUDE, "hal")),
         classical=(custom,),
     ).setup(numbers)
-    assert type(custom_system.halogen_setup) is HalogenSetup
+    assert type(custom_system.term(Halogen).setup) is HalogenSetup
     assert (
-        custom_system.classical_cache["Halogen"] is custom_system.halogen_setup
+        custom_system.classical_cache["Halogen"]
+        is custom_system.term(Halogen).setup
     )
-    assert custom_system.halogen_setup.damp is not custom.damp
-    assert custom_system.halogen_setup.cutoff is not custom.cutoff
+    assert custom_system.term(Halogen).setup.damp is not custom.damp
+    assert custom_system.term(Halogen).setup.cutoff is not custom.cutoff
 
     default_energy = _classical_energy(custom_system, positions)
     assert not torch.isclose(default_energy, torch.zeros_like(default_energy))
@@ -270,7 +271,12 @@ def test_vmap_handles_distinct_cutoff_masks() -> None:
     from torch.func import vmap
 
     numbers, positions = _geometry()
-    setup = _model(get_param_module("gfn1", **DD)).setup(numbers).halogen_setup
+    setup = (
+        _model(get_param_module("gfn1", **DD))
+        .setup(numbers)
+        .term(Halogen)
+        .setup
+    )
     assert setup is not None
     outside = positions.clone()
     outside[2, 0] += 100.0
@@ -290,7 +296,12 @@ def test_vmap_matches_loop_with_stable_neighbor_topology() -> None:
     from torch.func import vmap
 
     numbers, positions = _geometry()
-    setup = _model(get_param_module("gfn1", **DD)).setup(numbers).halogen_setup
+    setup = (
+        _model(get_param_module("gfn1", **DD))
+        .setup(numbers)
+        .term(Halogen)
+        .setup
+    )
     assert setup is not None
     moved = positions.clone()
     moved[2, 1] += 0.01
@@ -331,7 +342,12 @@ def test_legacy_padded_batch_has_zero_ghost_energy_and_gradient() -> None:
 def test_nearest_neighbor_rule_excludes_zero_distance_candidates() -> None:
     """Nearest-neighbor selection excludes padding and all coincident atoms."""
     numbers, positions = _geometry()
-    setup = _model(get_param_module("gfn1", **DD)).setup(numbers).halogen_setup
+    setup = (
+        _model(get_param_module("gfn1", **DD))
+        .setup(numbers)
+        .term(Halogen)
+        .setup
+    )
     assert setup is not None
     indices = _nearest(setup, positions)
     assert indices[:2].tolist() == [1, 0]
@@ -357,7 +373,8 @@ def test_nearest_neighbor_rule_excludes_zero_distance_candidates() -> None:
     coincident_setup = (
         _model(get_param_module("gfn1", **DD))
         .setup(coincident_numbers)
-        .halogen_setup
+        .term(Halogen)
+        .setup
     )
     assert coincident_setup is not None
     assert _nearest(coincident_setup, coincident_positions)[0] == 1
@@ -378,7 +395,12 @@ def test_nearest_neighbor_switch_matches_task_base_values() -> None:
     )
     switched = positions.clone()
     switched[2] = torch.tensor([2.0, 0.0, 0.0], **DD)
-    setup = _model(get_param_module("gfn1", **DD)).setup(numbers).halogen_setup
+    setup = (
+        _model(get_param_module("gfn1", **DD))
+        .setup(numbers)
+        .term(Halogen)
+        .setup
+    )
     assert setup is not None
 
     assert _nearest(setup, positions)[0] == 2
@@ -408,7 +430,7 @@ def test_jvp_jacfwd_and_mixed_parameter_derivative() -> None:
     par = _fresh_parameters()
     damp = par.get("halogen.classical.damping")
     damp.requires_grad_(True)
-    setup = _model(par).setup(numbers).halogen_setup
+    setup = _model(par).setup(numbers).term(Halogen).setup
     assert setup is not None
 
     def energy(pos: Tensor) -> Tensor:
@@ -497,12 +519,12 @@ def test_stale_component_mutation_does_not_change_system_setup() -> None:
     rscale.requires_grad_(True)
     model = _model(par)
     system = model.setup(numbers)
-    assert system.halogen_classical is not None
+    assert system.term(Halogen) is not None
     before = _classical_energy(system, positions)
 
     with torch.no_grad():
-        system.halogen_classical.damp.fill_(10.0)
-        system.halogen_classical.rscale.fill_(10.0)
+        system.term(Halogen).component.damp.fill_(10.0)
+        system.term(Halogen).component.rscale.fill_(10.0)
     after = _classical_energy(system, positions.clone())
     torch.testing.assert_close(before, after)
 
@@ -531,10 +553,11 @@ def test_exact_user_halogen_replaces_excluded_builtin() -> None:
         classical=(custom,),
     ).setup(numbers)
     default_system = _model(par).setup(numbers)
-    assert custom_system.halogen_classical is custom
-    assert type(custom_system.halogen_setup) is HalogenSetup
+    assert custom_system.term(Halogen).component is custom
+    assert type(custom_system.term(Halogen).setup) is HalogenSetup
     assert (
-        custom_system.classical_cache["Halogen"] is custom_system.halogen_setup
+        custom_system.classical_cache["Halogen"]
+        is custom_system.term(Halogen).setup
     )
     assert not torch.isclose(
         _classical_energy(custom_system, positions),
@@ -585,12 +608,12 @@ def test_exact_halogen_update_and_reset_are_rejected() -> None:
     """Exact Halogen parameters cannot diverge from the System setup."""
     numbers, positions = _geometry()
     system = _model(get_param_module("gfn1", **DD)).setup(numbers)
-    component = system.halogen_classical
-    setup = system.halogen_setup
+    component = system.term(Halogen).component
+    setup = system.term(Halogen).setup
     assert component is not None and setup is not None
 
     before = _classical_energy(system, positions)
-    assert system.halogen_setup is setup
+    assert system.term(Halogen).setup is setup
     torch.testing.assert_close(_classical_energy(system, positions), before)
 
     par = _fresh_parameters()
@@ -602,10 +625,10 @@ def test_exact_halogen_update_and_reset_are_rejected() -> None:
         dtype=torch.double,
         opts={"verbosity": 0, "exclude": _EXCLUDE},
     )
-    calc_setup = calc.system.halogen_setup
+    calc_setup = calc.system.term(Halogen).setup
     calc_before = _classical_energy(calc.system, positions)
     calc_after = _classical_energy(calc.system, positions.clone())
-    assert calc.system.halogen_setup is calc_setup
+    assert calc.system.term(Halogen).setup is calc_setup
     torch.testing.assert_close(calc_before, calc_after)
     (gradient,) = torch.autograd.grad(calc_before, damping)
     assert torch.isfinite(gradient)
