@@ -889,7 +889,7 @@ def test_charge_mode_residual_orientation_sensitivity_is_orbital_anisotropy() ->
         par = ParamModule(GFN2_XTB, **dd)
         system = Model(par=par, config=config).setup(sys.numbers, batch_mode=0)
         from dxtb._src.calculators.singlepoint import (
-            _interaction_data,
+            _interaction_cache,
             build_integral_matrices,
         )
         from dxtb._src.scf.data import setup_scf_inputs
@@ -908,7 +908,7 @@ def test_charge_mode_residual_orientation_sensitivity_is_orbital_anisotropy() ->
         guess = get_guess(
             sys.numbers, positions, chrg, system.ihelp, config.scf.guess
         )
-        icache = _interaction_data(system, positions, system.interactions)
+        icache = _interaction_cache(system, positions, system.interactions)
         inputs = setup_scf_inputs(
             sys.numbers,
             integrals,

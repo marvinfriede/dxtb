@@ -36,7 +36,7 @@ from ..base import Interaction, InteractionCache
 __all__ = [
     "ElectricFieldGrad",
     "LABEL_EFIELD_GRAD",
-    "build_electric_field_grad_data",
+    "build_electric_field_grad_cache",
     "new_efield_grad",
 ]
 
@@ -45,24 +45,40 @@ LABEL_EFIELD_GRAD = "ElectricFieldGrad"
 """Label for the 'ElectricFieldGrad' interaction, coinciding with the class name."""
 
 
-def build_electric_field_grad_data(
+def build_electric_field_grad_cache(
     positions: Tensor, field_grad: Tensor
 ) -> ElectricFieldGradCache:
-    """Build fresh field-gradient call data without retaining either input."""
-    # The trace of the field gradient does not couple to the traceless
+    """
+    Calculate the atom-resolved potentials of the electric field gradient.
+
+    Parameters
+    ----------
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+    field_grad : Tensor
+        Electric field gradient (shape: ``(3, 3)``).
+
+    Returns
+    -------
+    ElectricFieldGradCache
+        Restart data for the electric field gradient interaction.
+    """
+    # the trace of the field gradient does not couple to the traceless
     # quadrupole moment; only its symmetric part is relevant for the
-    # monopole and dipole terms.
+    # monopole and dipole terms
     eye = torch.eye(3, device=field_grad.device, dtype=field_grad.dtype)
     grad_tl = field_grad - torch.diagonal(field_grad).sum() / 3.0 * eye
     grad_sym = 0.5 * (grad_tl + grad_tl.mT)
 
-    # (..., nat, 3) @ (3, 3) -> (..., nat, 3)
+    # (..., nat, 3) @ (3, 3) -> (..., nat, 3), i.e., -grad_sym @ R_A
     vdp = -(positions @ grad_sym.mT)
-    # (..., nat, 3) * (..., nat, 3) -> (..., nat)
+
+    # (..., nat, 3) x (..., nat, 3) -> (..., nat), i.e.,
+    # -0.5 * R_A^T @ grad_sym @ R_A
     vat = 0.5 * (positions * vdp).sum(dim=-1)
 
-    # Packed lower triangle of the traceless quadrupole moment (xx, yx,
-    # yy, zx, zy, zz); the off-diagonal elements enter twice.
+    # packed lower triangle of the traceless quadrupole moment (xx, yx,
+    # yy, zx, zy, zz); the off-diagonal elements enter twice
     rows, cols = torch.tril_indices(3, 3, device=field_grad.device).unbind()
     off = (rows != cols).to(field_grad.dtype)
     efg = field_grad[rows, cols] + off * field_grad[cols, rows]
@@ -96,13 +112,10 @@ class ElectricFieldGradCache(InteractionCache):
 
 class ElectricFieldGrad(Interaction):
     r"""
-    Instantaneous electric field gradient :math:`G_{ij}` interaction
-    adapter.
+    Instantaneous electric field gradient :math:`G_{ij}`.
 
-    Public ``Calculator`` and ``System`` evaluations accept ``field_grad=`` as
-    a per-evaluation call input rather than a ``Calculator(..., interaction=...)``
-    constructor argument. This class remains available for direct
-    ``InteractionList`` construction and internal evaluation plumbing.
+    The calculators take the field gradient as the ``field_grad`` argument of
+    each evaluation and create this interaction internally.
 
     The field gradient couples to the traceless quadrupole moment
     :math:`\Theta`:
@@ -142,27 +155,52 @@ class ElectricFieldGrad(Interaction):
         """
         Create restart data for individual interactions.
 
+        Parameters
+        ----------
+        positions : Tensor | None, optional
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+
         Returns
         -------
         ElectricFieldGradCache
             Restart data for the interaction.
 
+        Raises
+        ------
+        ValueError
+            `positions` are not given.
+
         Note
         ----
-        If this interaction is evaluated within the `InteractionList`, `numbers`
-        and `IndexHelper` will be passed as argument, too. The `**_` in the
-        argument list will absorb those unnecessary arguments which are given
-        as keyword-only arguments (see `Interaction.get_cache()`).
+        If this interaction is evaluated within the `InteractionList`,
+        `numbers` and `IndexHelper` will be passed as argument, too. The
+        field gradient does not depend on them (see `Interaction.get_cache()`).
         """
         if positions is None:
             raise ValueError("Electric field gradient requires positions.")
 
-        return build_electric_field_grad_data(positions, self.field_grad)
+        return build_electric_field_grad_cache(positions, self.field_grad)
 
     @override
     def get_monopole_atom_energy(
         self, cache: ElectricFieldGradCache, qat: Tensor, **_: Any
     ) -> Tensor:
+        """
+        Calculate the contribution of the point charges to the field gradient
+        energy.
+
+        Parameters
+        ----------
+        cache : ElectricFieldGradCache
+            Restart data for the interaction.
+        qat : Tensor
+            Atom-resolved partial charges (shape: ``(..., nat)``).
+
+        Returns
+        -------
+        Tensor
+            Atom-wise field gradient interaction energies.
+        """
         return cache.vat * qat
 
     @override
@@ -173,6 +211,26 @@ class ElectricFieldGrad(Interaction):
         qdp: Tensor | None = None,
         qqp: Tensor | None = None,
     ) -> Tensor:
+        """
+        Calculate the contribution of the atomic dipole moments to the field
+        gradient energy.
+
+        Parameters
+        ----------
+        cache : ElectricFieldGradCache
+            Restart data for the interaction.
+        qat : Tensor
+            Atom-resolved partial charges (shape: ``(..., nat)``).
+        qdp : Tensor
+            Atom-resolved dipole moments (shape: ``(..., nat, 3)``).
+        qqp : Tensor
+            Atom-resolved quadrupole moments (shape: ``(..., nat, 6)``).
+
+        Returns
+        -------
+        Tensor
+            Atom-wise field gradient interaction energies.
+        """
         assert qdp is not None
         return (cache.vdp * qdp).sum(dim=-1)
 
@@ -184,6 +242,26 @@ class ElectricFieldGrad(Interaction):
         qdp: Tensor | None = None,
         qqp: Tensor | None = None,
     ) -> Tensor:
+        """
+        Calculate the contribution of the atomic quadrupole moments to the
+        field gradient energy.
+
+        Parameters
+        ----------
+        cache : ElectricFieldGradCache
+            Restart data for the interaction.
+        qat : Tensor
+            Atom-resolved partial charges (shape: ``(..., nat)``).
+        qdp : Tensor
+            Atom-resolved dipole moments (shape: ``(..., nat, 3)``).
+        qqp : Tensor
+            Atom-resolved quadrupole moments (shape: ``(..., nat, 6)``).
+
+        Returns
+        -------
+        Tensor
+            Atom-wise field gradient interaction energies.
+        """
         assert qqp is not None
         return (cache.vqp * qqp).sum(dim=-1)
 
@@ -191,18 +269,57 @@ class ElectricFieldGrad(Interaction):
     def get_monopole_atom_potential(
         self, cache: ElectricFieldGradCache, *_: Any, **__: Any
     ) -> Tensor:
+        """
+        Calculate the monopolar potential of the electric field gradient.
+
+        Parameters
+        ----------
+        cache : ElectricFieldGradCache
+            Restart data for the interaction.
+
+        Returns
+        -------
+        Tensor
+            Atom-resolved monopolar potential (shape: ``(..., nat)``).
+        """
         return cache.vat
 
     @override
     def get_dipole_atom_potential(
         self, cache: ElectricFieldGradCache, *_: Any, **__: Any
     ) -> Tensor:
+        """
+        Calculate the dipolar potential of the electric field gradient.
+
+        Parameters
+        ----------
+        cache : ElectricFieldGradCache
+            Restart data for the interaction.
+
+        Returns
+        -------
+        Tensor
+            Atom-resolved dipolar potential (shape: ``(..., nat, 3)``).
+        """
         return cache.vdp
 
     @override
     def get_quadrupole_atom_potential(
         self, cache: ElectricFieldGradCache, *_: Any, **__: Any
     ) -> Tensor:
+        """
+        Calculate the quadrupolar potential of the electric field gradient.
+
+        Parameters
+        ----------
+        cache : ElectricFieldGradCache
+            Restart data for the interaction.
+
+        Returns
+        -------
+        Tensor
+            Atom-resolved quadrupolar potential (shape: ``(..., nat, 6)``).
+        """
         return cache.vqp
 
     def __str__(self) -> str:  # pragma: no cover
@@ -225,11 +342,11 @@ def new_efield_grad(
     field_grad : Tensor
         Electric field gradient consisting of the 3x3 cartesian components.
     device : torch.device | None, optional
-        Device to store the tensor on. If ``None`` (default), the device is
-        inferred from the `field` argument.
+        Expected device of the `field_grad` argument. If ``None`` (default),
+        the device of the `field_grad` argument is used.
     dtype : torch.dtype | None, optional
-        Data type of the tensor. If ``None`` (default), the data type is inferred
-        from the `field` argument.
+        Expected data type of the `field_grad` argument. If ``None``
+        (default), the data type of the `field_grad` argument is used.
 
     Returns
     -------
@@ -240,6 +357,10 @@ def new_efield_grad(
     ------
     RuntimeError
         Shape of `field_grad` is not a 3x3 matrix.
+    DeviceError
+        Passed device and device of `field_grad` do not match.
+    DtypeError
+        Passed dtype and dtype of `field_grad` do not match.
     """
     if field_grad.shape != torch.Size((3, 3)):
         raise RuntimeError("Electric field gradient must be a 3 by 3 matrix.")

@@ -180,7 +180,8 @@ def test_h3_7_d4sc_casimir_polder_derivatives_and_compatibility() -> None:
     1. Analytical D4SC atom potential matches autograd `dE_disp/dq`.
     2. Second derivatives (`d^2E/dq^2` and `d^2E/dr dq`) match finite differences
        and `torch.func` Jacobians.
-    3. Custom `D4Model` subclasses are preserved in `setup_d4sc` / `D4SCSetup`.
+    3. Custom `D4Model` subclasses are preserved in `setup_d4sc` /
+       `DispersionD4SCSetup`.
     """
     from tad_dftd import D4Model
 

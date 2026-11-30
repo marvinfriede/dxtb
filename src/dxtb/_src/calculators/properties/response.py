@@ -44,7 +44,7 @@ from dxtb._src.components.interactions.base import (
 )
 from dxtb._src.components.interactions.field.efieldgrad import (
     ElectricFieldGrad,
-    build_electric_field_grad_data,
+    build_electric_field_grad_cache,
 )
 from dxtb._src.constants import defaults
 from dxtb._src.integral.container import IntegralMatrices
@@ -456,7 +456,7 @@ def _efg_component_energy(
 ) -> Tensor:
     return (
         ElectricFieldGrad(field_grad=g)
-        .get_energy(build_electric_field_grad_data(pos, g), charges, ihelp)
+        .get_energy(build_electric_field_grad_cache(pos, g), charges, ihelp)
         .sum()
     )
 

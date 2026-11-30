@@ -13,13 +13,13 @@ from dxtb._src.components.interactions.container import Charges
 from dxtb._src.components.interactions.field.efield import (
     LABEL_EFIELD,
     ElectricField,
-    build_electric_field_data,
+    build_electric_field_cache,
     new_efield,
 )
 from dxtb._src.components.interactions.field.efieldgrad import (
     LABEL_EFIELD_GRAD,
     ElectricFieldGrad,
-    build_electric_field_grad_data,
+    build_electric_field_grad_cache,
     new_efield_grad,
 )
 from dxtb._src.components.interactions.list import (
@@ -94,18 +94,18 @@ def test_field_call_data_vmap_matches_loop() -> None:
     grads = torch.stack((torch.eye(3), -0.4 * torch.eye(3))).to(torch.double)
 
     mapped_field = torch.func.vmap(
-        lambda f: build_electric_field_data(positions, f).vat
+        lambda f: build_electric_field_cache(positions, f).vat
     )(fields)
     loop_field = torch.stack(
-        [build_electric_field_data(positions, f).vat for f in fields]
+        [build_electric_field_cache(positions, f).vat for f in fields]
     )
     torch.testing.assert_close(mapped_field, loop_field)
 
     mapped_grad = torch.func.vmap(
-        lambda g: build_electric_field_grad_data(positions, g).vqp
+        lambda g: build_electric_field_grad_cache(positions, g).vqp
     )(grads)
     loop_grad = torch.stack(
-        [build_electric_field_grad_data(positions, g).vqp for g in grads]
+        [build_electric_field_grad_cache(positions, g).vqp for g in grads]
     )
     torch.testing.assert_close(mapped_grad, loop_grad)
 
@@ -124,14 +124,14 @@ def test_field_call_data_vmap_matches_loop() -> None:
     interactions = InteractionList(efield, efield_grad)
 
     def field_energy(f: torch.Tensor) -> torch.Tensor:
-        cache = build_electric_field_data(positions, f)
+        cache = build_electric_field_cache(positions, f)
         return (
             efield.get_monopole_atom_energy(cache, qatom)
             + efield.get_dipole_atom_energy(cache, qatom, atom_dipole)
         ).sum()
 
     def field_grad_energy(g: torch.Tensor) -> torch.Tensor:
-        cache = build_electric_field_grad_data(positions, g)
+        cache = build_electric_field_grad_cache(positions, g)
         return (
             efield_grad.get_monopole_atom_energy(cache, qatom)
             + efield_grad.get_dipole_atom_energy(cache, qatom, atom_dipole)
@@ -150,8 +150,8 @@ def test_field_call_data_vmap_matches_loop() -> None:
 
     def potential(f: torch.Tensor, g: torch.Tensor) -> torch.Tensor:
         call_data = InteractionListCache()
-        call_data[efield.label] = build_electric_field_data(positions, f)
-        call_data[efield_grad.label] = build_electric_field_grad_data(
+        call_data[efield.label] = build_electric_field_cache(positions, f)
+        call_data[efield_grad.label] = build_electric_field_grad_cache(
             positions, g
         )
         return interactions.get_potential(call_data, charges, ihelp).as_tensor()

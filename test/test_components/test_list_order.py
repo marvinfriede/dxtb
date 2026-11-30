@@ -27,11 +27,11 @@ from dxtb._src.components.classicals.base import Classical, ClassicalCache
 from dxtb._src.components.classicals.list import ClassicalList
 from dxtb._src.components.interactions.field.efield import (
     ElectricField,
-    build_electric_field_data,
+    build_electric_field_cache,
 )
 from dxtb._src.components.interactions.field.efieldgrad import (
     ElectricFieldGrad,
-    build_electric_field_grad_data,
+    build_electric_field_grad_cache,
 )
 from dxtb._src.components.interactions.list import (
     InteractionList,
@@ -166,10 +166,10 @@ def test_interaction_and_functional_order_match() -> None:
     field_grad = ElectricFieldGrad(field_grad=torch.eye(3))
     interactions = InteractionList(field_grad, field)
     cache = InteractionListCache()
-    cache[field_grad.label] = build_electric_field_grad_data(
+    cache[field_grad.label] = build_electric_field_grad_cache(
         positions, field_grad.field_grad
     )
-    cache[field.label] = build_electric_field_data(positions, field.field)
+    cache[field.label] = build_electric_field_cache(positions, field.field)
 
     assert interactions.components == [field_grad, field]
     assert list(cache.keys()) == [field_grad.label, field.label]

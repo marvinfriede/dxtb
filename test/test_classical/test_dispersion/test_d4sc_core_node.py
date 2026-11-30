@@ -27,10 +27,10 @@ from torch.utils import _pytree
 
 from dxtb import GFN2_XTB, ParamModule
 from dxtb._src.calculators.model import Model
-from dxtb._src.calculators.singlepoint import _interaction_data
+from dxtb._src.calculators.singlepoint import _interaction_cache
 from dxtb._src.components.interactions import InteractionList
 from dxtb._src.components.interactions.dispersion.d4sc import (
-    D4SCSetup,
+    DispersionD4SCSetup,
     DispersionD4SC,
     build_d4sc_cache,
     new_d4sc,
@@ -68,7 +68,7 @@ def _model() -> Model:
     )
 
 
-def _setup_tensors(setup: D4SCSetup) -> list[Tensor]:
+def _setup_tensors(setup: DispersionD4SCSetup) -> list[Tensor]:
     return [
         setup.numbers,
         *setup.param.values(),
@@ -97,7 +97,7 @@ def test_setup_roundtrip_has_complete_dynamic_tensor_leaves() -> None:
 
     leaves, spec = _pytree.tree_flatten(setup)
     rebuilt = _pytree.tree_unflatten(leaves, spec)
-    assert type(rebuilt) is D4SCSetup
+    assert type(rebuilt) is DispersionD4SCSetup
     assert all(isinstance(leaf, Tensor) for leaf in leaves)
     assert len(leaves) == len(_setup_tensors(setup))
     assert all(new is old for new, old in zip(leaves, _setup_tensors(setup)))
@@ -140,7 +140,7 @@ def test_setup_conversion_and_compatible_stack_vmap() -> None:
         first.rcov = torch.ones_like(first.rcov)  # type: ignore[misc]
 
     stacked = stack((first, second))
-    assert type(stacked) is D4SCSetup
+    assert type(stacked) is DispersionD4SCSetup
     assert stacked.numbers.shape[0] == 2
     assert stacked.rcov.shape[0] == 2
     torch.testing.assert_close(
@@ -153,7 +153,7 @@ def test_system_owns_core_node_and_core_builder_matches_legacy() -> None:
     """Model setup stores one Node and both setup forms share D4 physics."""
     numbers, positions = _sample()
     system = _model().setup(numbers)
-    assert type(system.d4sc_setup) is D4SCSetup
+    assert type(system.d4sc_setup) is DispersionD4SCSetup
     assert system.d4sc_interaction is not None
     setup = system.d4sc_setup
     assert setup is not None
@@ -247,7 +247,7 @@ def test_independent_systems_and_alternate_d4sc_setup_authority() -> None:
 
     alternate = _interaction(numbers)
     alt_list = InteractionList(alternate)
-    alt_data = _interaction_data(system_a, positions, alt_list)
+    alt_data = _interaction_cache(system_a, positions, alt_list)
     assert alt_data.d4sc_setup is None
     assert alt_data[alternate.label].model is alternate.model
 
@@ -265,6 +265,6 @@ def test_independent_systems_and_alternate_d4sc_setup_authority() -> None:
     ).setup(numbers)
     assert sub_system.d4sc_setup is None
     assert sub_system.d4sc_interaction is None
-    sub_data = _interaction_data(sub_system, positions)
+    sub_data = _interaction_cache(sub_system, positions)
     assert sub_data.d4sc_setup is None
     assert sub_data.scf_kinds == {}

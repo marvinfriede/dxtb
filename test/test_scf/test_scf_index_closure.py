@@ -37,7 +37,7 @@ from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, Calculator, IndexHelper, labels
 from dxtb._src.calculators.batch import evaluate_packed_systems
 from dxtb._src.calculators.model import Model, System
 from dxtb._src.calculators.singlepoint import (
-    _interaction_data,
+    _interaction_cache,
     build_integral_matrices,
 )
 from dxtb._src.components.interactions import InteractionList
@@ -248,7 +248,7 @@ def test_scf_dynamo_capture_and_post_compile_mutation_guard() -> None:
         chrg0,
     )
     n0, occ, nel = get_refocc(refocc, chrg0, None, comp_sys.ihelp)
-    idata = _interaction_data(comp_sys, pos_h2, comp_sys.interactions)
+    idata = _interaction_cache(comp_sys, pos_h2, comp_sys.interactions)
     base_inputs = setup_scf_inputs(
         comp_sys.numbers,
         mats,

@@ -31,7 +31,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, Calculator, labels
 from dxtb._src.basis.indexhelper import IndexHelper
 from dxtb._src.calculators.model import Model, System
-from dxtb._src.calculators.singlepoint import _interaction_data, singlepoint
+from dxtb._src.calculators.singlepoint import _interaction_cache, singlepoint
 from dxtb._src.components.classicals import Classical, DispersionD3
 from dxtb._src.components.classicals.dispersion import new_dispersion
 from dxtb._src.integral.driver.pytorch import build_overlap
@@ -173,7 +173,7 @@ def test_interaction_descriptors_feed_functional_preparation(
             int_driver=labels.INTDRIVER_PYTORCH,
         ),
     ).setup(numbers)
-    data = _interaction_data(system, positions)
+    data = _interaction_cache(system, positions)
     assert data.scf_kinds == {
         term.label: term.kind for term in system.interaction_terms
     }

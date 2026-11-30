@@ -166,8 +166,8 @@ intentionally retired the following stateful legacy APIs:
   ``r4r2``, ``cutoff``, ``counting_function`` and ``damping_function``:
   ``DispersionD4SC(param=..., model=...)`` takes a :class:`tad_dftd.D4Model`
   and always uses rational damping. The per-system reference C6
-  coefficients moved from the model to ``D4SCSetup.rc6`` (and the D4SC
-  cache), and the setup fields ``cn_cutoff`` and ``counting_function`` are
+  coefficients moved from the model to ``DispersionD4SCSetup.rc6`` (and the
+  D4SC cache), and the setup fields ``cn_cutoff`` and ``counting_function`` are
   ``setup.model.cutoff.cn`` and ``setup.model.counting_function``. A model
   subclass changes the reference weights by overriding ``weights``.
 - The ``ES2Setup`` fields ``atom_pair_mask``/``shell_pair_mask``,

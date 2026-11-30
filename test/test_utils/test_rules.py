@@ -220,7 +220,7 @@ def test_d4sc_uses_frozen_setup_and_call_local_model() -> None:
     )
     found = [token for token in forbidden if token in d4sc]
     assert not found, "Persistent D4SC cache path returned: " + ", ".join(found)
-    assert "class D4SCSetup(Node):" in d4sc
+    assert "class DispersionD4SCSetup(Node):" in d4sc
     assert "def build_d4sc_cache(" in d4sc
 
     for method, next_method in (

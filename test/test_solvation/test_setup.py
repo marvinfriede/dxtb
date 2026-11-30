@@ -27,7 +27,7 @@ from torch.utils import _pytree
 
 from dxtb import GFN1_XTB, Calculator, ParamModule
 from dxtb._src.calculators.model import Model
-from dxtb._src.calculators.singlepoint import _interaction_data
+from dxtb._src.calculators.singlepoint import _interaction_cache
 from dxtb._src.components.interactions import InteractionList
 from dxtb._src.components.interactions.container import Charges
 from dxtb._src.components.interactions.solvation.alpb import (
@@ -320,14 +320,14 @@ def test_system_setup_bypasses_cache_and_freezes_configuration(
         raise AssertionError("exact GeneralizedBorn.get_cache was called")
 
     monkeypatch.setattr(GeneralizedBorn, "get_cache", fail_get_cache)
-    data = _interaction_data(system, positions)
+    data = _interaction_cache(system, positions)
     assert isinstance(data[component.label], GeneralizedBornCache)
     assert torch.isfinite(data[component.label].mat).all()
     baseline_energy = system.singlepoint(positions).energy.clone()
 
     component = component.replace(kernel="still")
     component = component.replace(keps=component.keps + 0.5)
-    same_system_data = _interaction_data(system, positions)
+    same_system_data = _interaction_cache(system, positions)
     torch.testing.assert_close(
         data[component.label].mat, same_system_data[component.label].mat
     )

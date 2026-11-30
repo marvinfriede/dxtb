@@ -35,7 +35,7 @@ from dxtb._src.components.classicals.shortrangebond import (
 )
 from dxtb._src.components.custom import (
     CustomClassicalCoreSetup,
-    validate_setup_data,
+    validate_custom_cache,
 )
 from dxtb._src.components.interactions import InteractionListCache
 from dxtb._src.components.interactions.base import (
@@ -54,19 +54,19 @@ from dxtb._src.components.interactions.coulomb.thirdorder import (
     build_es3_cache,
 )
 from dxtb._src.components.interactions.dispersion.d4sc import (
-    D4SCSetup,
+    DispersionD4SCSetup,
     build_d4sc_cache,
     build_d4sc_energy_cache,
 )
 from dxtb._src.components.interactions.field.efield import (
     LABEL_EFIELD,
     ElectricField,
-    build_electric_field_data,
+    build_electric_field_cache,
 )
 from dxtb._src.components.interactions.field.efieldgrad import (
     LABEL_EFIELD_GRAD,
     ElectricFieldGrad,
-    build_electric_field_grad_data,
+    build_electric_field_grad_cache,
 )
 from dxtb._src.components.interactions.solvation.alpb import (
     GeneralizedBornSetup,
@@ -126,7 +126,7 @@ def _builtin_cache(
         return build_es3_cache(setup)
     if isinstance(setup, AES2Setup):
         return build_aes2_cache(setup, positions)
-    if isinstance(setup, D4SCSetup):
+    if isinstance(setup, DispersionD4SCSetup):
         if energy_only:
             return build_d4sc_energy_cache(setup, positions)
         return build_d4sc_cache(setup, positions)
@@ -135,9 +135,9 @@ def _builtin_cache(
     raise TypeError(f"Unsupported built-in interaction setup {type(setup)}.")
 
 
-class _SystemInteractionData(InteractionListCache):
+class _SystemInteractionCache(InteractionListCache):
     def __init__(
-        self, d4sc_setup: D4SCSetup | None, scf_kinds: dict[str, str]
+        self, d4sc_setup: DispersionD4SCSetup | None, scf_kinds: dict[str, str]
     ) -> None:
         super().__init__()
         self.d4sc_setup = d4sc_setup
@@ -146,39 +146,41 @@ class _SystemInteractionData(InteractionListCache):
 
 def _custom_cache(sys: System, comp: Any, pos: Tensor) -> Any:
     cache = comp.get_cache(numbers=sys.numbers, positions=pos, ihelp=sys.ihelp)
-    validate_setup_data(comp, cache)
+    validate_custom_cache(comp, cache)
     return cache
 
 
-def _interaction_data(
+def _interaction_cache(
     system: System, positions: Tensor, interactions: Any = None
 ) -> InteractionListCache:
-    """Build call-local ``InteractionListCache`` for direct SCF callers."""
+    """Build the caches of all interactions for one geometry."""
     ilist = system.interactions if interactions is None else interactions
     validate_unique_interaction_labels(ilist.components)
     has_d4 = system.d4sc_interaction is not None and any(
         i is system.d4sc_interaction for i in ilist.components
     )
     kinds: dict[str, str] = {}
-    data = _SystemInteractionData(system.d4sc_setup if has_d4 else None, kinds)
+    cache = _SystemInteractionCache(
+        system.d4sc_setup if has_d4 else None, kinds
+    )
     for inter in ilist.components:
         term = next(
             (t for t in system.interaction_terms if t.component is inter), None
         )
         if term is not None and term.kind != "custom":
             kinds[inter.label] = term.kind
-            data[inter.label] = _builtin_cache(term.setup, positions)
+            cache[inter.label] = _builtin_cache(term.setup, positions)
         elif type(inter) is ElectricField:
-            data[inter.label] = build_electric_field_data(
+            cache[inter.label] = build_electric_field_cache(
                 positions, inter.field
             )
         elif type(inter) is ElectricFieldGrad:
-            data[inter.label] = build_electric_field_grad_data(
+            cache[inter.label] = build_electric_field_grad_cache(
                 positions, inter.field_grad
             )
         else:
-            data[inter.label] = _custom_cache(system, inter, positions)
-    return data
+            cache[inter.label] = _custom_cache(system, inter, positions)
+    return cache
 
 
 def _build_entries(
@@ -205,7 +207,7 @@ def _build_entries(
         ef = ElectricField(field=field)
         out.append(
             InteractionEntry(
-                component=ef, cache=build_electric_field_data(pos, field)
+                component=ef, cache=build_electric_field_cache(pos, field)
             )
         )
     if fgrad is not None:
@@ -216,7 +218,7 @@ def _build_entries(
         efg = ElectricFieldGrad(field_grad=fgrad)
         out.append(
             InteractionEntry(
-                component=efg, cache=build_electric_field_grad_data(pos, fgrad)
+                component=efg, cache=build_electric_field_grad_cache(pos, fgrad)
             )
         )
     return tuple(out)

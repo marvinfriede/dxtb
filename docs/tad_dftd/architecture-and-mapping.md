@@ -148,7 +148,7 @@ Under `torch.compile` (`eager`, `aot_eager`, and `inductor` with `fullgraph=True
   - **Sparse three-body Hessian (`_d4_atm_derivatives.py`)**: `dispersion_d4_hessian` uses an exact sparse Hessian for an unbatched ATM-only term with the plain default model, only the modelled damping parameters, and no input that takes part in a derivative; everything else (and every derivative of `dispersion_d4_energy`) uses ordinary autograd.
 - **Self-Consistent D4SC (`src/dxtb/_src/components/interactions/dispersion/d4sc.py`)**:
   - Consolidated onto `tad_dftd.model.d4.d4sc_dispersion_matrix`, `tad_dftd.model.d4.d4sc_atom_energy`, and `tad_dftd.model.d4.d4sc_atom_potential`.
-  - **Setup (`D4SCSetup`)**: numbers, parameters, the `tad_dftd.D4Model`, and the per-system reference C6 coefficients `rc6`, covalent radii, r4/r2 values and pair weights gathered from the model's tables.
+  - **Setup (`DispersionD4SCSetup`)**: numbers, parameters, the `tad_dftd.D4Model`, and the per-system reference C6 coefficients `rc6`, covalent radii, r4/r2 values and pair weights gathered from the model's tables.
   - **Custom `D4Model` subclasses**: the reference weights come from `model.weights(...)`, so a subclass that overrides it is used in every SCF iteration; the precomputed reference tables are only used for the plain model.
   - **Damping boundary**: Self-consistent D4SC in GFN2-xTB is defined exclusively for two-body Becke-Johnson (rational) damping (with `s6`, `s8`, `a1`, `a2`, and optional `s10`; `s9` is evaluated by the companion classical ATM component and does not enter `d4sc_dispersion_matrix`).
 - **Legacy Shims Removed**: `src/dxtb/_src/mctc_shim.py` and the `tad-dftd3` / `tad-dftd4` packaging dependencies in `setup.cfg` have been completely removed.

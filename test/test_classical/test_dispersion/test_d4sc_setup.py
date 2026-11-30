@@ -26,11 +26,11 @@ from tad_mctc.batch import pack
 
 from dxtb import GFN2_XTB, Calculator, ParamModule
 from dxtb._src.calculators.model import Model
-from dxtb._src.calculators.singlepoint import _interaction_data
+from dxtb._src.calculators.singlepoint import _interaction_cache
 from dxtb._src.components.interactions import InteractionList
 from dxtb._src.components.interactions.base import InteractionCache
 from dxtb._src.components.interactions.dispersion.d4sc import (
-    D4SCSetup,
+    DispersionD4SCSetup,
     DispersionD4SC,
     DispersionD4SCCache,
     build_d4sc_cache,
@@ -123,7 +123,7 @@ def test_setup_is_frozen_and_contains_only_static_data() -> None:
     system = _model(par, exclude=("es2", "es3", "aes2")).setup(numbers)
     setup = system.d4sc_setup
 
-    assert isinstance(setup, D4SCSetup)
+    assert isinstance(setup, DispersionD4SCSetup)
     assert system.d4sc_interaction is not None
     assert setup is not None
     assert {field.name for field in fields(setup)} == {
@@ -136,10 +136,9 @@ def test_setup_is_frozen_and_contains_only_static_data() -> None:
         "pair_weight",
     }
     assert isinstance(setup.param, dict)
-    assert isinstance(setup_d4sc(system.d4sc_interaction, numbers), D4SCSetup)
     assert isinstance(
         setup_d4sc(system.d4sc_interaction, numbers),
-        D4SCSetup,
+        DispersionD4SCSetup,
     )
     assert not any(
         isinstance(
@@ -174,7 +173,7 @@ def test_core_singlepoint_bypasses_exact_get_cache(monkeypatch) -> None:
         raise AssertionError("core called exact D4SC.get_cache")
 
     monkeypatch.setattr(DispersionD4SC, "get_cache", fail_get_cache)
-    data = _interaction_data(system, positions)
+    data = _interaction_cache(system, positions)
     assert isinstance(data[interaction.label], DispersionD4SCCache)
     result = system.singlepoint(positions)
     assert torch.isfinite(result.energy).all()
@@ -348,7 +347,7 @@ def test_stale_component_mutation_does_not_change_existing_setup() -> None:
     assert interaction is not None and setup is not None
     q = torch.tensor([0.03, -0.02, -0.01, 0.01, -0.01], **DD)
 
-    def energy(current_setup: D4SCSetup) -> Tensor:
+    def energy(current_setup: DispersionD4SCSetup) -> Tensor:
         data = build_d4sc_cache(current_setup, positions)
         return interaction.get_monopole_atom_energy(data, q).sum()
 

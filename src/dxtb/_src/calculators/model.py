@@ -36,7 +36,7 @@ from dxtb._src.components.classicals import Classical, ClassicalList
 from dxtb._src.components.classicals.list import ClassicalListCache
 from dxtb._src.components.custom import (
     CustomClassicalCoreSetup,
-    validate_setup_data,
+    validate_custom_cache,
 )
 from dxtb._src.components.interactions import (
     Interaction,
@@ -764,7 +764,7 @@ class Model:
             if spec is not None:
                 c_setup, (c_kind, c_qdep) = raw_s, spec
             else:
-                validate_setup_data(comp, raw_s)
+                validate_custom_cache(comp, raw_s)
                 c_setup = CustomClassicalCoreSetup(
                     component=comp, cache=raw_s
                 ).to(**rdd)

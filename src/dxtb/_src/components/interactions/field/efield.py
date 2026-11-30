@@ -36,7 +36,7 @@ from ..base import Interaction, InteractionCache
 __all__ = [
     "ElectricField",
     "LABEL_EFIELD",
-    "build_electric_field_data",
+    "build_electric_field_cache",
     "new_efield",
 ]
 
@@ -45,12 +45,30 @@ LABEL_EFIELD = "ElectricField"
 """Label for the 'ElectricField' interaction, coinciding with the class name."""
 
 
-def build_electric_field_data(
+def build_electric_field_cache(
     positions: Tensor, field: Tensor
 ) -> ElectricFieldCache:
-    """Build fresh field call data without retaining either input."""
+    """
+    Calculate the atom-resolved potentials of the electric field.
+
+    Parameters
+    ----------
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+    field : Tensor
+        Electric field vector (shape: ``(3,)``).
+
+    Returns
+    -------
+    ElectricFieldCache
+        Restart data for the electric field interaction.
+    """
+    # (..., nat, 3) @ (3, 1) -> (..., nat)
     vat = (positions @ field.unsqueeze(-1)).squeeze(-1)
+
+    # (..., nat, 3)
     vdp = field.expand_as(positions)
+
     return ElectricFieldCache(vat=vat, vdp=vdp)
 
 
@@ -72,12 +90,10 @@ class ElectricFieldCache(InteractionCache):
 
 class ElectricField(Interaction):
     """
-    Instantaneous electric field interaction adapter.
+    Instantaneous electric field.
 
-    Public ``Calculator`` and ``System`` evaluations accept ``field=`` as a
-    per-evaluation call input rather than a ``Calculator(..., interaction=...)``
-    constructor argument. This class remains available for direct
-    ``InteractionList`` construction and internal evaluation plumbing.
+    The calculators take the field as the ``field`` argument of each
+    evaluation and create this interaction internally.
     """
 
     field: Tensor = child()
@@ -95,22 +111,31 @@ class ElectricField(Interaction):
         """
         Create restart data for individual interactions.
 
+        Parameters
+        ----------
+        positions : Tensor | None, optional
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+
         Returns
         -------
         ElectricFieldCache
             Restart data for the interaction.
 
+        Raises
+        ------
+        ValueError
+            `positions` are not given.
+
         Note
         ----
-        If this interaction is evaluated within the `InteractionList`, `numbers`
-        and `IndexHelper` will be passed as argument, too. The `**_` in the
-        argument list will absorb those unnecessary arguments which are given
-        as keyword-only arguments (see `Interaction.get_cache()`).
+        If this interaction is evaluated within the `InteractionList`,
+        `numbers` and `IndexHelper` will be passed as argument, too. The
+        field does not depend on them (see `Interaction.get_cache()`).
         """
         if positions is None:
             raise ValueError("Electric field requires atomic positions.")
 
-        return build_electric_field_data(positions, self.field)
+        return build_electric_field_cache(positions, self.field)
 
     @override
     def get_monopole_atom_energy(
@@ -262,11 +287,11 @@ def new_efield(
     field : Tensor
         Electric field vector consisting of the three cartesian components.
     device : torch.device | None, optional
-        Device to store the tensor on. If ``None`` (default), the device is
-        inferred from the `field` argument.
+        Expected device of the `field` argument. If ``None`` (default), the
+        device of the `field` argument is used.
     dtype : torch.dtype | None, optional
-        Data type of the tensor. If ``None`` (default), the data type is inferred
-        from the `field` argument.
+        Expected data type of the `field` argument. If ``None`` (default), the
+        data type of the `field` argument is used.
 
     Returns
     -------
@@ -277,6 +302,10 @@ def new_efield(
     ------
     RuntimeError
         Shape of `field` is not a vector of length 3.
+    DeviceError
+        Passed device and device of `field` do not match.
+    DtypeError
+        Passed dtype and dtype of `field` do not match.
     """
     if field.shape != torch.Size([3]):
         raise RuntimeError("Electric field must be a vector of length 3.")

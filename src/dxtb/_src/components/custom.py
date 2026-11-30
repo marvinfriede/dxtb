@@ -39,36 +39,48 @@ from .interactions.base import Interaction
 
 __all__ = [
     "CustomClassicalCoreSetup",
-    "validate_setup_data",
+    "validate_custom_cache",
 ]
 
 
-def _is_setup_data(value: Any) -> bool:
+def _is_valid_cache(value: Any) -> bool:
     if value is None or isinstance(value, (Tensor, Node)):
         return True
     if isinstance(value, (list, tuple)):
-        return all(_is_setup_data(v) for v in value)
+        return all(_is_valid_cache(v) for v in value)
     if isinstance(value, dict):
-        return all(_is_setup_data(v) for v in value.values())
+        return all(_is_valid_cache(v) for v in value.values())
     return False
 
 
-def validate_setup_data(component: Classical | Interaction, data: Any) -> None:
+def validate_custom_cache(
+    component: Classical | Interaction, cache: Any
+) -> None:
     """
     Check that ``get_cache`` of a custom component returned a
     :class:`~tad_mctc.tree.Node`, a tensor, ``None``, or a list, tuple or dict
     of them, so that its tensors are found by transforms and conversions.
 
+    For a custom classical, this is its setup (built once per System); for a
+    custom interaction, its cache (built for each geometry).
+
+    Parameters
+    ----------
+    component : Classical | Interaction
+        Custom component.
+    cache : Any
+        Return value of ``component.get_cache``.
+
     Raises
     ------
     TypeError
-        The setup data has another type, or a container holds another type.
+        The cache has another type, or a container holds another type.
     """
-    if not _is_setup_data(data):
+    if not _is_valid_cache(cache):
         raise TypeError(
             f"'{component.label}.get_cache' must return a Node (such as a "
             "ComponentCache), a tensor, None, or a list, tuple or dict of "
-            f"them; got {type(data).__name__}."
+            f"them; got {type(cache).__name__}."
         )
 
 

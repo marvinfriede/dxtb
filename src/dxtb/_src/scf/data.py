@@ -30,7 +30,7 @@ from tad_mctc.units.energy import KELVIN2AU
 from torch.utils import _pytree as pytree
 
 from dxtb import IndexHelper
-from dxtb._src.components.custom import validate_setup_data
+from dxtb._src.components.custom import validate_custom_cache
 from dxtb._src.components.interactions import (
     Charges,
     Interaction,
@@ -382,7 +382,7 @@ def _build_entries(
                 "d4sc.dispmat", cache.dispmat, dev, fdt, (*b, nat, nat, nr, nr)
             )
         else:
-            validate_setup_data(comp, cache)
+            validate_custom_cache(comp, cache)
             for lf in pytree.tree_leaves((comp, cache)):
                 if isinstance(lf, Tensor):
                     if lf.is_complex():

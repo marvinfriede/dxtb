@@ -28,7 +28,7 @@ then only contracts it with the charge-dependent reference weights.
 
 The numbers-dependent data (reference C6 coefficients of all atom pairs,
 element tables, and the D4 model of :mod:`tad_dftd`) is gathered once into a
-:class:`D4SCSetup` (:func:`setup_d4sc`).
+:class:`DispersionD4SCSetup` (:func:`setup_d4sc`).
 """
 
 from __future__ import annotations
@@ -63,7 +63,7 @@ from tad_dftd.reference.d4 import D4Reference, load_d4
 from ..base import Interaction, InteractionCache
 
 __all__ = [
-    "D4SCSetup",
+    "DispersionD4SCSetup",
     "DispersionD4SC",
     "DispersionD4SCCache",
     "LABEL_DISPERSIOND4SC",
@@ -162,7 +162,7 @@ def _d4sc_reference_tables(
     return _ReferenceTables(ngw, refcn, valid_ref, zeff_i, gi, qref_eff)
 
 
-class D4SCSetup(Node):
+class DispersionD4SCSetup(Node):
     """
     Numbers-dependent data of the self-consistent D4 dispersion.
 
@@ -201,7 +201,9 @@ class D4SCSetup(Node):
     """
 
 
-def setup_d4sc(component: DispersionD4SC, numbers: Tensor) -> D4SCSetup:
+def setup_d4sc(
+    component: DispersionD4SC, numbers: Tensor
+) -> DispersionD4SCSetup:
     """
     Gather the numbers-dependent data for the dispersion matrix and the
     charge-dependent reference weights.
@@ -215,7 +217,7 @@ def setup_d4sc(component: DispersionD4SC, numbers: Tensor) -> D4SCSetup:
 
     Returns
     -------
-    D4SCSetup
+    DispersionD4SCSetup
         Setup for the self-consistent D4 dispersion.
     """
     model = component.model
@@ -233,7 +235,7 @@ def setup_d4sc(component: DispersionD4SC, numbers: Tensor) -> D4SCSetup:
     )
 
     ref = _model_reference(model, like)
-    return D4SCSetup(
+    return DispersionD4SCSetup(
         numbers=numbers.clone(),
         param={name: value.clone() for name, value in component.param.items()},
         model=model,
@@ -284,7 +286,7 @@ def _reference_weights(
 
 
 def _d4sc_cn_and_gwk(
-    setup: D4SCSetup,
+    setup: DispersionD4SCSetup,
     positions: Tensor,
     tables: _ReferenceTables | None,
 ) -> tuple[Tensor, Tensor | None]:
@@ -322,7 +324,7 @@ def _d4sc_cn_and_gwk(
 
 
 def build_d4sc_cache(
-    setup: D4SCSetup, positions: Tensor
+    setup: DispersionD4SCSetup, positions: Tensor
 ) -> DispersionD4SCCache:
     """
     Build the D4SC cache for the SCF: coordination numbers and the dispersion
@@ -330,7 +332,7 @@ def build_d4sc_cache(
 
     Parameters
     ----------
-    setup : D4SCSetup
+    setup : DispersionD4SCSetup
         Setup for the self-consistent D4 dispersion.
     positions : Tensor
         Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
@@ -391,7 +393,7 @@ def _table_fields(tables: _ReferenceTables | None) -> dict[str, Tensor | None]:
 
 
 def build_d4sc_energy_cache(
-    setup: D4SCSetup, positions: Tensor
+    setup: DispersionD4SCSetup, positions: Tensor
 ) -> DispersionD4SCCache:
     """
     Build a D4SC cache for energy derivatives (not for the SCF).
@@ -405,7 +407,7 @@ def build_d4sc_energy_cache(
 
     Parameters
     ----------
-    setup : D4SCSetup
+    setup : DispersionD4SCSetup
         Setup for the self-consistent D4 dispersion.
     positions : Tensor
         Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).

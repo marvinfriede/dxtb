@@ -26,7 +26,7 @@ import torch
 from dxtb import GFN1_XTB, GFN2_XTB, ParamModule, labels
 from dxtb._src.calculators.model import Model, ModelParameterNode
 from dxtb._src.calculators.singlepoint import (
-    _interaction_data,
+    _interaction_cache,
     build_integral_matrices,
 )
 from dxtb._src.scf.implicit import implicit_root
@@ -628,7 +628,9 @@ def test_unrolled_trajectory_vs_converged_implicit_root_derivatives() -> None:
         integrals, refocc = build_integral_matrices(
             sys_conv.integral_setup, sys_conv.h0_setup, sys_conv.ihelp, p, chrg
         )
-        interaction_data = _interaction_data(sys_conv, p, sys_conv.interactions)
+        interaction_data = _interaction_cache(
+            sys_conv, p, sys_conv.interactions
+        )
         implicit_cfg = replace(
             sys_conv.config.scf,
             differentiation=SCFDifferentiation.IMPLICIT,

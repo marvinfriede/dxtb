@@ -34,7 +34,7 @@ from dxtb import GFN1_XTB, GFN2_XTB, Calculator, labels
 from dxtb._src.basis.indexhelper import IndexHelper
 from dxtb._src.calculators.model import Model
 from dxtb._src.calculators.singlepoint import (
-    _interaction_data,
+    _interaction_cache,
     build_integral_matrices,
 )
 from dxtb._src.components.base import Component
@@ -174,7 +174,7 @@ def _prepare_case(
         interactions = InteractionList(
             *system.interactions.components, ElectricField(field=field)
         )
-    interaction_data = _interaction_data(system, positions, interactions)
+    interaction_data = _interaction_cache(system, positions, interactions)
     guess = get_guess(
         numbers,
         positions,
@@ -1485,7 +1485,7 @@ def test_b6a_functional_interaction_boundary_is_history_independent() -> None:
             positions,
             case.charge,
         )
-        data = _interaction_data(current_system, positions, local_interactions)
+        data = _interaction_cache(current_system, positions, local_interactions)
         assert any(
             type(item) is DispersionD3
             for item in current_system.classicals.components
@@ -1631,7 +1631,7 @@ def test_interaction_aggregates_match_legacy() -> None:
     )
 
     def compare(interactions: InteractionList) -> None:
-        data = _interaction_data(system, case.positions, interactions)
+        data = _interaction_cache(system, case.positions, interactions)
         inputs = setup_scf_inputs(
             numbers,
             integrals,

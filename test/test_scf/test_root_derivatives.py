@@ -28,7 +28,7 @@ from torch.func import jacrev, jvp
 
 from dxtb import GFN1_XTB, GFN2_XTB, Calculator, ParamModule, labels
 from dxtb._src.calculators.singlepoint import (
-    _interaction_data,
+    _interaction_cache,
     build_integral_matrices,
 )
 from dxtb._src.components.interactions import InteractionList
@@ -205,7 +205,7 @@ def _case(
     interactions = InteractionList(
         *system.interactions.components, ElectricField(field=field)
     )
-    interaction_data = _interaction_data(system, positions, interactions)
+    interaction_data = _interaction_cache(system, positions, interactions)
     inputs = setup_scf_inputs(
         numbers,
         integrals,
@@ -248,7 +248,7 @@ def _inputs_at_field(case, field_parameter: Tensor):
     interactions = InteractionList(
         *case.system.interactions.components, ElectricField(field=field)
     )
-    interaction_data = _interaction_data(
+    interaction_data = _interaction_cache(
         case.system, case.positions, interactions
     )
     return setup_scf_inputs(
@@ -784,7 +784,7 @@ def _no2_trajectory_energy(
         *model_system.interactions.components,
         ElectricField(field=field_value * _FIELD_AXIS),
     )
-    data = _interaction_data(model_system, positions, interactions)
+    data = _interaction_cache(model_system, positions, interactions)
     inputs = setup_scf_inputs(
         model_system.numbers,
         matrices,

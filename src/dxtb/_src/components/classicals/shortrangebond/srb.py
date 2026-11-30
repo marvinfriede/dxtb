@@ -41,7 +41,7 @@ from dxtb import IndexHelper
 from dxtb._src.components.base import numbers_to_tensors
 from dxtb._src.typing import Any, CountingFunction, Tensor, override
 
-from ..base import Classical, ComponentCache
+from ..base import Classical
 
 __all__ = [
     "LABEL_SRB",
@@ -346,7 +346,7 @@ class ShortRangeBond(Classical):
 
     @override
     def get_energy(
-        self, positions: Tensor, cache: ComponentCache, **_: Any
+        self, positions: Tensor, cache: ShortRangeBondSetup, **_: Any
     ) -> Tensor:
         """
         Calculate the short-range bond correction energy.
