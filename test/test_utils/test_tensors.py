@@ -15,49 +15,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """
-Test the gradient-tracking cache key (stale-graph stopgap, T0.5).
+Test the tensor utilities.
 """
 
 from __future__ import annotations
 
 import torch
-
-from dxtb._src.utils.tensors import grad_key, grad_key_matches
-
-
-def test_no_key() -> None:
-    assert grad_key_matches(None, torch.zeros(3)) is False
-
-
-def test_no_grad_values_suffice() -> None:
-    x = torch.zeros(3)
-    key = grad_key(x)
-    assert grad_key_matches(key, x) is True
-    assert grad_key_matches(key, torch.zeros(3)) is True
-
-
-def test_flag_change() -> None:
-    x = torch.zeros(3)
-    key = grad_key(x)
-    x.requires_grad_(True)
-    assert grad_key_matches(key, x) is False
-
-
-def test_grad_requires_same_object() -> None:
-    x = torch.zeros(3, requires_grad=True)
-    key = grad_key(x)
-    assert grad_key_matches(key, x) is True
-    assert grad_key_matches(key, x.detach().clone().requires_grad_()) is False
-    assert grad_key_matches(key, x * 1.0) is False
-
-
-def test_several_tensors() -> None:
-    x = torch.zeros(3, requires_grad=True)
-    y = torch.zeros(3)
-    key = grad_key(x, y)
-    assert grad_key_matches(key, x, y) is True
-    assert grad_key_matches(key, x) is False
-    assert grad_key_matches(key, x, y.requires_grad_(True)) is False
 
 
 def test_normalize_device() -> None:

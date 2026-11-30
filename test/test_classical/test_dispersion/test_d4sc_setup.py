@@ -26,7 +26,6 @@ from tad_mctc.batch import pack
 
 from dxtb import GFN2_XTB, Calculator, ParamModule
 from dxtb._src.calculators.model import Model
-from dxtb._src.calculators.singlepoint import _interaction_cache
 from dxtb._src.components.interactions import InteractionList
 from dxtb._src.components.interactions.base import InteractionCache
 from dxtb._src.components.interactions.dispersion.d4sc import (
@@ -45,6 +44,7 @@ from tad_dftd import D4Model
 from tad_dftd.reference.d4 import load_d4
 
 from ...conftest import DEVICE
+from ...utils import system_interaction_caches
 from .samples import samples
 
 DD = {"device": DEVICE, "dtype": torch.double}
@@ -173,7 +173,7 @@ def test_core_singlepoint_bypasses_exact_get_cache(monkeypatch) -> None:
         raise AssertionError("core called exact D4SC.get_cache")
 
     monkeypatch.setattr(DispersionD4SC, "get_cache", fail_get_cache)
-    data = _interaction_cache(system, positions)
+    data = system_interaction_caches(system, positions)
     assert isinstance(data[interaction.label], DispersionD4SCCache)
     result = system.singlepoint(positions)
     assert torch.isfinite(result.energy).all()

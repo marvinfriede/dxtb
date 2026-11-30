@@ -28,7 +28,6 @@ from torch.utils import _pytree
 
 from dxtb import GFN2_XTB, Calculator, IndexHelper, ParamModule
 from dxtb._src.calculators.model import Model
-from dxtb._src.calculators.singlepoint import _interaction_cache
 from dxtb._src.components.interactions.container import Charges
 from dxtb._src.components.interactions.coulomb import (
     AES2,
@@ -48,6 +47,7 @@ from dxtb.config import Config
 
 from ..conftest import DEVICE
 from ..molecules import mols
+from ..utils import system_interaction_caches
 
 DD = {"device": DEVICE, "dtype": torch.float64}
 
@@ -455,11 +455,11 @@ def test_core_interaction_data_is_call_local_after_geometry_change() -> None:
     numbers, positions, parameters, _, _ = _inputs()
     system = Model(par=parameters, auto_int_level=False).setup(numbers)
     assert system.term(AES2).setup is not None
-    first = _interaction_cache(system, positions)["AES2"]
+    first = system_interaction_caches(system, positions)["AES2"]
     moved = positions.clone()
     moved[1, 2] += 0.1
-    second = _interaction_cache(system, moved)["AES2"]
-    third = _interaction_cache(system, positions.clone())["AES2"]
+    second = system_interaction_caches(system, moved)["AES2"]
+    third = system_interaction_caches(system, positions.clone())["AES2"]
     assert first is not second and second is not third
     assert not torch.allclose(first.amat_sd, second.amat_sd)
     torch.testing.assert_close(first.amat_sd, third.amat_sd)

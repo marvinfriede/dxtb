@@ -40,8 +40,6 @@ from dxtb._src.scf.cdiis import CDIISConverger, CDIISConvergerSettings
 from dxtb._src.scf.converger import LinearConverger
 from dxtb._src.scf.problem import SCFDifferentiation, SCFVariable
 
-SimpleConverger = LinearConverger
-
 __all__ = [
     "AndersonConverger",
     "AndersonConvergerSettings",
@@ -53,5 +51,4 @@ __all__ = [
     "SCFConvergenceProfile",
     "SCFDifferentiation",
     "SCFVariable",
-    "SimpleConverger",
 ]

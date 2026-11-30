@@ -38,7 +38,7 @@ from dxtb._src.typing import Tensor
 from dxtb._src.xtb import H0Setup, build_hcore, setup_h0
 from dxtb.config import ConfigSCF
 
-from ..utils import get_param_module, scf_options
+from ..utils import get_param_module, interaction_entries, scf_options
 from .samples import Record, samples
 
 
@@ -96,8 +96,7 @@ def run_problem(
         positions,
         torch.tensor(0.0, dtype=torch.float64),
         None,
-        interactions,
-        interactions.get_cache(numbers, positions, ihelp),
+        interaction_entries(interactions, numbers, positions, ihelp),
         ihelp,
         config,
         integrals,
@@ -228,8 +227,7 @@ def test_gfn0_generalized_eigensolve_has_position_gradient() -> None:
         positions,
         torch.tensor(0.0, dtype=torch.float64),
         None,
-        interactions,
-        interactions.get_cache(numbers, positions, ihelp),
+        interaction_entries(interactions, numbers, positions, ihelp),
         ihelp,
         ConfigSCF(method=labels.GFN0_XTB),
         integrals,
@@ -285,8 +283,7 @@ def test_heterogeneous_batch_matches_separate_solves() -> None:
         positions,
         charges,
         None,
-        interactions,
-        interactions.get_cache(numbers, positions, ihelp),
+        interaction_entries(interactions, numbers, positions, ihelp),
         ihelp,
         ConfigSCF(method=labels.GFN0_XTB),
         integrals,
@@ -309,8 +306,6 @@ def test_heterogeneous_batch_matches_separate_solves() -> None:
 def test_gfn0_low_level_engine_overrides_are_rejected() -> None:
     """Verify GFN0 rejects low-level keyword overrides."""
     _, numbers, positions, ihelp, h0_setup, integrals = build_problem("H2")
-    interactions = InteractionList()
-    cache = interactions.get_cache(numbers, positions, ihelp)
     config = ConfigSCF(method=labels.GFN0_XTB)
     charge = torch.tensor(0.0, dtype=torch.float64)
 
@@ -325,8 +320,7 @@ def test_gfn0_low_level_engine_overrides_are_rejected() -> None:
                 positions,
                 charge,
                 None,
-                interactions,
-                cache,
+                (),
                 ihelp,
                 config,
                 integrals,

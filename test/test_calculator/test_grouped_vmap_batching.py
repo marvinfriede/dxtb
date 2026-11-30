@@ -36,11 +36,11 @@ from dxtb._src.calculators.batch import (
     can_vmap_system,
     evaluate_lane_group,
     evaluate_packed_systems,
-    evaluate_systems_independently,
     group_lanes,
 )
 from dxtb._src.calculators.model import Model, System
 from dxtb._src.calculators.result import Result
+from dxtb._src.calculators.singlepoint import singlepoint
 from dxtb.config import Config
 
 DTYPE = torch.float64
@@ -138,7 +138,7 @@ def _packed_positions(
 
 
 def _group_layout(groups) -> list[tuple[tuple[int, ...], bool]]:
-    return [(group.source_ids, group.use_vmap) for group in groups]
+    return [(group.lane_indices, group.use_vmap) for group in groups]
 
 
 def _assert_lane_matches(
@@ -336,7 +336,7 @@ def test_fully_heterogeneous_batch_equals_independent_evaluation() -> None:
 
     positions = tuple(_geometry(c) for c in compositions)
     packed = evaluate_packed_systems(systems, positions)
-    independent = evaluate_systems_independently(systems, positions)
+    independent = [singlepoint(s, p) for s, p in zip(systems, positions)]
 
     for lane, (system, reference) in enumerate(zip(systems, independent)):
         nat = positions[lane].shape[0]
@@ -364,7 +364,7 @@ def test_mapped_group_matches_independent_eager_evaluation() -> None:
     mapped = evaluate_lane_group(
         group, _sp_fixed, pos_b, chrg_b, None, None, None
     )
-    eager = evaluate_systems_independently((system,) * 3, positions, 0.0)
+    eager = [singlepoint(system, p, 0.0) for p in positions]
 
     for lane in range(3):
         nao = system.ihelp.nao

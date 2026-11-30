@@ -29,6 +29,7 @@ All derivatives are taken along a direction ``v`` with nested autograd.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from typing import Any
 
 import mpmath
 import numpy as np
@@ -43,6 +44,12 @@ from dxtb._src.typing import DD
 from dxtb._src.wavefunction import filling
 
 from ..conftest import DEVICE
+
+
+def _fermi_core(*args: Any, **kwargs: Any) -> Any:
+    """Fixed-trip Fermi occupation result, as the SCF evaluates it."""
+    return filling._get_fermi_occupation_core_state(*args, **kwargs).result
+
 
 dd: DD = {"device": DEVICE, "dtype": torch.double}
 
@@ -1014,7 +1021,7 @@ def test_fermi_primal_search_shortcut_matches_fallback_across_regimes(
         def eval_mixed(pair: torch.Tensor) -> torch.Tensor:
             alpha = pair[0]
             beta = pair[1]
-            res = filling.get_fermi_occupation_core(
+            res = _fermi_core(
                 nel0 + beta * dir_nel,
                 emo0 + alpha * dir_emo,
                 kt,
@@ -1074,7 +1081,7 @@ def test_fermi_primal_search_shortcut_matches_fallback_across_regimes(
         kt_t = torch.tensor(kt_b, dtype=dtype, device=DEVICE)
 
         def eval_boundary(alpha: torch.Tensor) -> torch.Tensor:
-            res = filling.get_fermi_occupation_core(
+            res = _fermi_core(
                 nel_boundary,
                 emo0 + alpha * dir_emo,
                 kt_t,
@@ -1085,13 +1092,13 @@ def test_fermi_primal_search_shortcut_matches_fallback_across_regimes(
             return (res.occupation * w_occ).sum()
 
         z0 = torch.zeros((), dtype=dtype, device=DEVICE)
-        opt_b = filling.get_fermi_occupation_core(
+        opt_b = _fermi_core(
             nel_boundary, emo0, kt_t, mask=mask, maxiter=maxit_b, diff_order=3
         )
         opt_g = jacfwd(eval_boundary)(z0)
         with monkeypatch.context() as m:
             m.setattr(filling, "_unwrap_gradtracking_tensor", return_none)
-            ref_b = filling.get_fermi_occupation_core(
+            ref_b = _fermi_core(
                 nel_boundary,
                 emo0,
                 kt_t,

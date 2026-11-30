@@ -34,7 +34,6 @@ from dxtb._src.calculators.result import ChargeResult, PotentialResult, Result
 from dxtb._src.calculators.singlepoint import (
     Scalar,
     _singlepoint_core,
-    singlepoint,
 )
 from dxtb._src.components.interactions.field.efield import LABEL_EFIELD
 from dxtb._src.components.interactions.field.efieldgrad import LABEL_EFIELD_GRAD
@@ -58,11 +57,9 @@ __all__ = [
     "evaluate_batch_singlepoint",
     "evaluate_lane_group",
     "evaluate_packed_systems",
-    "evaluate_systems_independently",
     "group_lanes",
     "normalize_batch_inputs",
     "pack_lane_results",
-    "pack_system_results",
     "pad_atom_axes",
     "write_packed_integrals",
 ]
@@ -157,10 +154,6 @@ class LaneGroup:
     index_tensor: Tensor
     nat: int
     use_vmap: bool
-
-    @property
-    def source_ids(self) -> tuple[int, ...]:
-        return self.lane_indices
 
     def to(
         self,
@@ -835,9 +828,6 @@ def pack_lane_results(
     return Result(classical=cls_p, iterations=iters, charges=ch, potential=pt, converged=conv, residual=resid, **pad)  # type: ignore[arg-type]
 
 
-pack_system_results = pack_lane_results
-
-
 def _enforce_mapped_convergence(
     conv: Tensor | None, sys: System, lanes: tuple[int, ...]
 ) -> None:
@@ -965,59 +955,6 @@ def group_lanes(systems: Sequence[System]) -> tuple[LaneGroup, ...]:
                 len(m) > 1 and _vmap_eligible_no_raise(s),
             )
         )
-    return tuple(out)
-
-
-def evaluate_systems_independently(
-    systems: Sequence[System],
-    positions: Sequence[Tensor] | Tensor,
-    charges: Scalar = defaults.CHRG,
-    spins: Scalar | None = defaults.SPIN,
-    *,
-    source_ids: Sequence[int] | None = None,
-    field: Tensor | None = None,
-    field_grad: Tensor | None = None,
-) -> tuple[Result, ...]:
-    """Evaluate 1D ``System``s one by one with eager convergence diagnostics."""
-    n = len(systems)
-    if n == 0:
-        raise ValueError("Independent evaluation requires at least one System.")
-    sids = tuple(range(n)) if source_ids is None else source_ids
-    if len(sids) != n or len(set(sids)) != n:
-        raise ValueError("Source identifiers must be unique and aligned.")
-    for sys in {id(s): s for s in systems}.values():
-        can_vmap_system(sys)
-
-    dev, dt = systems[0].device, systems[0].dtype
-    cb = _norm_scalar("charge", charges, n, True, dev, dt)
-    sb = (
-        None if spins is None else _norm_scalar("spin", spins, n, True, dev, dt)
-    )
-    fb, fgb = _norm_field("field", field, (3,), n, True, dev, dt), _norm_field(
-        "field_grad", field_grad, (3, 3), n, True, dev, dt
-    )
-
-    out: list[Result] = []
-    for i, sid in enumerate(sids):
-        pi = (
-            positions[i, : int(systems[i].numbers.shape[0])]
-            if isinstance(positions, Tensor)
-            else positions[i]
-        )
-        try:
-            out.append(
-                singlepoint(
-                    systems[i],
-                    pi,
-                    cb[i],
-                    _idx(sb, i),
-                    _idx(fb, i),
-                    _idx(fgb, i),
-                )
-            )
-        except Exception as err:
-            _src_id(err, sid)
-            raise
     return tuple(out)
 
 

@@ -50,11 +50,10 @@ from .gfn0 import (
     get_gfn0_coordination_number,
     get_gfn0_eeq_charges,
     get_gfn0_selfenergy,
-    new_gfn0_model,
     setup_gfn0_h0,
 )
-from .gfn1 import gather_gfn1_hscale, new_gfn1_model, setup_gfn1_h0
-from .gfn2 import gather_gfn2_hscale, new_gfn2_model, setup_gfn2_h0
+from .gfn1 import gather_gfn1_hscale, setup_gfn1_h0
+from .gfn2 import gather_gfn2_hscale, setup_gfn2_h0
 from .h0 import (
     H0Setup,
     build_eht_hcore,
@@ -79,9 +78,6 @@ __all__ = [
     "get_gfn0_selfenergy",
     "get_method",
     "get_occupation",
-    "new_gfn0_model",
-    "new_gfn1_model",
-    "new_gfn2_model",
     "setup_gfn0_h0",
     "setup_gfn1_h0",
     "setup_gfn2_h0",

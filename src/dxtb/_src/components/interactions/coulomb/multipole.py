@@ -39,7 +39,7 @@ from tad_mctc.tree import Node, child
 
 from dxtb import IndexHelper
 from dxtb._src.param import Param, ParamModule, as_param_module
-from dxtb._src.typing import DD, Any, Tensor, override
+from dxtb._src.typing import DD, Tensor, override
 from dxtb._src.utils.tensors import normalize_device
 
 from ..base import Interaction, InteractionCache

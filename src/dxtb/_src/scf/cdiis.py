@@ -292,12 +292,6 @@ def _condition_from_norm_gram(
     return c, torch.isfinite(ev).all() & torch.isfinite(c)
 
 
-def _history_condition(errors: Tensor, count: Tensor) -> tuple[Tensor, Tensor]:
-    """Compute the normalized Gram condition number of the active CDIIS errors."""
-    _, norm_gram = _gram_and_norm_gram(errors)
-    return _condition_from_norm_gram(norm_gram, count)
-
-
 def _no_drop_host(drop: Tensor) -> bool:
     """Return ``True`` on CPU when unwrapped ``drop`` is all ``False``."""
     if drop.device.type != "cpu":
@@ -338,17 +332,6 @@ def _prune_history_with_gram(
         pruned,
         (count >= 2) & ~(ok & (c <= lim)),
     )
-
-
-def _prune_history(
-    history: CDIISState, count: Tensor, settings: CDIISConvergerSettings
-) -> tuple[CDIISState, Tensor, Tensor, Tensor, Tensor]:
-    """Drop oldest CDIIS vectors until the normalized Gram matrix is well conditioned."""
-    _, norm_gram = _gram_and_norm_gram(history.error_history)
-    trunc, cnt, c, _ok, pruned, rst = _prune_history_with_gram(
-        history, count, settings, norm_gram
-    )
-    return trunc, cnt, c, pruned, rst
 
 
 def _solve_pulay_coefficients(

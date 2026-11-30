@@ -10,9 +10,9 @@ from dxtb import GFN1_XTB, ParamModule, labels
 from dxtb._src.calculators.batch import (
     can_vmap_system,
     evaluate_packed_systems,
-    evaluate_systems_independently,
 )
 from dxtb._src.calculators.model import Model, System
+from dxtb._src.calculators.singlepoint import singlepoint
 from dxtb._src.components.classicals import DispersionD3
 from dxtb._src.components.classicals.base import Classical
 from dxtb._src.components.classicals.dispersion import new_dispersion
@@ -143,19 +143,12 @@ def test_libcint_independent_evaluation_matches_independent_serial_systems() -> 
     assert not can_vmap_system(a)
     assert not can_vmap_system(b)
 
-    composed = evaluate_systems_independently(
-        (a, b), (pa, pb), source_ids=(4, 19)
-    )
-    reversed_result = evaluate_systems_independently(
-        (b, a), (pb, pa), source_ids=(19, 4)
-    )
-    for actual, system, pos in zip(composed, (a, b), (pa, pb)):
+    for system, pos in zip((a, b), (pa, pb)):
+        actual = singlepoint(system, pos)
         expected = system.singlepoint(pos)
         torch.testing.assert_close(actual.energy, expected.energy)
         torch.testing.assert_close(actual.hcore, expected.hcore)
         torch.testing.assert_close(actual.overlap, expected.overlap)
-    for actual, expected in zip(composed, reversed_result[::-1]):
-        torch.testing.assert_close(actual.energy, expected.energy)
 
 
 def test_libcint_independent_evaluation_preserves_shared_fields_and_responses() -> (
@@ -168,12 +161,10 @@ def test_libcint_independent_evaluation_preserves_shared_fields_and_responses() 
     field_grad = torch.eye(3, dtype=DTYPE) * 0.002
     pos_a = _positions(numbers).requires_grad_()
     pos_b = _positions(numbers).requires_grad_()
-    result = evaluate_systems_independently(
-        (system, system),
-        (pos_a, pos_b),
-        field=field,
-        field_grad=field_grad,
-    )
+    result = [
+        singlepoint(system, pos, field=field, field_grad=field_grad)
+        for pos in (pos_a, pos_b)
+    ]
     serial = system.singlepoint(pos_a, field=field, field_grad=field_grad)
     torch.testing.assert_close(result[0].energy, serial.energy)
     (composed_field_grad,) = torch.autograd.grad(
@@ -193,15 +184,13 @@ def test_libcint_independent_evaluation_keeps_per_system_charge_and_spin() -> (
     a = _system(na, driver=labels.INTDRIVER_LIBCINT)
     b = _system(nb, driver=labels.INTDRIVER_LIBCINT)
     pa, pb = _positions(na), _positions(nb)
-    composed = evaluate_systems_independently(
-        (a, b),
-        (pa, pb),
-        charges=torch.tensor([1.0, 0.0], dtype=DTYPE),
-        spins=torch.tensor([1.0, 0.0], dtype=DTYPE),
-    )
-    for result, system, pos, charge, spin in zip(
-        composed, (a, b), (pa, pb), (1, 0), (1, 0)
-    ):
+    for system, pos, charge, spin in zip((a, b), (pa, pb), (1, 0), (1, 0)):
+        result = singlepoint(
+            system,
+            pos,
+            torch.tensor(float(charge), dtype=DTYPE),
+            torch.tensor(float(spin), dtype=DTYPE),
+        )
         serial = system.singlepoint(pos, chrg=charge, spin=spin)
         torch.testing.assert_close(result.energy, serial.energy)
         torch.testing.assert_close(result.scf, serial.scf)
@@ -225,7 +214,7 @@ def test_libcint_independent_evaluation_preserves_model_parameter_gradient() -> 
     )
     system = Model(par=par, config=config).setup(numbers)
     positions = _positions(numbers.tolist()).requires_grad_()
-    composed = evaluate_systems_independently((system,), (positions,))[0]
+    composed = singlepoint(system, positions)
     (composed_grad,) = torch.autograd.grad(
         composed.energy.sum(), kpol, retain_graph=True
     )
@@ -246,10 +235,8 @@ def test_field_label_conflict_is_not_silently_replaced() -> None:
     numbers = [1, 1]
     system = _system(numbers, interaction=(custom,))
     with pytest.raises(ValueError, match="ElectricField"):
-        evaluate_systems_independently(
-            (system,),
-            (_positions(numbers),),
-            field=torch.ones(3, dtype=DTYPE),
+        singlepoint(
+            system, _positions(numbers), field=torch.ones(3, dtype=DTYPE)
         )
 
 
@@ -261,8 +248,8 @@ def test_custom_interaction_independent_and_vmap_eligibility() -> None:
     b = _system(nb, interaction=(interaction,))
     pa, pb = _positions(na), _positions(nb)
     assert can_vmap_system(a)
-    composed = evaluate_systems_independently((a, b), (pa, pb))
-    for actual, system, pos in zip(composed, (a, b), (pa, pb)):
+    for system, pos in zip((a, b), (pa, pb)):
+        actual = singlepoint(system, pos)
         expected = system.singlepoint(pos)
         torch.testing.assert_close(actual.energy, expected.energy)
 
@@ -276,8 +263,8 @@ def test_custom_classical_cache_and_non_component_rejection() -> None:
     positions = _positions(numbers)
     assert can_vmap_system(system)
     assert len(_CACHE_CALLS) == 1
-    first = evaluate_systems_independently((system,), (positions,))[0]
-    second = evaluate_systems_independently((system,), (positions,))[0]
+    first = singlepoint(system, positions)
+    second = singlepoint(system, positions)
     first_classicals = dict(first.classical)
     second_classicals = dict(second.classical)
     assert component.label in first_classicals
@@ -315,7 +302,7 @@ def test_independent_evaluation_preserves_custom_classical_position_gradient() -
     system = _system(numbers, classical=(component,))
     mapped_pos = _positions(numbers).requires_grad_()
     serial_pos = _positions(numbers).requires_grad_()
-    result = evaluate_systems_independently((system,), (mapped_pos,))[0]
+    result = singlepoint(system, mapped_pos)
     serial = system.singlepoint(serial_pos)
     (mapped_grad,) = torch.autograd.grad(result.energy.sum(), mapped_pos)
     (serial_grad,) = torch.autograd.grad(serial.energy.sum(), serial_pos)
@@ -331,52 +318,12 @@ def test_independent_evaluation_preserves_additional_classical_position_gradient
     system = _system(numbers, classical=(component,))
     mapped_pos = _positions(numbers).requires_grad_()
     serial_pos = _positions(numbers).requires_grad_()
-    result = evaluate_systems_independently((system,), (mapped_pos,))[0]
+    result = singlepoint(system, mapped_pos)
     serial = system.singlepoint(serial_pos)
     (mapped_grad,) = torch.autograd.grad(result.energy.sum(), mapped_pos)
     (serial_grad,) = torch.autograd.grad(serial.energy.sum(), serial_pos)
     torch.testing.assert_close(mapped_grad, serial_grad)
     assert torch.count_nonzero(mapped_grad) > 0
-
-
-def test_vmap_eligible_system_is_accepted_by_independent_evaluation() -> None:
-    """Independent evaluation does not care whether a lane could be mapped."""
-    numbers = [1, 1]
-    system = _system(numbers)
-    positions = _positions(numbers)
-    assert can_vmap_system(system)
-
-    result = evaluate_systems_independently((system,), (positions,))[0]
-
-    torch.testing.assert_close(
-        result.energy, system.singlepoint(positions).energy
-    )
-
-
-@pytest.mark.parametrize(
-    "options",
-    [
-        {"fermi_etemp": -1.0},
-        {"fermi_maxiter": -1},
-    ],
-    ids=["negative-temperature", "negative-fermi-maxiter"],
-)
-def test_invalid_fermi_edges_are_rejected(
-    options: dict[str, float | int],
-) -> None:
-    config = Config.create(
-        method="GFN1-xTB",
-        int_driver=labels.INTDRIVER_PYTORCH,
-        int_level=labels.INTLEVEL_QUADRUPOLE,
-        **options,
-    )
-    system = Model(
-        par=ParamModule(GFN1_XTB, device=DEVICE, dtype=DTYPE), config=config
-    ).setup(torch.tensor([1, 1], device=DEVICE))
-    with pytest.raises(
-        ValueError, match="Electronic Temperature|Fermi maxiter"
-    ):
-        can_vmap_system(system)
 
 
 def test_negative_outer_maxiter_keeps_functional_error_policy() -> None:
@@ -405,9 +352,7 @@ def test_classical_only_calculation_retains_separate_route() -> None:
         par=ParamModule(GFN1_XTB, device=DEVICE, dtype=DTYPE), config=config
     ).setup(torch.tensor(numbers, device=DEVICE))
     assert not can_vmap_system(system)
-    result = evaluate_systems_independently((system,), (_positions(numbers),))[
-        0
-    ]
+    result = singlepoint(system, _positions(numbers))
     assert result.scf is not None
     assert torch.count_nonzero(result.scf) == 0
     assert result.charges is None
@@ -420,10 +365,10 @@ def test_heterogeneous_classical_results_keep_per_system_schema() -> None:
     second_component = _extra_d3(numbers, "D3:second")
     first_system = _system(numbers, classical=(first_component,))
     second_system = _system(numbers, classical=(second_component,))
-    results = evaluate_systems_independently(
-        (first_system, second_system),
-        (_positions(numbers), _positions(numbers, shift=0.1)),
-    )
+    results = [
+        singlepoint(first_system, _positions(numbers)),
+        singlepoint(second_system, _positions(numbers, shift=0.1)),
+    ]
 
     assert first_component.label in dict(results[0].classical)
     assert second_component.label not in dict(results[0].classical)
@@ -438,64 +383,6 @@ def test_heterogeneous_classical_results_keep_per_system_schema() -> None:
         label for label in labels_1 if label != second_component.label
     )
     assert common_0 == common_1
-
-
-def test_independent_evaluation_preserves_original_exception_and_source_id(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Retained evaluation re-raises the original exception with lane context."""
-    from dxtb._src.calculators import batch as batch_mod
-
-    system = _system([1, 1], driver=labels.INTDRIVER_LIBCINT)
-    original_error = ValueError("invalid geometry")
-
-    def fail(*args, **kwargs):
-        raise original_error
-
-    monkeypatch.setattr(batch_mod, "singlepoint", fail)
-    with pytest.raises(ValueError, match="invalid geometry") as err:
-        evaluate_systems_independently(
-            (system,), (_positions([1, 1]),), source_ids=(91,)
-        )
-
-    assert err.value is original_error
-    assert err.value.source_id == 91
-
-
-def test_invalid_geometry_error_matches_independent_serial_call() -> None:
-    """Invalid geometry errors retain the single-System owner and category."""
-    pytest.importorskip("tad_libcint")
-    system = _system([1, 1], driver=labels.INTDRIVER_LIBCINT)
-    invalid_positions = torch.zeros(3, dtype=DTYPE)
-
-    with pytest.raises(Exception) as serial_error:
-        system.singlepoint(invalid_positions)
-    with pytest.raises(type(serial_error.value)) as composed_error:
-        evaluate_systems_independently((system,), (invalid_positions,))
-
-    assert str(composed_error.value) == str(serial_error.value)
-    assert composed_error.value.source_id == 0
-
-
-def test_independent_evaluation_propagates_numerical_failures(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from dxtb._src.calculators import batch as batch_mod
-
-    numbers = [1, 1]
-    system = _system(numbers, driver=labels.INTDRIVER_LIBCINT)
-
-    def fail(*args, **kwargs):
-        raise RuntimeError("injected evaluation failure")
-
-    monkeypatch.setattr(batch_mod, "singlepoint", fail)
-    with pytest.raises(
-        RuntimeError, match="injected evaluation failure"
-    ) as err:
-        evaluate_systems_independently(
-            (system,), (_positions(numbers),), source_ids=(37,)
-        )
-    assert err.value.source_id == 37
 
 
 def test_s13_strategy_method_and_differentiation_eligibility() -> None:

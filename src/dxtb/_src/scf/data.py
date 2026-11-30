@@ -23,39 +23,20 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import torch
-from tad_mctc.exceptions import DeviceError, DtypeError
 from tad_mctc.tools.compile import is_compiling
 from tad_mctc.tree import Node, child, context
 from tad_mctc.units.energy import KELVIN2AU
-from torch.utils import _pytree as pytree
 
 from dxtb import IndexHelper
-from dxtb._src.components.custom import validate_custom_cache
 from dxtb._src.components.interactions import (
     Charges,
     Interaction,
-    InteractionList,
-    InteractionListCache,
     Potential,
 )
 from dxtb._src.components.interactions.base import (
     InteractionCache,
     InteractionPotentialPlan,
     build_interaction_potential_plan,
-    validate_unique_interaction_labels,
-)
-from dxtb._src.components.interactions.coulomb.multipole import AES2Cache
-from dxtb._src.components.interactions.coulomb.secondorder import ES2Cache
-from dxtb._src.components.interactions.coulomb.thirdorder import ES3Cache
-from dxtb._src.components.interactions.dispersion.d4sc import (
-    DispersionD4SCCache,
-)
-from dxtb._src.components.interactions.field.efield import ElectricFieldCache
-from dxtb._src.components.interactions.field.efieldgrad import (
-    ElectricFieldGradCache,
-)
-from dxtb._src.components.interactions.solvation.alpb import (
-    GeneralizedBornCache,
 )
 from dxtb._src.constants import defaults
 from dxtb._src.integral.container import IntegralMatrices
@@ -87,12 +68,9 @@ __all__ = [
     "pack_potential",
     "potential_layout",
     "restore_layout_padding",
-    "scf_interactions_eligible",
     "setup_scf_inputs",
-    "setup_scf_inputs_core",
     "unpack_charges",
     "unpack_potential",
-    "validate_scf_interactions",
 ]
 
 _SQRT2 = math.sqrt(2.0)
@@ -199,202 +177,7 @@ class SCFResult(Node):
     residual: Tensor = child()
 
 
-def _valid_spin_list(items: list[object]) -> bool:
-    return all(
-        (
-            _valid_spin_list(x)
-            if isinstance(x, list)
-            else isinstance(x, (int, float)) and not isinstance(x, bool)
-        )
-        for x in items
-    )
-
-
-def _chk_tensor(
-    name: str,
-    t: object,
-    dev: torch.device,
-    dt: torch.dtype | None,
-    shp: tuple[int, ...] | None = None,
-) -> None:
-    if not isinstance(t, Tensor):
-        raise TypeError(f"SCFInputs '{name}' must be a Tensor.")
-    if t.device != dev:
-        raise DeviceError(
-            f"Device mismatch: numbers on '{dev}', '{name}' on '{t.device}'."
-        )
-    if dt is None:
-        if t.is_floating_point() or t.is_complex() or t.dtype is torch.bool:
-            raise TypeError(f"SCFInputs '{name}' must have an integer dtype.")
-    elif t.dtype != dt:
-        raise DtypeError(
-            f"Dtype mismatch: expected '{dt}', '{name}' has '{t.dtype}'."
-        )
-    if shp is not None and tuple(t.shape) != shp:
-        raise ValueError(f"SCFInputs '{name}' shape {tuple(t.shape)} != {shp}.")
-
-
-def _validate_scf_preamble(
-    numbers: Tensor,
-    ihelp: IndexHelper,
-    *,
-    integrals: IntegralMatrices | None = None,
-    positions: Tensor | None = None,
-    refocc: Tensor | None = None,
-    chrg: object = None,
-    spin: object = None,
-) -> tuple[torch.device, torch.dtype, tuple[int, ...], int, int, int]:
-    if not isinstance(numbers, Tensor) or numbers.numel() == 0:
-        raise ValueError("SCFInputs require a non-empty atomic-number tensor.")
-    dev = numbers.device
-    _chk_tensor("numbers", numbers, dev, None)
-    if not isinstance(ihelp, IndexHelper):
-        raise TypeError("SCFInputs requires an IndexHelper.")
-    if any(
-        not isinstance(getattr(ihelp, k), Tensor) for k in ihelp._child_names
-    ):
-        raise TypeError("IndexHelper fields must be torch.Tensor instances.")
-    if not ihelp.has_uniform_device(dev):
-        raise DeviceError("Device mismatch between numbers and IndexHelper.")
-    ihelp._validate()
-    if ihelp.unique_angular.dtype is not torch.int64:
-        raise TypeError("SCFInputs IndexHelper must have dtype torch.int64.")
-    if numbers.ndim != (1 if ihelp.batch_mode == 0 else 2):
-        raise ValueError(
-            "SCF numbers rank does not match IndexHelper.batch_mode."
-        )
-    if ihelp.atom_to_unique.shape != numbers.shape:
-        raise ValueError(
-            "SCFInputs IndexHelper atom shape does not match numbers."
-        )
-
-    b, nat = tuple(numbers.shape[:-1]), numbers.shape[-1]
-    nsh, nao = ihelp.shells_to_atom.shape[-1], ihelp.orbitals_to_shell.shape[-1]
-    if nsh == 0 or nao == 0:
-        raise ValueError("SCF requires at least one shell and orbital.")
-    if integrals is not None and (
-        integrals.hcore is None or integrals.overlap is None
-    ):
-        raise ValueError("SCFInputs require hcore and overlap integrals.")
-    anc = (
-        integrals.hcore
-        if integrals is not None
-        else (positions if positions is not None else refocc)
-    )
-    if not isinstance(anc, Tensor) or not anc.is_floating_point():
-        raise TypeError("SCFInputs floating inputs must have a floating dtype.")
-    fdt = anc.dtype
-
-    if refocc is not None:
-        _chk_tensor("refocc", refocc, dev, fdt)
-        nus = ihelp.unique_angular.shape[-1]
-        if tuple(refocc.shape) not in ((nus,), (*b, nus)):
-            raise ValueError("SCFInputs 'refocc' shape is incompatible.")
-    c_shps = ((), (1,)) if not b else ((*b, 1),)
-    for name, val, shps in (("chrg", chrg, c_shps), ("spin", spin, ((*b, 1),))):
-        if val is None or (
-            name == "spin" and isinstance(val, list) and _valid_spin_list(val)
-        ):
-            continue
-        if (
-            not isinstance(val, Tensor)
-            or val.is_complex()
-            or val.dtype is torch.bool
-        ):
-            raise TypeError(
-                f"SCFInputs '{name}' must be a real numeric tensor."
-            )
-        _chk_tensor(name, val, dev, val.dtype)
-        if tuple(val.shape) not in shps:
-            raise ValueError(f"SCFInputs '{name}' shape is incompatible.")
-    if positions is not None:
-        _chk_tensor("positions", positions, dev, fdt, (*b, nat, 3))
-    if integrals is not None:
-        ispecs = (
-            ("hcore", integrals.hcore, (*b, nao, nao)),
-            ("overlap", integrals.overlap, (*b, nao, nao)),
-            ("dipole", integrals.dipole, (*b, 3, nao, nao)),
-            ("quadrupole", integrals.quadrupole, (*b, 6, nao, nao)),
-        )
-        for name, t, shp in ispecs:
-            if t is not None:
-                _chk_tensor(name, t, dev, fdt, shp)
-    return dev, fdt, b, nat, nsh, nao
-
-
-def _build_entries(
-    interactions: InteractionList,
-    data: InteractionListCache,
-    dev: torch.device,
-    fdt: torch.dtype,
-    b: tuple[int, ...],
-    nat: int,
-    nsh: int,
-) -> tuple[InteractionEntry, ...]:
-    aes_f = (
-        ("dkernel", (nat, 1)),
-        ("qkernel", (nat, 1)),
-        ("amat_sd", (nat, nat, 3)),
-        ("amat_dd", (nat, nat, 3, 3)),
-        ("amat_sq", (nat, nat, 6)),
-    )
-    ef_f = (("vat", (nat,)), ("vdp", (nat, 3)))
-    efg_f = (*ef_f, ("vqp", (nat, 6)))
-    fixed = {
-        AES2Cache: ("aes2", aes_f),
-        GeneralizedBornCache: ("generalized_born", (("mat", (nat, nat)),)),
-        ElectricFieldCache: ("electric_field", ef_f),
-        ElectricFieldGradCache: ("electric_field_grad", efg_f),
-    }
-    out: list[InteractionEntry] = []
-    for comp in interactions.components:
-        cache = data[comp.label]
-        if isinstance(cache, ES2Cache):
-            d = nsh if cache.shell_resolved else nat
-            _chk_tensor("es2.mat", cache.mat, dev, fdt, (*b, d, d))
-        elif isinstance(cache, ES3Cache):
-            d = nsh if cache.shell_resolved else nat
-            _chk_tensor("es3.hd", cache.hd, dev, fdt, (*b, d))
-        elif type(cache) in fixed:
-            pfx, flds = fixed[type(cache)]
-            for fn, fs in flds:
-                _chk_tensor(
-                    f"{pfx}.{fn}", getattr(cache, fn), dev, fdt, (*b, *fs)
-                )
-        elif isinstance(cache, DispersionD4SCCache):
-            rc6 = cache.rc6
-            _chk_tensor("d4sc.rc6", rc6, dev, fdt)
-            if rc6.ndim != len(b) + 4 or rc6.shape[-2] != rc6.shape[-1]:
-                raise ValueError("SCFInputs 'd4sc.rc6' invalid.")
-            nr = int(rc6.shape[-1])
-            _chk_tensor("d4sc.numbers", cache.numbers, dev, None, (*b, nat))
-            _chk_tensor("d4sc.rc6", rc6, dev, fdt, (*b, nat, nat, nr, nr))
-            for lf in pytree.tree_leaves(cache.model):
-                if isinstance(lf, Tensor):
-                    _chk_tensor(
-                        "d4sc.model",
-                        lf,
-                        dev,
-                        fdt if lf.is_floating_point() else lf.dtype,
-                    )
-            _chk_tensor("d4sc.cn", cache.cn, dev, fdt, (*b, nat))
-            _chk_tensor(
-                "d4sc.dispmat", cache.dispmat, dev, fdt, (*b, nat, nat, nr, nr)
-            )
-        else:
-            validate_custom_cache(comp, cache)
-            for lf in pytree.tree_leaves((comp, cache)):
-                if isinstance(lf, Tensor):
-                    if lf.is_complex():
-                        raise TypeError(
-                            f"SCFInputs '{comp.label}' must not be complex."
-                        )
-                    _chk_tensor(comp.label, lf, dev, lf.dtype)
-        out.append(InteractionEntry(component=comp, cache=cache))
-    return tuple(out)
-
-
-def setup_scf_inputs_core(
+def setup_scf_inputs(
     numbers: Tensor,
     integrals: IntegralMatrices,
     n0: Tensor,
@@ -404,7 +187,7 @@ def setup_scf_inputs_core(
     ihelp: IndexHelper,
     config: ConfigSCF,
 ) -> SCFInputs:
-    """Compute ``S^{-1/2}`` and build ``SCFInputs`` from pre-validated inputs."""
+    """Compute ``S^{-1/2}`` and build ``SCFInputs`` from validated inputs."""
     assert integrals.hcore is not None and integrals.overlap is not None
     fdt = integrals.hcore.dtype
     b, nat, nao = tuple(numbers.shape[:-1]), numbers.shape[-1], n0.shape[-1]
@@ -479,55 +262,6 @@ def setup_scf_inputs_core(
         all_atoms_active=all_at,
         inv_chol_finite=ic_fin,
     )
-
-
-def setup_scf_inputs(
-    numbers: Tensor,
-    integrals: IntegralMatrices,
-    n0: Tensor,
-    occupation: Tensor,
-    nel: Tensor,
-    interactions: InteractionList,
-    interaction_data: InteractionListCache,
-    ihelp: IndexHelper,
-    config: ConfigSCF,
-) -> SCFInputs:
-    """Validate inputs, compute ``S^{-1/2}``, and build ``SCFInputs``."""
-    if config.fermi.etemp < 0.0:
-        raise ValueError("Electronic temperature must be non-negative.")
-    if config.fermi.maxiter < 0:
-        raise ValueError("Fermi maxiter must be non-negative.")
-    validate_scf_interactions(interactions)
-    dev, fdt, b, nat, nsh, nao = _validate_scf_preamble(
-        numbers, ihelp, integrals=integrals
-    )
-    _chk_tensor("n0", n0, dev, fdt, (*b, nao))
-    _chk_tensor("nel", nel, dev, fdt, (*b, 2))
-    _chk_tensor("occupation", occupation, dev, fdt, (*b, 2, nao))
-    entries = _build_entries(
-        interactions, interaction_data, dev, fdt, b, nat, nsh
-    )
-    return setup_scf_inputs_core(
-        numbers, integrals, n0, occupation, nel, entries, ihelp, config
-    )
-
-
-def scf_interactions_eligible(
-    interactions: InteractionList,
-) -> tuple[bool, str]:
-    bad = [c for c in interactions.components if not isinstance(c, Interaction)]
-    return not bad, ", ".join(
-        f"{type(c).__module__}.{type(c).__qualname__}" for c in bad
-    )
-
-
-def validate_scf_interactions(interactions: InteractionList) -> None:
-    ok, names = scf_interactions_eligible(interactions)
-    if not ok:
-        raise TypeError(
-            f"SCF requires Interaction instances; got unsupported component(s): {names}."
-        )
-    validate_unique_interaction_labels(interactions.components)
 
 
 def _row_lengths(

@@ -58,10 +58,8 @@ __all__ = [
     "get_alpha_beta_occupation",
     "get_aufbau_occupation",
     "get_fermi_energy",
-    "get_fermi_entropy",
     "get_fermi_entropy_finite",
     "get_fermi_occupation",
-    "get_fermi_occupation_core",
     "primal_fermi_occupation",
     "spin_electron_violations",
 ]
@@ -1032,27 +1030,6 @@ def _get_fermi_occupation_core_state(
     )
 
 
-def get_fermi_occupation_core(
-    nel: Tensor,
-    emo: Tensor,
-    kt: Tensor,
-    mask: Tensor | None = None,
-    thr: Tensor | float | int | None = None,
-    maxiter: int = 200,
-    diff_order: int | None = None,
-) -> FermiOccupationResult:
-    """Evaluate fixed-trip Fermi filling and return its existing public result."""
-    return _get_fermi_occupation_core_state(
-        nel,
-        emo,
-        kt,
-        mask=mask,
-        thr=thr,
-        maxiter=maxiter,
-        diff_order=diff_order,
-    ).result
-
-
 def primal_fermi_occupation(
     emo: Tensor,
     nel: Tensor,
@@ -1404,11 +1381,26 @@ def _fermi_search_step(
     return resid, done, next_e, lo_next, hi_next
 
 
-def get_fermi_entropy(
+def get_fermi_entropy_low_temperature(occupation: Tensor, kt: Tensor) -> Tensor:
+    """Return the clamped entropy expression below the Fermi cutoff."""
+    eps = torch.tensor(
+        torch.finfo(occupation.dtype).eps,
+        device=occupation.device,
+        dtype=occupation.dtype,
+    )
+    occ = torch.clamp(occupation, min=eps)
+    hole = torch.clamp(1 - occupation, min=eps)
+    g = torch.log(occ**occ * hole**hole)
+    return g.sum(-2) * kt
+
+
+def get_fermi_entropy_finite(
     occupation: Tensor, emo: Tensor, kt: Tensor, mask: Tensor | None = None
 ) -> Tensor:
     r"""
-    Orbital-resolved electronic free energy :math:`G = -TS` of the occupations.
+    Orbital-resolved electronic free energy :math:`G = -TS` of the occupations
+    at a positive temperature (see :func:`get_fermi_entropy_low_temperature`
+    below the temperature cutoff).
 
     .. math::
 
@@ -1448,28 +1440,6 @@ def get_fermi_entropy(
     Tensor
         Orbital-resolved free energy, summed over the channels (``[b, n]``).
     """
-    if bool(torch.all(kt < 3e-7).item()):
-        return get_fermi_entropy_low_temperature(occupation, kt)
-    return get_fermi_entropy_finite(occupation, emo, kt, mask)
-
-
-def get_fermi_entropy_low_temperature(occupation: Tensor, kt: Tensor) -> Tensor:
-    """Return the clamped entropy expression below the Fermi cutoff."""
-    eps = torch.tensor(
-        torch.finfo(occupation.dtype).eps,
-        device=occupation.device,
-        dtype=occupation.dtype,
-    )
-    occ = torch.clamp(occupation, min=eps)
-    hole = torch.clamp(1 - occupation, min=eps)
-    g = torch.log(occ**occ * hole**hole)
-    return g.sum(-2) * kt
-
-
-def get_fermi_entropy_finite(
-    occupation: Tensor, emo: Tensor, kt: Tensor, mask: Tensor | None = None
-) -> Tensor:
-    """Evaluate positive-temperature entropy without a tensor-valued branch."""
     eps = torch.tensor(
         torch.finfo(occupation.dtype).eps,
         device=occupation.device,

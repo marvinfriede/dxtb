@@ -19,7 +19,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -27,12 +26,7 @@ from tad_mctc import storch
 from torch.utils import _pytree as pytree
 
 from dxtb import IndexHelper, OutputHandler
-from dxtb._src.components.interactions import (
-    Charges,
-    InteractionList,
-    InteractionListCache,
-    Potential,
-)
+from dxtb._src.components.interactions import Charges, Potential
 from dxtb._src.integral.container import IntegralMatrices
 from dxtb._src.typing import Tensor
 from dxtb._src.typing.exceptions import (
@@ -47,12 +41,8 @@ from .data import (
     SCFInputs,
     SCFResult,
     SCFStep,
-    _build_entries,
-    _validate_scf_preamble,
     pack_charges,
-    scf_interactions_eligible,
-    setup_scf_inputs_core,
-    validate_scf_interactions,
+    setup_scf_inputs,
 )
 from .guess import get_guess
 from .implicit import attach_potential_root
@@ -97,11 +87,9 @@ if TYPE_CHECKING:
 __all__ = [
     "get_refocc",
     "reference_electron_count",
-    "run_system_fixed_trip",
     "solve",
     "solve_primal_fixed_point",
     "solve_primal_scf",
-    "solve_scf_core",
 ]
 
 
@@ -369,7 +357,7 @@ def solve_primal_scf(
     """Converge, polish, and validate a detached primal SCF fixed point."""
     _check_scf_cfg(config)
     n0, occ, nel = get_refocc(refocc, chrg, spin, ihelp, validate_spin=eager)
-    inputs = setup_scf_inputs_core(
+    inputs = setup_scf_inputs(
         numbers, integrals, n0, occ, nel, entries, ihelp, config
     )
     guess = get_guess(
@@ -397,7 +385,7 @@ def _check_scf_cfg(config: ConfigSCF) -> None:
         raise ValueError("Fermi maxiter must be non-negative.")
 
 
-def solve_scf_core(
+def solve(
     numbers: Tensor,
     positions: Tensor,
     chrg: Tensor,
@@ -408,9 +396,49 @@ def solve_scf_core(
     integrals: IntegralMatrices,
     refocc: Tensor,
     *,
-    eager: bool,
+    eager: bool = True,
 ) -> SCFResult:
-    """Solve single-System SCF from pre-validated inputs and ``InteractionEntry`` tuples."""
+    """
+    Solve the electronic structure of a single System (GFN0, implicit SCF, or
+    unrolled SCF).
+
+    Parameters
+    ----------
+    numbers : Tensor
+        Atomic numbers (shape: ``(nat,)``).
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(nat, 3)``).
+    chrg : Tensor
+        Total charge.
+    spin : Tensor | None
+        Number of unpaired electrons, or ``None``.
+    entries : tuple[InteractionEntry, ...]
+        Interactions with their caches for this geometry.
+    ihelp : IndexHelper
+        Index mapping for the basis set.
+    config : ConfigSCF
+        SCF configuration.
+    integrals : IntegralMatrices
+        Core Hamiltonian, overlap, and multipole integrals.
+    refocc : Tensor
+        Reference shell occupations.
+    eager : bool, optional
+        Eager evaluation: stop once converged and raise or warn on failures
+        (host reads). Otherwise, run fixed-trip and transform-safe, reporting
+        failures only in the result. Defaults to ``True``.
+
+    Returns
+    -------
+    SCFResult
+        Energies, charges, density, and convergence status.
+
+    Raises
+    ------
+    ValueError
+        Interactions are passed to the non-self-consistent GFN0.
+    SCFConvergenceError
+        Eager SCF did not converge and ``config.force_convergence`` is set.
+    """
     _check_scf_cfg(config)
     check_spin = eager or (
         not config.requires_iterations
@@ -419,7 +447,7 @@ def solve_scf_core(
     n0, occ, nel = get_refocc(
         refocc, chrg, spin, ihelp, validate_spin=check_spin
     )
-    inputs = setup_scf_inputs_core(
+    inputs = setup_scf_inputs(
         numbers, integrals, n0, occ, nel, entries, ihelp, config
     )
     if not config.requires_iterations:
@@ -463,73 +491,6 @@ def solve_scf_core(
             raise SCFConvergenceError(msg)
         OutputHandler.warn(msg, SCFConvergenceWarning)
     return res
-
-
-def solve(
-    numbers: Tensor,
-    positions: Tensor,
-    chrg: Tensor,
-    spin: Tensor | None,
-    interactions: InteractionList,
-    cache: InteractionListCache,
-    ihelp: IndexHelper,
-    config: ConfigSCF,
-    integrals: IntegralMatrices,
-    refocc: Tensor,
-    *,
-    _entries: tuple[InteractionEntry, ...] | None = None,
-    _eager: bool = True,
-) -> SCFResult:
-    """Solve single-System electronic structure (GFN0, implicit SCF, or unrolled SCF)."""
-    if _entries is None:
-        _check_scf_cfg(config)
-        dev, fdt, b, nat, nsh, _ = _validate_scf_preamble(
-            numbers,
-            ihelp,
-            integrals=integrals,
-            positions=positions,
-            refocc=refocc,
-            chrg=chrg,
-            spin=spin,
-        )
-        if not config.requires_iterations:
-            if len(interactions.components) > 0:
-                names = ", ".join(c.label for c in interactions.components)
-                raise ValueError(
-                    "Non-self-consistent GFN0 does not support charge-dependent "
-                    f"Interaction components (received: {names})."
-                )
-            _entries = ()
-        else:
-            ok, names = scf_interactions_eligible(interactions)
-            if not ok:
-                raise NotImplementedError(
-                    f"SCF does not support interaction extension(s): {names}."
-                )
-            if ihelp.batch_mode != 0 or numbers.ndim != 1:
-                raise NotImplementedError(
-                    "The SCF solver supports single-System SCF only; use "
-                    "evaluate_packed_systems or Calculator for batches."
-                )
-            validate_scf_interactions(interactions)
-            _entries = _build_entries(
-                interactions, cache, dev, fdt, b, nat, nsh
-            )
-    return solve_scf_core(
-        numbers,
-        positions,
-        chrg,
-        spin,
-        _entries,
-        ihelp,
-        config,
-        integrals,
-        refocc,
-        eager=_eager,
-    )
-
-
-run_system_fixed_trip = partial(solve, _eager=False)
 
 
 def reference_electron_count(refs: Tensor, ihelp: IndexHelper) -> Tensor:

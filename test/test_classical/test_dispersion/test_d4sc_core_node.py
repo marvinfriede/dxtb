@@ -27,8 +27,6 @@ from torch.utils import _pytree
 
 from dxtb import GFN2_XTB, ParamModule
 from dxtb._src.calculators.model import Model
-from dxtb._src.calculators.singlepoint import _interaction_cache
-from dxtb._src.components.interactions import InteractionList
 from dxtb._src.components.interactions.dispersion.d4sc import (
     DispersionD4SCSetup,
     DispersionD4SC,
@@ -41,7 +39,7 @@ from dxtb.config import Config
 
 from tad_dftd import D4Model
 
-from ...utils import scf_options
+from ...utils import scf_options, system_interaction_caches
 from .samples import samples
 
 DEVICE = torch.device("cpu")
@@ -248,9 +246,6 @@ def test_independent_systems_and_alternate_d4sc_setup_authority() -> None:
     )
 
     alternate = _interaction(numbers)
-    alt_list = InteractionList(alternate)
-    alt_data = _interaction_cache(system_a, positions, alt_list)
-    assert alt_data[alternate.label].model is alternate.model
 
     class CustomD4SC(DispersionD4SC):
         pass
@@ -267,5 +262,5 @@ def test_independent_systems_and_alternate_d4sc_setup_authority() -> None:
     assert sub_system.term(DispersionD4SC) is None
     # The subclass is a custom term: no System setup, its own get_cache.
     assert sub_system.term(CustomD4SC).setup is None
-    sub_data = _interaction_cache(sub_system, positions)
+    sub_data = system_interaction_caches(sub_system, positions)
     assert sub_data[subclass.label].model is subclass.model

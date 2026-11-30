@@ -201,10 +201,6 @@ def test_setup_honors_component_species_lists_and_freezes_them() -> None:
         classical=(custom,),
     ).setup(numbers)
     assert type(custom_system.term(Halogen).setup) is HalogenSetup
-    assert (
-        custom_system.classical_cache["Halogen"]
-        is custom_system.term(Halogen).setup
-    )
     assert custom_system.term(Halogen).setup.damp is not custom.damp
     assert custom_system.term(Halogen).setup.cutoff is not custom.cutoff
 
@@ -555,10 +551,6 @@ def test_exact_user_halogen_replaces_excluded_builtin() -> None:
     default_system = _model(par).setup(numbers)
     assert custom_system.term(Halogen).component is custom
     assert type(custom_system.term(Halogen).setup) is HalogenSetup
-    assert (
-        custom_system.classical_cache["Halogen"]
-        is custom_system.term(Halogen).setup
-    )
     assert not torch.isclose(
         _classical_energy(custom_system, positions),
         _classical_energy(default_system, positions),

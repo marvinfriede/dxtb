@@ -14,9 +14,10 @@ from dxtb._src.scf.cdiis import (
     CDIISConverger,
     CDIISConvergerSettings,
     CDIISState,
-    _history_condition,
+    _condition_from_norm_gram,
+    _gram_and_norm_gram,
     _insert_observation,
-    _prune_history,
+    _prune_history_with_gram,
     _solve_pulay_coefficients,
 )
 from dxtb._src.scf.converger import SCFConvergerContext
@@ -337,14 +338,13 @@ def test_cdiis_exactly_dependent_history_restarts_safely(
     errors = torch.stack((first, first.clone(), torch.zeros_like(first)))
     state = _pulay_state(errors, count=2)
     settings = CDIISConvergerSettings(max_history=3)
-    condition, valid = _history_condition(
-        state.error_history, state.history_count
-    )
+    _, norm_gram = _gram_and_norm_gram(state.error_history)
+    condition, valid = _condition_from_norm_gram(norm_gram, state.history_count)
     assert bool(valid)
     assert condition > settings.resolved_condition_limit(dtype)
 
-    pruned, count, _, prune_count, restart = _prune_history(
-        state, state.history_count, settings
+    pruned, count, _, _, prune_count, restart = _prune_history_with_gram(
+        state, state.history_count, settings, norm_gram
     )
     assert bool(restart)
     assert int(count) == 2
@@ -364,8 +364,9 @@ def test_cdiis_near_dependence_threshold_tracks_dtype() -> None:
     conditions: dict[torch.dtype, torch.Tensor] = {}
     for dtype in (torch.float64, torch.float32):
         errors = torch.tensor([[[1.0, 0.0]], [[1.0, 1.0e-3]]], dtype=dtype)
-        condition, valid = _history_condition(
-            errors, torch.tensor(2, dtype=torch.int64)
+        _, norm_gram = _gram_and_norm_gram(errors)
+        condition, valid = _condition_from_norm_gram(
+            norm_gram, torch.tensor(2, dtype=torch.int64)
         )
         assert bool(valid)
         conditions[dtype] = condition
@@ -383,8 +384,9 @@ def test_cdiis_prunes_oldest_and_rolls_at_fixed_capacity() -> None:
     errors = torch.stack((basis[0], basis[1], basis[2], basis[0] + basis[1]))
     state = _pulay_state(errors)
     settings = CDIISConvergerSettings(max_history=4, condition_limit=1.1)
-    pruned, count, _, prune_count, restart = _prune_history(
-        state, state.history_count, settings
+    _, norm_gram = _gram_and_norm_gram(state.error_history)
+    pruned, count, _, _, prune_count, restart = _prune_history_with_gram(
+        state, state.history_count, settings, norm_gram
     )
     assert int(count) == 3
     assert int(prune_count) == 1

@@ -26,10 +26,6 @@ from dxtb._src import scf
 from dxtb._src.calculators.model import System
 from dxtb._src.calculators.result import Result
 from dxtb._src.components.custom import validate_custom_cache
-from dxtb._src.components.interactions import InteractionListCache
-from dxtb._src.components.interactions.base import (
-    validate_unique_interaction_labels,
-)
 from dxtb._src.components.interactions.field.efield import (
     LABEL_EFIELD,
     ElectricField,
@@ -62,32 +58,6 @@ Scalar = Tensor | float | int
 def _custom_cache(sys: System, comp: Any, pos: Tensor) -> Any:
     cache = comp.get_cache(numbers=sys.numbers, positions=pos, ihelp=sys.ihelp)
     validate_custom_cache(comp, cache)
-    return cache
-
-
-def _interaction_cache(
-    system: System, positions: Tensor, interactions: Any = None
-) -> InteractionListCache:
-    """Build the caches of all interactions for one geometry."""
-    ilist = system.interactions if interactions is None else interactions
-    validate_unique_interaction_labels(ilist.components)
-    cache = InteractionListCache()
-    for inter in ilist.components:
-        term = next(
-            (t for t in system.interaction_terms if t.component is inter), None
-        )
-        if term is not None and term.setup is not None:
-            cache[inter.label] = inter.build_cache(term.setup, positions)
-        elif type(inter) is ElectricField:
-            cache[inter.label] = build_electric_field_cache(
-                positions, inter.field
-            )
-        elif type(inter) is ElectricFieldGrad:
-            cache[inter.label] = build_electric_field_grad_cache(
-                positions, inter.field_grad
-            )
-        else:
-            cache[inter.label] = _custom_cache(system, inter, positions)
     return cache
 
 
@@ -132,21 +102,6 @@ def _build_entries(
     return tuple(out)
 
 
-def _integrals_core(
-    iset: IntegralSetup,
-    h0: H0Setup,
-    ihelp: IndexHelper,
-    pos: Tensor,
-    chrg: Scalar,
-) -> tuple[IntegralMatrices, Tensor]:
-    ovlp, dip, quad = evaluate_integrals(iset, pos)
-    hc, refocc = build_hcore(h0, pos, ovlp, charge=chrg, ihelp=ihelp)
-    mats = IntegralMatrices(
-        hcore=hc.to(pos.device), overlap=ovlp, dipole=dip, quadrupole=quad
-    )
-    return mats, refocc.to(pos.device)
-
-
 def build_integral_matrices(
     integral_setup: IntegralSetup,
     h0_setup: H0Setup,
@@ -154,14 +109,36 @@ def build_integral_matrices(
     positions: Tensor,
     charge: Scalar,
 ) -> tuple[IntegralMatrices, Tensor]:
-    """Build the one-electron matrices and reference shell occupations."""
-    if not isinstance(ihelp, IndexHelper):
-        raise TypeError(f"Expected IndexHelper, got {type(ihelp).__name__}.")
-    if not ihelp.has_uniform_device(positions.device):
-        raise DeviceError(
-            f"Device mismatch: IndexHelper is not on '{positions.device}'."
-        )
-    return _integrals_core(integral_setup, h0_setup, ihelp, positions, charge)
+    """
+    Build the one-electron matrices and reference shell occupations.
+
+    Parameters
+    ----------
+    integral_setup : IntegralSetup
+        Integral setup of the System.
+    h0_setup : H0Setup
+        Core Hamiltonian setup of the System.
+    ihelp : IndexHelper
+        Index mapping for the basis set.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(nat, 3)``).
+    charge : Tensor | float | int
+        Total charge (needed by GFN0's charge-dependent core Hamiltonian).
+
+    Returns
+    -------
+    tuple[IntegralMatrices, Tensor]
+        Core Hamiltonian, overlap and multipole integrals, and the reference
+        shell occupations.
+    """
+    ovlp, dip, quad = evaluate_integrals(integral_setup, positions)
+    hc, refocc = build_hcore(
+        h0_setup, positions, ovlp, charge=charge, ihelp=ihelp
+    )
+    mats = IntegralMatrices(
+        hcore=hc.to(positions.device), overlap=ovlp, dipole=dip, quadrupole=quad
+    )
+    return mats, refocc.to(positions.device)
 
 
 def _call_scalar(name: str, val: Scalar, pos: Tensor) -> Tensor:
@@ -296,7 +273,7 @@ def _singlepoint_core(
             f"Core Hamiltonian missing (int_level='{cfg.ints.level}')."
         )
 
-    mats, refocc = _integrals_core(
+    mats, refocc = build_integral_matrices(
         sys.integral_setup, sys.h0_setup, sys.ihelp, pos, chrg
     )
     entries = _build_entries(sys, pos, f, fg)
@@ -305,14 +282,12 @@ def _singlepoint_core(
         pos,
         chrg,
         spin,
-        sys.interactions,
-        InteractionListCache(),
+        entries,
         sys.ihelp,
         cfg.scf,
         mats,
         refocc,
-        _entries=entries,
-        _eager=eager,
+        eager=eager,
     )
     return Result.snapshot(
         energy=e_cls + sr.energy + sr.fenergy,
@@ -360,6 +335,3 @@ def system_singlepoint(
     """Evaluate one 1D ``System`` with fixed-trip transform-safe semantics."""
     norm = _validate_inputs(system, positions, chrg, spin, field, field_grad)
     return _singlepoint_core(system, positions, *norm, eager=False)
-
-
-_singlepoint_eager = singlepoint

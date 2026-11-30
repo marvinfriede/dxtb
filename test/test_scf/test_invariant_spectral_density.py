@@ -34,8 +34,8 @@ from dxtb._src.scf.spectral import (
     _prepare_matrix,
     _projector,
     aufbau_density_matrix,
+    fermi_density_and_free_energy,
     fermi_density_matrix,
-    fermi_free_energy_trace,
 )
 from dxtb._src.wavefunction import filling
 
@@ -1057,7 +1057,7 @@ def test_fermi_matrix_unsupported_and_nonfinite_bounds_fail_closed() -> None:
     )
     assert state.result.status.converged.all()
     density = fermi_density_matrix(hamiltonian, electrons, kt, state)
-    free_energy_trace = fermi_free_energy_trace(
+    _, free_energy_trace = fermi_density_and_free_energy(
         hamiltonian,
         electrons,
         kt,
@@ -1858,7 +1858,7 @@ def test_fermi_invalid_range_propagates_through_density_and_free_energy() -> (
     density = fermi_density_matrix(
         hamiltonian, electrons, kt, state, l_inv=inverse
     )
-    free_trace = fermi_free_energy_trace(
+    _, free_trace = fermi_density_and_free_energy(
         hamiltonian, electrons, kt, state, l_inv=inverse
     )
 

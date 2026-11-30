@@ -52,7 +52,6 @@ def test_system_owns_frozen_repulsion_setup(method) -> None:
     assert system.term(Repulsion) is not None
     assert isinstance(system.term(Repulsion).setup, Node)
     assert type(system.term(Repulsion).setup) is RepulsionSetup
-    assert system.classical_cache["Repulsion"] is system.term(Repulsion).setup
     assert {field.name for field in fields(system.term(Repulsion).setup)} == {
         "arep",
         "zeff",

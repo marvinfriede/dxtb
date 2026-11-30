@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
 
 import pytest
 import torch
@@ -34,12 +35,17 @@ from dxtb._src.scf.map import (
 )
 from dxtb._src.scf.spectral import (
     _prepare_matrix,
+    fermi_density_and_free_energy,
     fermi_density_matrix,
-    fermi_free_energy_trace,
 )
 from dxtb._src.wavefunction import filling, mulliken
 
 from .test_map import _prepare_case
+
+
+def _free_energy_trace(*args: Any, **kwargs: Any) -> torch.Tensor:
+    """Free-energy trace of :func:`fermi_density_and_free_energy`."""
+    return fermi_density_and_free_energy(*args, **kwargs)[1]
 
 
 def _fermi_state(
@@ -76,7 +82,7 @@ def _fermi_trace(
     )
     li = eye if l_inv is None else l_inv
     state = _fermi_state(li @ hamiltonian @ li.mT, electrons, kt, mask)
-    return fermi_free_energy_trace(
+    return _free_energy_trace(
         hamiltonian,
         electrons,
         kt,
@@ -330,7 +336,7 @@ def test_fermi_free_energy_generalized_overlap_response_matches_fd() -> None:
 
         def observable(h: torch.Tensor, li: torch.Tensor) -> torch.Tensor:
             state = _fermi_state(li @ h @ li.mT, electrons, kt)
-            return fermi_free_energy_trace(
+            return _free_energy_trace(
                 h, electrons, kt, state, l_inv=li, diff_steps=2
             )
 
@@ -412,7 +418,7 @@ def test_invalid_fermi_channels_do_not_produce_valid_entropy_trace() -> None:
     too_many_nel = torch.tensor([3.0], dtype=dtype)
     too_many = _fermi_state(hamiltonian, too_many_nel, kt, mask)
     assert too_many.result.status.too_many_electrons.any()
-    too_many_tr = fermi_free_energy_trace(
+    too_many_tr = _free_energy_trace(
         hamiltonian, too_many_nel, kt, too_many, l_inv=eye, mask=mask
     )
     assert torch.equal(too_many_tr, torch.zeros_like(too_many_tr))
@@ -428,7 +434,7 @@ def test_invalid_fermi_channels_do_not_produce_valid_entropy_trace() -> None:
         diff_order=3,
     )
     assert not unconverged.result.status.converged.all()
-    invalid_tr = fermi_free_energy_trace(
+    invalid_tr = _free_energy_trace(
         hamiltonian,
         torch.tensor([0.5], dtype=dtype),
         kt,
@@ -451,7 +457,7 @@ def test_fermi_saturated_channels_preserve_entropy_floor(
     kt = torch.tensor(2.0e-2, dtype=dtype)
     state = _fermi_state(hamiltonian, nel, kt)
     assert state.result.status.converged.all()
-    tr = fermi_free_energy_trace(hamiltonian, nel, kt, state, l_inv=eye)
+    tr = _free_energy_trace(hamiltonian, nel, kt, state, l_inv=eye)
     legacy = filling.get_fermi_entropy_finite(
         state.result.occupation, torch.linalg.eigvalsh(hamiltonian), kt
     ).sum()
@@ -461,7 +467,7 @@ def test_fermi_saturated_channels_preserve_entropy_floor(
     direction = torch.eye(2, dtype=dtype)
 
     def response(p: torch.Tensor) -> torch.Tensor:
-        return fermi_free_energy_trace(
+        return _free_energy_trace(
             hamiltonian + p * direction, nel, kt, state, l_inv=eye
         )
 
@@ -477,7 +483,7 @@ def test_fermi_saturated_channels_preserve_entropy_floor(
     torch.testing.assert_close(forward, torch.zeros_like(forward))
 
     thermal = torch.tensor(2.0e-2, dtype=dtype, requires_grad=True)
-    thermal_value = fermi_free_energy_trace(
+    thermal_value = _free_energy_trace(
         hamiltonian, nel, thermal, state, l_inv=eye
     )
     thermal_derivative = torch.autograd.grad(thermal_value, thermal)[0]
@@ -598,7 +604,7 @@ def test_low_temperature_partition_matches_legacy_forward_value(
     torch.testing.assert_close(new_value, expected, atol=2.0e-14, rtol=2.0e-9)
 
 
-def test_fermi_free_energy_trace_vmap_preserves_lane_specific_masks() -> None:
+def test_fermi_free_energy_vmap_preserves_lane_specific_masks() -> None:
     """Finite-temperature free-energy trace vmaps distinct masks safely."""
     hamiltonians = torch.stack(
         (
@@ -626,7 +632,7 @@ def test_fermi_free_energy_trace_vmap_preserves_lane_specific_masks() -> None:
     batched_state = _pytree.tree_map(stack_leaves, *states)
 
     def evaluate(h, li, nel, state, mask):
-        return fermi_free_energy_trace(
+        return _free_energy_trace(
             h, nel, kt, state, l_inv=li, mask=mask, diff_steps=2
         )
 
@@ -690,7 +696,7 @@ def test_gap_chemical_potential_mixed_derivatives_match_finite_differences() -> 
         nel = nel0 + alpha_n * dnel
         st = _fermi_state(h.detach(), nel.detach(), kt)
         d = fermi_density_matrix(h, nel, kt, st, l_inv=l_inv, diff_steps=2)
-        f = fermi_free_energy_trace(h, nel, kt, st, l_inv=l_inv, diff_steps=2)
+        f = _free_energy_trace(h, nel, kt, st, l_inv=l_inv, diff_steps=2)
         return (h * d).sum() + f
 
     zero = torch.zeros((), dtype=dtype)

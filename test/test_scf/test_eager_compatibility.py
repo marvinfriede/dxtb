@@ -14,20 +14,19 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Public ``scf.solve`` and ``run_system_fixed_trip`` contract tests."""
+"""Public ``scf.solve`` contract tests, eager and fixed-trip."""
 
 from __future__ import annotations
 
 from dataclasses import replace
-from types import SimpleNamespace
 
 import pytest
 import torch
 
 from dxtb import GFN1_XTB, GFN2_XTB, OutputHandler
-from dxtb._src.components.interactions import InteractionList
 from dxtb._src.components.interactions.field.efield import ElectricField
-from dxtb._src.scf.iterator import run_system_fixed_trip, solve
+from dxtb._src.scf.data import InteractionEntry
+from dxtb._src.scf.iterator import solve
 from dxtb._src.typing.exceptions import (
     SCFConvergenceError,
     SCFConvergenceWarning,
@@ -45,8 +44,7 @@ def _call_solve(case, *, config: ConfigSCF | None = None, **overrides):
         overrides.get("positions", case.positions),
         overrides.get("charge", case.charge),
         overrides.get("spin", case.spin),
-        overrides.get("interactions", case.interactions),
-        overrides.get("interaction_data", case.interaction_data),
+        overrides.get("entries", case.entries),
         overrides.get("ihelp", case.system.ihelp),
         case.system.config.scf if config is None else config,
         overrides.get("integrals", case.integrals),
@@ -63,8 +61,7 @@ def test_legacy_engine_overrides_are_retired() -> None:
             case.positions,
             case.charge,
             case.spin,
-            case.interactions,
-            case.interaction_data,
+            case.entries,
             case.system.ihelp,
             case.system.config.scf,
             case.integrals,
@@ -77,8 +74,7 @@ def test_legacy_engine_overrides_are_retired() -> None:
             case.positions,
             case.charge,
             case.spin,
-            case.interactions,
-            case.interaction_data,
+            case.entries,
             case.system.ihelp,
             case.system.config.scf,
             case.integrals,
@@ -87,8 +83,8 @@ def test_legacy_engine_overrides_are_retired() -> None:
         )
 
 
-def test_invalid_scf_and_fermi_budgets_and_missing_integrals() -> None:
-    """Invalid temperature, iteration budgets, and missing integrals raise ValueError."""
+def test_invalid_scf_and_fermi_budgets() -> None:
+    """Invalid temperature and iteration budgets raise ValueError."""
     case = _prepare_case(GFN1_XTB)
     with pytest.raises(ValueError, match="Temperature must be non-negative"):
         _call_solve(
@@ -106,20 +102,10 @@ def test_invalid_scf_and_fermi_budgets_and_missing_integrals() -> None:
         )
     with pytest.raises(ValueError, match="maxiter >= 0"):
         _call_solve(case, config=replace(case.system.config.scf, maxiter=-1))
-    for missing in ("hcore", "overlap"):
-        vals = {
-            "hcore": case.integrals.hcore,
-            "overlap": case.integrals.overlap,
-            "dipole": case.integrals.dipole,
-            "quadrupole": case.integrals.quadrupole,
-            missing: None,
-        }
-        with pytest.raises(ValueError, match="hcore and overlap"):
-            _call_solve(case, integrals=SimpleNamespace(**vals))
 
 
-def test_custom_interaction_supported_and_non_interaction_rejected() -> None:
-    """Custom Interaction subclasses run while non-Interaction objects are rejected."""
+def test_custom_interaction_subclass_is_supported() -> None:
+    """A custom Interaction subclass runs through the SCF."""
     case = _prepare_case(GFN1_XTB)
 
     class ExtendedField(ElectricField):
@@ -130,17 +116,14 @@ def test_custom_interaction_supported_and_non_interaction_rejected() -> None:
             3, dtype=case.positions.dtype, device=case.positions.device
         )
     )
-    interactions = InteractionList(*case.interactions.components, field)
-    cache = interactions.get_cache(
-        case.system.numbers, case.positions, case.system.ihelp
+    cache = field.get_cache(
+        numbers=case.system.numbers,
+        positions=case.positions,
+        ihelp=case.system.ihelp,
     )
-    res = _call_solve(case, interactions=interactions, interaction_data=cache)
+    entries = (*case.entries, InteractionEntry(component=field, cache=cache))
+    res = _call_solve(case, entries=entries)
     assert bool(res.converged)
-
-    invalid = InteractionList(*case.interactions.components)
-    invalid.components.append(object())  # type: ignore[arg-type]
-    with pytest.raises(NotImplementedError, match="interaction extension"):
-        _call_solve(case, interactions=invalid)
 
 
 @pytest.mark.parametrize("force_convergence", [False, True])
@@ -178,7 +161,7 @@ def test_unrolled_nonconvergence_warns_or_raises(
 def test_eager_solve_and_fixed_trip_match_at_convergence(
     mixer: str, variable: str
 ) -> None:
-    """Eager solve and run_system_fixed_trip agree across mixers and variables."""
+    """Eager and fixed-trip solve agree across mixers and variables."""
     case = _prepare_case(
         GFN2_XTB,
         scf_options={
@@ -190,17 +173,17 @@ def test_eager_solve_and_fixed_trip_match_at_convergence(
         },
     )
     eager = _call_solve(case)
-    fixed = run_system_fixed_trip(
+    fixed = solve(
         case.system.numbers,
         case.positions,
         case.charge,
         case.spin,
-        case.interactions,
-        case.interaction_data,
+        case.entries,
         case.system.ihelp,
         case.system.config.scf,
         case.integrals,
         case.refocc,
+        eager=False,
     )
     assert bool(eager.converged) and bool(fixed.converged)
     assert torch.equal(eager.iterations, fixed.iterations)

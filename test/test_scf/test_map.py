@@ -34,7 +34,7 @@ from dxtb import GFN1_XTB, GFN2_XTB, Calculator, labels
 from dxtb._src.basis.indexhelper import IndexHelper
 from dxtb._src.calculators.model import Model
 from dxtb._src.calculators.singlepoint import (
-    _interaction_cache,
+    _build_entries,
     build_integral_matrices,
 )
 from dxtb._src.components.base import Component
@@ -67,14 +67,13 @@ from dxtb._src.scf import (
     potential_initial_guess,
     potential_layout,
     potential_map,
-    scf_interactions_eligible,
     scf_map,
     setup_scf_inputs,
     unpack_charges,
     unpack_potential,
-    validate_scf_interactions,
 )
 from dxtb._src.scf.converger import LinearConverger
+from dxtb._src.scf.data import InteractionEntry
 from dxtb._src.scf.guess import get_guess
 from dxtb._src.scf.iterator import get_refocc
 from dxtb._src.scf.map import (
@@ -90,7 +89,7 @@ from dxtb._src.scf.solver import (
 from dxtb._src.wavefunction import filling
 
 from ..molecules import mols
-from ..utils import get_param_module
+from ..utils import get_param_module, interaction_entries
 from ..utils import scf_options as _scf_options
 from .samples import samples
 
@@ -174,7 +173,7 @@ def _prepare_case(
         interactions = InteractionList(
             *system.interactions.components, ElectricField(field=field)
         )
-    interaction_data = _interaction_cache(system, positions, interactions)
+    entries = _build_entries(system, positions, field, None)
     guess = get_guess(
         numbers,
         positions,
@@ -190,8 +189,7 @@ def _prepare_case(
             n0,
             occupation,
             nel,
-            interactions,
-            interaction_data,
+            entries,
             system.ihelp,
             system.config.scf,
         )
@@ -237,7 +235,7 @@ def _prepare_case(
         occupation=occupation,
         nel=nel,
         interactions=interactions,
-        interaction_data=interaction_data,
+        entries=entries,
         x=x,
         initial_charges=guess,
         inputs=inputs,
@@ -931,7 +929,8 @@ def test_full_finalization_recomputes_potential_from_returned_charges() -> None:
     )
 
 
-def test_static_scf_configuration_is_validated_at_setup() -> None:
+def test_static_scf_configuration_is_captured_at_setup() -> None:
+    """The SCF inputs hold the Fermi settings of the configuration given."""
     case = _prepare_case(GFN1_XTB)
     assert not hasattr(case.inputs, "config")
     baseline = scf_map(case.x, case.inputs)
@@ -943,8 +942,7 @@ def test_static_scf_configuration_is_validated_at_setup() -> None:
         case.n0,
         case.occupation,
         case.nel,
-        case.interactions,
-        case.interaction_data,
+        case.entries,
         case.system.ihelp,
         potential_config,
     )
@@ -962,42 +960,11 @@ def test_static_scf_configuration_is_validated_at_setup() -> None:
         case.n0,
         case.occupation,
         case.nel,
-        case.interactions,
-        case.interaction_data,
+        case.entries,
         case.system.ihelp,
         warm_config,
     )
     assert warm_inputs.fermi_settings is not None
-    with pytest.raises(ValueError, match="non-negative"):
-        setup_scf_inputs(
-            case.system.numbers,
-            case.integrals,
-            case.n0,
-            case.occupation,
-            case.nel,
-            case.interactions,
-            case.interaction_data,
-            case.system.ihelp,
-            replace(
-                case.system.config.scf,
-                fermi=replace(case.system.config.scf.fermi, etemp=-1.0),
-            ),
-        )
-    with pytest.raises(ValueError, match="maxiter"):
-        setup_scf_inputs(
-            case.system.numbers,
-            case.integrals,
-            case.n0,
-            case.occupation,
-            case.nel,
-            case.interactions,
-            case.interaction_data,
-            case.system.ihelp,
-            replace(
-                warm_config,
-                fermi=replace(warm_config.fermi, maxiter=-1),
-            ),
-        )
 
     iterates = torch.stack((case.x, case.x + 0.01))
     before_config_change = vmap(lambda xx: scf_map(xx, case.inputs).mapped_x)(
@@ -1161,59 +1128,29 @@ class _MutatingPotentialInteraction(Interaction):
         return torch.zeros_like(qat)
 
 
-def test_eligibility_accepts_custom_interactions_and_rejects_non_interactions() -> (
-    None
-):
-    """Custom Interaction subclasses are eligible for SCF while non-Interactions fail."""
+def test_custom_interaction_potential_enters_scf_map() -> None:
+    """A custom Interaction subclass adds its potential to the SCF map."""
     case = _prepare_case(GFN1_XTB)
     _POTENTIAL_CALLS.clear()
     custom = _MutatingPotentialInteraction()
-    interactions = InteractionList(*case.interactions.components, custom)
-    eligible, names = scf_interactions_eligible(interactions)
-    assert eligible is True and names == ""
-    validate_scf_interactions(interactions)
-    assert len(_POTENTIAL_CALLS) == 0
-
-    interaction_data = InteractionListCache()
-    for key, val in case.interaction_data.items():
-        interaction_data[key] = val
-    interaction_data[custom.label] = custom.get_cache(
+    custom_cache = custom.get_cache(
         numbers=case.system.numbers,
         positions=case.positions,
         ihelp=case.system.ihelp,
     )
+    assert len(_POTENTIAL_CALLS) == 0
     inputs = setup_scf_inputs(
         case.system.numbers,
         case.integrals,
         case.n0,
         case.occupation,
         case.nel,
-        interactions,
-        interaction_data,
+        (*case.entries, InteractionEntry(component=custom, cache=custom_cache)),
         case.system.ihelp,
         case.system.config.scf,
     )
     scf_map(case.x, inputs)
     assert len(_POTENTIAL_CALLS) >= 1
-
-    invalid = InteractionList()
-    invalid.components.append(object())  # type: ignore[arg-type]
-    eligible_bad, names_bad = scf_interactions_eligible(invalid)
-    assert eligible_bad is False and "object" in names_bad
-    with pytest.raises(TypeError, match="Interaction"):
-        validate_scf_interactions(invalid)
-    with pytest.raises(TypeError, match="Interaction"):
-        setup_scf_inputs(
-            case.system.numbers,
-            case.integrals,
-            case.n0,
-            case.occupation,
-            case.nel,
-            invalid,
-            case.interaction_data,
-            case.system.ihelp,
-            case.system.config.scf,
-        )
 
 
 def test_charged_spin_raw_map() -> None:
@@ -1447,7 +1384,6 @@ def test_b6a_functional_interaction_boundary_is_history_independent() -> None:
         *system.interactions.components, *call_fields
     )
     assert {type(item) for item in interactions.components} == expected_types
-    assert scf_interactions_eligible(interactions) == (True, "")
 
     def persistent_snapshot(current_system):
         return _snapshot_tree(
@@ -1473,11 +1409,6 @@ def test_b6a_functional_interaction_boundary_is_history_independent() -> None:
         positions = positions.clone().requires_grad_(True)
         field = field.clone().requires_grad_(True)
         field_grad = field_grad.clone().requires_grad_(True)
-        local_interactions = InteractionList(
-            *current_system.interactions.components,
-            ElectricField(field=field),
-            ElectricFieldGrad(field_grad=field_grad),
-        )
         integrals, _ = build_integral_matrices(
             current_system.integral_setup,
             current_system.h0_setup,
@@ -1485,7 +1416,8 @@ def test_b6a_functional_interaction_boundary_is_history_independent() -> None:
             positions,
             case.charge,
         )
-        data = _interaction_cache(current_system, positions, local_interactions)
+        entries = _build_entries(current_system, positions, field, field_grad)
+        data = {entry.component.label: entry.cache for entry in entries}
         assert any(
             type(item) is DispersionD3
             for item in current_system.classicals.components
@@ -1507,8 +1439,7 @@ def test_b6a_functional_interaction_boundary_is_history_independent() -> None:
             case.n0,
             case.occupation,
             case.nel,
-            local_interactions,
-            data,
+            entries,
             current_system.ihelp,
             current_system.config.scf,
         )
@@ -1631,15 +1562,19 @@ def test_interaction_aggregates_match_legacy() -> None:
     )
 
     def compare(interactions: InteractionList) -> None:
-        data = _interaction_cache(system, case.positions, interactions)
+        entries = interaction_entries(
+            interactions, numbers, case.positions, system.ihelp
+        )
+        data = InteractionListCache()
+        for entry in entries:
+            data[entry.component.label] = entry.cache
         inputs = setup_scf_inputs(
             numbers,
             integrals,
             case.n0,
             case.occupation,
             case.nel,
-            interactions,
-            data,
+            entries,
             system.ihelp,
             system.config.scf,
         )
@@ -1673,7 +1608,7 @@ def test_map_inputs_are_not_mutated_and_values_are_frozen() -> None:
     case = _prepare_case(GFN2_XTB)
     assert case.inputs is not None
     inputs_before = _snapshot_tree(case.inputs)
-    interaction_data_before = _snapshot_tree(case.interaction_data)
+    entries_before = _snapshot_tree(case.entries)
     integrals_before = _snapshot_tree(case.integrals)
     x_before = case.x.clone()
 
@@ -1681,9 +1616,7 @@ def test_map_inputs_are_not_mutated_and_values_are_frozen() -> None:
 
     _assert_tensor_equal(case.x, x_before)
     _assert_snapshot_equal(_snapshot_tree(case.inputs), inputs_before)
-    _assert_snapshot_equal(
-        _snapshot_tree(case.interaction_data), interaction_data_before
-    )
+    _assert_snapshot_equal(_snapshot_tree(case.entries), entries_before)
     _assert_snapshot_equal(_snapshot_tree(case.integrals), integrals_before)
     with pytest.raises((FrozenInstanceError, AttributeError)):
         case.inputs.n0 = case.inputs.n0  # type: ignore[misc]

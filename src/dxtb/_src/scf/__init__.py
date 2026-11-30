@@ -47,20 +47,15 @@ from .data import (
     pack_potential,
     potential_layout,
     restore_layout_padding,
-    scf_interactions_eligible,
     setup_scf_inputs,
-    setup_scf_inputs_core,
     unpack_charges,
     unpack_potential,
-    validate_scf_interactions,
 )
 from .guess import get_guess
 from .iterator import (
     get_refocc,
     reference_electron_count,
-    run_system_fixed_trip,
     solve,
-    solve_scf_core,
 )
 from .map import (
     build_scf_result,

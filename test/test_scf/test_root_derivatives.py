@@ -28,11 +28,9 @@ from torch.func import jacrev, jvp
 
 from dxtb import GFN1_XTB, GFN2_XTB, Calculator, ParamModule, labels
 from dxtb._src.calculators.singlepoint import (
-    _interaction_cache,
+    _build_entries,
     build_integral_matrices,
 )
-from dxtb._src.components.interactions import InteractionList
-from dxtb._src.components.interactions.field.efield import ElectricField
 from dxtb._src.scf import (
     BroydenConverger,
     BroydenConvergerSettings,
@@ -202,18 +200,14 @@ def _case(
         system.integral_setup, system.h0_setup, system.ihelp, positions, charge
     )
     n0, occupation, nel = get_refocc(refocc, charge, spin, system.ihelp)
-    interactions = InteractionList(
-        *system.interactions.components, ElectricField(field=field)
-    )
-    interaction_data = _interaction_cache(system, positions, interactions)
+    entries = _build_entries(system, positions, field, None)
     inputs = setup_scf_inputs(
         numbers,
         integrals,
         n0,
         occupation,
         nel,
-        interactions,
-        interaction_data,
+        entries,
         system.ihelp,
         system.config.scf,
     )
@@ -236,8 +230,7 @@ def _case(
         n0=n0,
         occupation=occupation,
         nel=nel,
-        interactions=interactions,
-        interaction_data=interaction_data,
+        entries=entries,
         inputs=inputs,
         initial_charges=initial_charges,
     )
@@ -245,20 +238,13 @@ def _case(
 
 def _inputs_at_field(case, field_parameter: Tensor):
     field = field_parameter * _FIELD_AXIS
-    interactions = InteractionList(
-        *case.system.interactions.components, ElectricField(field=field)
-    )
-    interaction_data = _interaction_cache(
-        case.system, case.positions, interactions
-    )
     return setup_scf_inputs(
         case.numbers,
         case.integrals,
         case.n0,
         case.occupation,
         case.nel,
-        interactions,
-        interaction_data,
+        _build_entries(case.system, case.positions, field, None),
         case.system.ihelp,
         case.system.config.scf,
     )
@@ -780,19 +766,16 @@ def _no2_trajectory_energy(
     n0, occupation, nel = get_refocc(
         refocc, base_case.charge, base_case.spin, model_system.ihelp
     )
-    interactions = InteractionList(
-        *model_system.interactions.components,
-        ElectricField(field=field_value * _FIELD_AXIS),
+    entries = _build_entries(
+        model_system, positions, field_value * _FIELD_AXIS, None
     )
-    data = _interaction_cache(model_system, positions, interactions)
     inputs = setup_scf_inputs(
         model_system.numbers,
         matrices,
         n0,
         occupation,
         nel,
-        interactions,
-        data,
+        entries,
         model_system.ihelp,
         model_system.config.scf,
     )

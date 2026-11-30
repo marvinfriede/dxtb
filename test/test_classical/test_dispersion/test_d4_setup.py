@@ -79,7 +79,6 @@ def test_setup_is_frozen_and_uses_immutable_parameter_structure() -> None:
 
     assert type(setup) is DispersionD4Setup
     assert system.term(DispersionD4) is not None
-    assert system.classical_cache["DispersionD4"] is setup
     assert {field.name for field in fields(setup)} == {
         "numbers",
         "param",
@@ -127,24 +126,16 @@ def test_setup_is_frozen_and_uses_immutable_parameter_structure() -> None:
     assert stacked.param["a1"].shape[0] == 2
 
 
-def test_gfn2_d4_classical_list_compatibility_view_parity() -> None:
-    """The fresh compatibility view preserves D4 and mixed classical terms."""
+def test_gfn2_d4_classical_list_parity() -> None:
+    """The classical list reproduces the D4 and mixed classical terms."""
     numbers, positions = _geometry()
     system = _system(_parameters(self_consistent=False)).setup(numbers)
-    first_view = system.classical_cache
-    second_view = system.classical_cache
-    assert first_view is not second_view
-    assert first_view["DispersionD4"] is system.term(DispersionD4).setup
-    assert second_view["DispersionD4"] is system.term(DispersionD4).setup
-
-    # The view is intentionally not write-through to System setup ownership.
-    first_view["DispersionD4"] = object()
-    d4_setup = system.term(DispersionD4).setup
-    assert system.classical_cache["DispersionD4"] is d4_setup
 
     charge = torch.tensor(0.4, **DD)
     compatibility = system.classicals.get_energy(
-        positions, second_view, charge=charge
+        positions,
+        system.classicals.get_cache(numbers, system.ihelp),
+        charge=charge,
     )
     result = system.singlepoint(positions, chrg=charge)
     expected = dict(result.classical)

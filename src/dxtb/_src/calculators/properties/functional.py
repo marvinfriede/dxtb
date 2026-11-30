@@ -19,7 +19,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -28,7 +27,7 @@ import torch.nn.functional as F
 
 from dxtb import labels
 from dxtb._src.calculators.config.scf import SCFDifferentiation
-from dxtb._src.calculators.model import Model, ModelParameterNode, System
+from dxtb._src.calculators.model import System
 from dxtb._src.calculators.properties.response import (
     response_dipole,
     response_dipole_deriv,
@@ -71,7 +70,6 @@ __all__ = [
     "system_hessian",
     "system_hyperpolarizability",
     "system_ir",
-    "system_parameter_force_jacobian",
     "system_pol_deriv",
     "system_polarizability",
     "system_quadrupole",
@@ -134,7 +132,8 @@ def _can_use_fast_response(
     Wigner ``2n+1``). When an outer ``torch.func`` ``Grad``/``Jvp`` transform is
     active (``has_functorch_ad()`` — e.g. ``-jacrev(calc.forces)``,
     ``system_third_order_directional``, VPT2 ``jacfwd^3``/``jacfwd^4``,
-    ``system_hyperpolarizability``, or ``system_parameter_force_jacobian``) or
+    ``system_hyperpolarizability``, or ``jacfwd`` of forces with respect to
+    parameters) or
     when ``torch.is_grad_enabled()`` with ``requires_grad=True`` leaves (e.g.
     ``create_graph=True`` or ``torch.autograd.grad``), routing through
     ``implicit_fixed_point`` + ``_matrix_fermi`` preserves exact arbitrary-order
@@ -380,69 +379,6 @@ def system_third_order_directional(
     hvp_fn = partial(_hvp_contraction, grad_fn=grad_fn, d2=d2, d3=d3)
     _, third = torch.func.jvp(hvp_fn, (positions,), (v1,))
     return third
-
-
-def _forces_for_parameter(
-    pval: Tensor,
-    *,
-    model: Model,
-    btree: ModelParameterNode,
-    numbers: Tensor,
-    positions: Tensor,
-    parameter_key: str,
-    chrg: Scalar,
-    spin: Scalar | None,
-    field: Tensor | None,
-    field_grad: Tensor | None,
-) -> Tensor:
-    """Evaluate nuclear forces as an explicit function of parameter ``pval``."""
-    upd = {**btree.parameters.params, parameter_key: pval}
-    pnode = replace(btree.parameters, params=upd)
-    tree = ModelParameterNode(
-        parameters=pnode,
-        config=btree.config,
-        auto_int_level=btree.auto_int_level,
-    )
-    return system_forces(
-        model.setup_functional(numbers, tree),
-        positions,
-        chrg,
-        spin,
-        field,
-        field_grad,
-    )
-
-
-def system_parameter_force_jacobian(
-    model: Model,
-    numbers: Tensor,
-    positions: Tensor,
-    parameter_key: str,
-    chrg: Scalar = defaults.CHRG,
-    spin: Scalar | None = defaults.SPIN,
-    field: Tensor | None = None,
-    field_grad: Tensor | None = None,
-) -> Tensor:
-    """Return mixed parameter-force Jacobian ``dF(R, theta)/d(theta)``."""
-    btree = model.parameter_tree
-    if parameter_key not in btree.parameters.params:
-        raise KeyError(
-            f"Parameter key '{parameter_key}' not found in Model.parameter_tree."
-        )
-    bparam = btree.parameters.params[parameter_key]
-    forces_fn = partial(
-        _forces_for_parameter,
-        model=model,
-        btree=btree,
-        numbers=numbers,
-        positions=positions,
-        parameter_key=parameter_key,
-        chrg=chrg,
-        spin=spin,
-        field=field,
-        field_grad=field_grad,
-    )
-    return torch.func.jacfwd(forces_fn)(bparam).contiguous()
 
 
 def system_bond_orders(

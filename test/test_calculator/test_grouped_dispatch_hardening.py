@@ -51,10 +51,10 @@ from dxtb._src.calculators.batch import (
     build_batch_plan,
     evaluate_lane_group,
     evaluate_packed_systems,
-    evaluate_systems_independently,
     group_lanes,
     pack_lane_results,
 )
+from dxtb._src.calculators.singlepoint import singlepoint
 from dxtb._src.components.classicals import new_dispersion
 from dxtb._src.scf.iterator import get_refocc
 from dxtb._src.typing.exceptions import (
@@ -230,11 +230,11 @@ def test_each_distinct_system_is_classified_once(
     assert calls == []
 
 
-def test_direct_independent_evaluation_still_validates() -> None:
-    """Direct callers keep the configuration validation."""
+def test_direct_singlepoint_still_validates() -> None:
+    """A direct single point keeps the configuration validation."""
     system = _setup(_model(fermi_maxiter=-1), H2O)
     with pytest.raises(ValueError, match="Fermi maxiter"):
-        evaluate_systems_independently((system,), (_geometry(H2O, 0),))
+        singlepoint(system, _geometry(H2O, 0))
 
 
 _ELECTRON_CASES = [
@@ -512,7 +512,7 @@ def test_packing_right_pads_atoms_and_preserves_gradients() -> None:
     model = _model()
     systems = (_setup(model, H2O), _setup(model, CH4), _setup(model, H2O))
     positions = (_geometry(H2O, 0), _geometry(CH4, 0), _geometry(H2O, 1))
-    results = evaluate_systems_independently(systems, positions)
+    results = [singlepoint(s, p) for s, p in zip(systems, positions)]
 
     target = 7
     leaves = [r.energy.detach().clone().requires_grad_(True) for r in results]

@@ -362,7 +362,6 @@ def test_model_setup_owns_core_and_singlepoint_uses_it() -> None:
     setup = setups[0]
     assert type(setup) is DispersionD3Setup
     assert system.term(DispersionD3).setup is setup
-    assert system.classical_cache[component.label] is setup
     result = system.singlepoint(positions)
     contributions = dict(result.classical)
     assert component.label in contributions
@@ -442,12 +441,14 @@ def test_classical_list_evaluates_system_owned_d3_core() -> None:
         for component in system.classicals.components
         if type(component) is DispersionD3
     )
-    core = system.classical_cache[d3_component.label]
+    core = system.term(DispersionD3).setup
     assert type(core) is DispersionD3Setup
 
     charge = torch.tensor(0.0, dtype=torch.double)
     contributions = system.classicals.get_energy(
-        positions, system.classical_cache, charge=charge
+        positions,
+        system.classicals.get_cache(numbers, system.ihelp),
+        charge=charge,
     )
     result = system.singlepoint(positions, chrg=charge)
     result_contributions = dict(result.classical)
@@ -629,8 +630,6 @@ def test_d3_subclass_evaluates_via_custom_classical_path() -> None:
         classical=(extension,),
     ).setup(numbers)
     assert system.terms(DispersionD3) == ()
-    assert isinstance(
-        system.classical_cache[extension.label], DispersionD3Setup
-    )
+    assert isinstance(system.classical_terms[-1].setup, DispersionD3Setup)
     system.singlepoint(positions)
     assert len(energy_calls) == 1

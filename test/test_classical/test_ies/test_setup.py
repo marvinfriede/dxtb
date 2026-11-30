@@ -74,7 +74,6 @@ def test_ies_setup_is_frozen_and_cache_compatibility_is_fresh() -> None:
     assert isinstance(setup, Node)
     assert type(setup) is IESSetup
     assert system.term(IES) is not None
-    assert system.classical_cache["IES"] is setup
     assert {field.name for field in fields(setup)} == {
         "numbers",
         "eeq",
@@ -396,7 +395,6 @@ def test_exact_custom_ies_replaces_excluded_builtin_and_mutation_is_rejected() -
     ).setup(numbers)
     assert system.term(IES).component is custom
     assert type(system.term(IES).setup) is IESSetup
-    assert system.classical_cache["IES"] is system.term(IES).setup
     assert isinstance(system.term(IES).setup.cutoff, float)
     assert system.term(IES).setup.cutoff == pytest.approx(float(custom.cutoff))
     energy = _energy(system, positions)

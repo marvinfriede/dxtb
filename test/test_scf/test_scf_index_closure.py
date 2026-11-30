@@ -16,7 +16,7 @@
 # limitations under the License.
 """
 WP-SCF-INDEX-CLOSURE tests for single canonical SCF IndexHelper ownership,
-retired dual-index plumbing, and standalone vs System-level validation.
+retired dual-index plumbing, and SCF evaluation without a System.
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ from dataclasses import fields, replace
 
 import pytest
 import torch
-from tad_mctc.exceptions import DeviceError, DtypeError
 from tad_mctc.tree import stack
 from torch.func import jacfwd, jacrev, jvp, vmap
 
@@ -37,23 +36,19 @@ from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, Calculator, IndexHelper, labels
 from dxtb._src.calculators.batch import evaluate_packed_systems
 from dxtb._src.calculators.model import Model, System
 from dxtb._src.calculators.singlepoint import (
-    _interaction_cache,
+    _build_entries,
     build_integral_matrices,
 )
 from dxtb._src.components.interactions import InteractionList
 from dxtb._src.integral.container import IntegralMatrices
 from dxtb._src.param import ParamModule
-from dxtb._src.scf.data import (
-    SCFInputs,
-    setup_scf_inputs,
-    setup_scf_inputs_core,
-)
-from dxtb._src.scf.iterator import get_refocc, solve, solve_scf_core
+from dxtb._src.scf.data import InteractionEntry, SCFInputs, setup_scf_inputs
+from dxtb._src.scf.iterator import get_refocc, solve
 from dxtb._src.scf.map import scf_map
 from dxtb._src.typing import Tensor
 from dxtb.config import Config, ConfigSCF
 
-from ..utils import make_basis, pytorch_setup
+from ..utils import interaction_entries, make_basis, pytorch_setup
 
 
 def _water_fixtures() -> tuple[Model, ParamModule, System, System, Tensor]:
@@ -81,13 +76,7 @@ def test_dual_index_plumbing_removed_and_single_index_signatures() -> None:
     assert not hasattr(scf_iterator, "solve_with_core_index")
     assert not hasattr(scf_iterator, "_solve_impl")
 
-    for fn in (
-        setup_scf_inputs,
-        setup_scf_inputs_core,
-        solve,
-        solve_scf_core,
-        scf_iterator.run_system_fixed_trip,
-    ):
+    for fn in (setup_scf_inputs, solve):
         param_names = set(inspect.signature(fn).parameters)
         assert "ihelp" in param_names
         assert "core_index" not in param_names
@@ -100,15 +89,15 @@ def test_single_index_identity_and_single_check_per_evaluation(
     """Verify scf_inputs.index is system.ihelp across singlepoint, Node.to, and batching."""
     _, par, sys_oh2, _, pos = _water_fixtures()
     captured_inputs: list[SCFInputs] = []
-    orig_core = scf_data.setup_scf_inputs_core
+    orig_core = scf_data.setup_scf_inputs
 
     def spy_core(*args, **kwargs) -> SCFInputs:
         out = orig_core(*args, **kwargs)
         captured_inputs.append(out)
         return out
 
-    monkeypatch.setattr(scf_data, "setup_scf_inputs_core", spy_core)
-    monkeypatch.setattr(scf_iterator, "setup_scf_inputs_core", spy_core)
+    monkeypatch.setattr(scf_data, "setup_scf_inputs", spy_core)
+    monkeypatch.setattr(scf_iterator, "setup_scf_inputs", spy_core)
 
     captured_inputs.clear()
     res_sp = sys_oh2.singlepoint(pos)
@@ -168,8 +157,8 @@ def test_single_index_identity_and_single_check_per_evaluation(
     st_mats, st_refocc = build_integral_matrices(
         sys_oh2.integral_setup, sys_oh2.h0_setup, standalone_ih, pos, chrg0
     )
-    st_cache = sys_oh2.interactions.get_cache(
-        numbers=sys_oh2.numbers, positions=pos, ihelp=standalone_ih
+    st_entries = interaction_entries(
+        sys_oh2.interactions, sys_oh2.numbers, pos, standalone_ih
     )
     captured_inputs.clear()
     solve(
@@ -177,8 +166,7 @@ def test_single_index_identity_and_single_check_per_evaluation(
         pos,
         chrg0,
         None,
-        sys_oh2.interactions,
-        st_cache,
+        st_entries,
         standalone_ih,
         sys_oh2.config.scf,
         st_mats,
@@ -248,15 +236,14 @@ def test_scf_dynamo_capture_and_post_compile_mutation_guard() -> None:
         chrg0,
     )
     n0, occ, nel = get_refocc(refocc, chrg0, None, comp_sys.ihelp)
-    idata = _interaction_cache(comp_sys, pos_h2, comp_sys.interactions)
+    entries = _build_entries(comp_sys, pos_h2, None, None)
     base_inputs = setup_scf_inputs(
         comp_sys.numbers,
         mats,
         n0,
         occ,
         nel,
-        comp_sys.interactions,
-        idata,
+        entries,
         comp_sys.ihelp,
         comp_sys.config.scf,
     )
@@ -276,8 +263,7 @@ def test_scf_dynamo_capture_and_post_compile_mutation_guard() -> None:
             n0,
             occ,
             nel,
-            comp_sys.interactions,
-            idata,
+            entries,
             comp_sys.ihelp,
             comp_sys.config.scf,
         )
@@ -300,8 +286,8 @@ def test_scf_dynamo_capture_and_post_compile_mutation_guard() -> None:
     )
 
 
-def test_standalone_scf_without_system_object_and_metadata_guards() -> None:
-    """Cover B7 item 13: standalone solve() and setup_scf_inputs() checks."""
+def test_scf_without_system_object() -> None:
+    """``solve`` and ``setup_scf_inputs`` run without a Model or System."""
     from dxtb._src.components.interactions.coulomb.secondorder import new_es2
     from dxtb._src.integral.driver.pytorch import (
         build_overlap,
@@ -331,8 +317,7 @@ def test_standalone_scf_without_system_object_and_metadata_guards() -> None:
     mats1 = IntegralMatrices(hcore=hcore1, overlap=ovlp1)
     es2_1 = new_es2(nums, par1, shell_resolved=True, dtype=torch.float64)
     assert es2_1 is not None
-    ilist1 = InteractionList(es2_1)
-    icache1 = ilist1.get_cache(numbers=nums, positions=pos, ihelp=ihelp1)
+    entries1 = interaction_entries(InteractionList(es2_1), nums, pos, ihelp1)
     scf_cfg1 = ConfigSCF.create(method=labels.GFN1_XTB, maxiter=40)
 
     n0_1, occ_1, nel_1 = get_refocc(h0_1.refocc, chrg, None, ihelp1)
@@ -342,8 +327,7 @@ def test_standalone_scf_without_system_object_and_metadata_guards() -> None:
         n0_1,
         occ_1,
         nel_1,
-        ilist1,
-        icache1,
+        entries1,
         ihelp1,
         scf_cfg1,
     )
@@ -354,8 +338,7 @@ def test_standalone_scf_without_system_object_and_metadata_guards() -> None:
         pos,
         chrg,
         None,
-        ilist1,
-        icache1,
+        entries1,
         ihelp1,
         scf_cfg1,
         mats1,
@@ -370,14 +353,12 @@ def test_standalone_scf_without_system_object_and_metadata_guards() -> None:
     ovlp0 = build_overlap(pytorch_setup(bas0), pos)
     h0_0 = setup_h0(nums, par0, ihelp0, dtype=torch.float64)
     hcore0, _ = build_hcore(h0_0, pos, ovlp0, charge=chrg)
-    empty_ilist = InteractionList()
     res0 = solve(
         nums,
         pos,
         chrg,
         None,
-        empty_ilist,
-        empty_ilist.get_cache(numbers=nums, positions=pos, ihelp=ihelp0),
+        (),
         ihelp0,
         ConfigSCF(method=labels.GFN0_XTB),
         IntegralMatrices(hcore=hcore0, overlap=ovlp0),
@@ -411,188 +392,20 @@ def test_standalone_scf_without_system_object_and_metadata_guards() -> None:
         n0_2,
         occ_2,
         nel_2,
-        empty_ilist,
-        empty_ilist.get_cache(numbers=nums, positions=pos, ihelp=ihelp2),
+        (),
         ihelp2,
         scf_cfg2,
     )
     assert inputs2.index is ihelp2
 
-    # Standalone rejection of invalid types, devices, dtypes, and shapes
-    with pytest.raises(TypeError, match="IndexHelper"):
-        solve(
-            nums,
-            pos,
-            chrg,
-            None,
-            ilist1,
-            icache1,
-            object(),  # type: ignore[arg-type]
-            scf_cfg1,
-            mats1,
-            h0_1.refocc,
-        )
 
-    with pytest.raises(TypeError, match="integer dtype"):
-        setup_scf_inputs(
-            nums.to(torch.float64),
-            mats1,
-            n0_1,
-            occ_1,
-            nel_1,
-            ilist1,
-            icache1,
-            ihelp1,
-            scf_cfg1,
-        )
-
-    b_ihelp = IndexHelper.from_numbers(
-        torch.stack([nums, nums]), par1, batch_mode=2
-    )
-    with pytest.raises(ValueError, match="rank"):
-        setup_scf_inputs(
-            nums,
-            mats1,
-            n0_1,
-            occ_1,
-            nel_1,
-            ilist1,
-            icache1,
-            b_ihelp,
-            scf_cfg1,
-        )
-
-    with pytest.raises(DeviceError, match="Device mismatch"):
-        setup_scf_inputs(
-            nums,
-            mats1,
-            n0_1,
-            occ_1,
-            nel_1,
-            ilist1,
-            icache1,
-            ihelp1.to(device="meta"),
-            scf_cfg1,
-        )
-
-    with pytest.raises(DeviceError, match="Device mismatch"):
-        setup_scf_inputs(
-            nums,
-            replace(mats1, overlap=mats1.overlap.to(device="meta")),
-            n0_1,
-            occ_1,
-            nel_1,
-            ilist1,
-            icache1,
-            ihelp1,
-            scf_cfg1,
-        )
-
-    with pytest.raises(DtypeError, match="Dtype mismatch"):
-        setup_scf_inputs(
-            nums,
-            replace(mats1, overlap=mats1.overlap.to(torch.float32)),
-            n0_1,
-            occ_1,
-            nel_1,
-            ilist1,
-            icache1,
-            ihelp1,
-            scf_cfg1,
-        )
-
-    # Mismatched IndexHelper orbital count (H2 ihelp with H2O matrices)
-    ihelp_h2 = IndexHelper.from_numbers(
-        torch.tensor([1, 1], dtype=torch.int64), par1
-    )
-    with pytest.raises(ValueError, match="atom shape"):
-        setup_scf_inputs(
-            nums,
-            mats1,
-            n0_1,
-            occ_1,
-            nel_1,
-            ilist1,
-            icache1,
-            ihelp_h2,
-            scf_cfg1,
-        )
-
-    # Same nat=3, different nao (H3 ihelp has nao=6, whereas GFN1 H2O has nao=8)
-    ihelp_h3 = IndexHelper.from_numbers(
-        torch.tensor([1, 1, 1], dtype=torch.int64), par1
-    )
-    with pytest.raises(ValueError, match="hcore"):
-        setup_scf_inputs(
-            torch.tensor([1, 1, 1], dtype=torch.int64),
-            mats1,
-            n0_1,
-            occ_1,
-            nel_1,
-            ilist1,
-            icache1,
-            ihelp_h3,
-            scf_cfg1,
-        )
-
-    # Wrong dipole shape & wrong ES2 cache matrix shape
-    with pytest.raises(ValueError, match="dipole"):
-        setup_scf_inputs(
-            nums,
-            replace(mats2, dipole=dip2[:2]),
-            n0_2,
-            occ_2,
-            nel_2,
-            empty_ilist,
-            empty_ilist.get_cache(numbers=nums, positions=pos, ihelp=ihelp2),
-            ihelp2,
-            scf_cfg2,
-        )
-
-    icache_h2 = ilist1.get_cache(
-        numbers=torch.tensor([1, 1], dtype=torch.int64),
-        positions=pos[:2],
-        ihelp=ihelp_h2,
-    )
-    with pytest.raises(ValueError, match=r"es2\.mat"):
-        setup_scf_inputs(
-            nums,
-            mats1,
-            n0_1,
-            occ_1,
-            nel_1,
-            ilist1,
-            icache_h2,
-            ihelp1,
-            scf_cfg1,
-        )
-
-
-def test_batched_implicit_solve_and_all_interaction_metadata_guards(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Verify batched implicit solve, GFN0/solve guards, and interactions."""
+def test_batched_implicit_calculator_gradients() -> None:
+    """Batched implicit Calculator runs converge with finite gradients."""
     from tad_mctc.batch import pack
-
-    from dxtb._src.components.interactions import InteractionListCache
-    from dxtb._src.components.interactions.dispersion.d4sc import (
-        DispersionD4SCCache,
-        new_d4sc,
-        setup_d4sc,
-    )
-    from dxtb._src.components.interactions.field.efield import ElectricField
-    from dxtb._src.components.interactions.field.efieldgrad import (
-        ElectricFieldGrad,
-    )
-    from dxtb._src.components.interactions.solvation.alpb import (
-        GeneralizedBorn,
-    )
-    from dxtb._src.xtb import setup_h0
 
     par1 = ParamModule(GFN1_XTB, dtype=torch.float64)
     par2 = ParamModule(GFN2_XTB, dtype=torch.float64)
 
-    # 1. Batched Calculator implicit evaluation + single-System solve() guard
     nums_pad = pack([torch.tensor([3, 1]), torch.tensor([8, 1, 1])])
     pos_pad = pack(
         [
@@ -605,7 +418,6 @@ def test_batched_implicit_solve_and_all_interaction_metadata_guards(
             ),
         ]
     ).requires_grad_(True)
-    chrg_pad = torch.zeros((2, 1), dtype=torch.float64)
 
     nums_conf = torch.tensor([[8, 1, 1], [8, 1, 1]], dtype=torch.int64)
     pos_conf = torch.tensor(
@@ -619,7 +431,7 @@ def test_batched_implicit_solve_and_all_interaction_metadata_guards(
 
     batch_cases = ((1, nums_pad, pos_pad), (2, nums_conf, pos_conf))
     for bmode, bnums, bpos in batch_cases:
-        for m_lbl, m_par in ((labels.GFN1_XTB, par1), (labels.GFN2_XTB, par2)):
+        for m_par in (par1, par2):
             calc_b = Calculator(
                 bnums,
                 m_par,
@@ -642,364 +454,17 @@ def test_batched_implicit_solve_and_all_interaction_metadata_guards(
             assert torch.isfinite(bgrad).all()
             assert float(bgrad.abs().max()) > 0.0
 
-            bmats = IntegralMatrices(
-                hcore=ref_res.hcore.detach(),
-                overlap=ref_res.overlap.detach(),
-                dipole=(
-                    None
-                    if ref_res.dipole_integrals is None
-                    else ref_res.dipole_integrals.detach()
-                ),
-                quadrupole=(
-                    None
-                    if ref_res.quadrupole_integrals is None
-                    else ref_res.quadrupole_integrals.detach()
-                ),
-            )
-            b_ihelp = IndexHelper.from_numbers(bnums, m_par, batch_mode=bmode)
-            bh0 = setup_h0(bnums, m_par, b_ihelp, dtype=torch.float64)
-            b_ilist = InteractionList()
-            bicache = InteractionListCache()
-            bcfg = ConfigSCF.create(
-                method=m_lbl,
-                differentiation="implicit",
-                maxiter=60,
-            )
-            with pytest.raises(
-                NotImplementedError, match="single-System SCF only"
-            ):
-                solve(
-                    bnums,
-                    bpos.detach(),
-                    chrg_pad,
-                    None,
-                    b_ilist,
-                    bicache,
-                    b_ihelp,
-                    bcfg,
-                    bmats,
-                    bh0.refocc,
-                )
-
-    # 2. Upfront guards in standalone solve() and GFN0 solve_nonselfconsistent()
-    nums_h2o = torch.tensor([8, 1, 1], dtype=torch.int64)
-    pos_h2o = torch.tensor(
-        [[0.0, 0.0, 0.0], [0.0, 0.0, 1.8], [0.0, 1.8, 0.0]],
-        dtype=torch.float64,
-    )
-    chrg0 = torch.tensor([0.0], dtype=torch.float64)
-    calc2 = Calculator(
-        nums_h2o, par2, opts={"verbosity": 0}, dtype=torch.float64
-    )
-    sp2 = calc2.singlepoint(pos_h2o)
-    assert sp2.hcore is not None and sp2.overlap is not None
-    mats2 = IntegralMatrices(
-        hcore=sp2.hcore,
-        overlap=sp2.overlap,
-        dipole=sp2.dipole_integrals,
-        quadrupole=sp2.quadrupole_integrals,
-    )
-    h0_2 = setup_h0(nums_h2o, par2, calc2.ihelp, dtype=torch.float64)
-    ic2 = calc2.interactions.get_cache(
-        numbers=nums_h2o, positions=pos_h2o, ihelp=calc2.ihelp
-    )
-    cfg2 = ConfigSCF.create(method=labels.GFN2_XTB, maxiter=20)
-
-    # Complex numbers, meta/mixed-device/int32 IndexHelper, and atom mismatch
-    with pytest.raises(TypeError, match="integer dtype"):
-        solve(
-            nums_h2o.to(torch.complex64),
-            pos_h2o,
-            chrg0,
-            None,
-            calc2.interactions,
-            ic2,
-            calc2.ihelp,
-            cfg2,
-            mats2,
-            h0_2.refocc,
-        )
-    with pytest.raises(DeviceError, match="Device mismatch"):
-        solve(
-            nums_h2o,
-            pos_h2o,
-            chrg0,
-            None,
-            calc2.interactions,
-            ic2,
-            calc2.ihelp.to(device="meta"),
-            cfg2,
-            mats2,
-            h0_2.refocc,
-        )
-    mixed_dev_ih = IndexHelper.from_numbers(nums_h2o, par2)
-    object.__setattr__(
-        mixed_dev_ih,
-        "shells_to_atom",
-        mixed_dev_ih.shells_to_atom.to(device="meta"),
-    )
-    with pytest.raises(DeviceError, match="Device mismatch"):
-        solve(
-            nums_h2o,
-            pos_h2o,
-            chrg0,
-            None,
-            calc2.interactions,
-            ic2,
-            mixed_dev_ih,
-            cfg2,
-            mats2,
-            h0_2.refocc,
-        )
-    int32_ih = IndexHelper(
-        **{
-            k: getattr(calc2.ihelp, k).to(torch.int32)
-            for k in calc2.ihelp._child_names
-        },
-        batch_mode=0,
-    )
-    with pytest.raises(TypeError, match="int64"):
-        solve(
-            nums_h2o,
-            pos_h2o,
-            chrg0,
-            None,
-            calc2.interactions,
-            ic2,
-            int32_ih,
-            cfg2,
-            mats2,
-            h0_2.refocc,
-        )
-    ih_h2 = IndexHelper.from_numbers(torch.tensor([1, 1]), par2)
-    with pytest.raises(ValueError, match="atom shape"):
-        solve(
-            nums_h2o,
-            pos_h2o,
-            chrg0,
-            None,
-            calc2.interactions,
-            ic2,
-            ih_h2,
-            cfg2,
-            mats2,
-            h0_2.refocc,
-        )
-    with pytest.raises(ValueError, match="positions"):
-        solve(
-            nums_h2o,
-            pos_h2o[:2],
-            chrg0,
-            None,
-            calc2.interactions,
-            ic2,
-            calc2.ihelp,
-            cfg2,
-            mats2,
-            h0_2.refocc,
-        )
-
-    # GFN0 non-SCF rejects mismatched hcore/overlap shapes upfront
-    par0 = ParamModule(GFN0_XTB, dtype=torch.float64)
-    ih0_h2o = IndexHelper.from_numbers(nums_h2o, par0)
-    h0_0 = setup_h0(nums_h2o, par0, ih0_h2o, dtype=torch.float64)
-    empty_ilist = InteractionList()
-    bad_mats0 = IntegralMatrices(
-        hcore=torch.eye(2, dtype=torch.float64),
-        overlap=torch.eye(2, dtype=torch.float64),
-    )
-    with pytest.raises(ValueError, match="hcore"):
-        solve(
-            nums_h2o,
-            pos_h2o,
-            chrg0,
-            None,
-            empty_ilist,
-            empty_ilist.get_cache(
-                numbers=nums_h2o, positions=pos_h2o, ihelp=ih0_h2o
-            ),
-            ih0_h2o,
-            ConfigSCF(method=labels.GFN0_XTB),
-            bad_mats0,
-            h0_0.refocc,
-        )
-
-    # 3. Standalone interaction checks (es3, aes2, d4sc, gb, efield, efield_grad)
-    n0_2, occ_2, nel_2 = get_refocc(h0_2.refocc, chrg0, None, calc2.ihelp)
-    nums_h2 = torch.tensor([1, 1], dtype=torch.int64)
-    calc2_h2 = Calculator(
-        nums_h2, par2, opts={"verbosity": 0}, dtype=torch.float64
-    )
-    ic2_h2 = calc2_h2.interactions.get_cache(
-        numbers=nums_h2, positions=pos_h2o[:2], ihelp=ih_h2
-    )
-    for comp in calc2.interactions.components:
-        single_list = InteractionList(comp)
-        bad_cache = empty_ilist.get_cache(
-            numbers=nums_h2o, positions=pos_h2o, ihelp=calc2.ihelp
-        )
-        bad_cache[comp.label] = ic2_h2[comp.label]
-        if comp.label == "DispersionD4SC":
-            # Also verify wrong dispmat alone (valid cn, wrong dispmat)
-            valid_d4_cache = single_list.get_cache(
-                numbers=nums_h2o, positions=pos_h2o, ihelp=calc2.ihelp
-            )
-            valid_entry = valid_d4_cache[comp.label]
-            bad_disp = ic2_h2[comp.label].dispmat
-            valid_d4_cache[comp.label] = valid_entry.replace(dispmat=bad_disp)
-            with pytest.raises(ValueError, match=r"d4sc\.dispmat"):
-                setup_scf_inputs(
-                    nums_h2o,
-                    mats2,
-                    n0_2,
-                    occ_2,
-                    nel_2,
-                    single_list,
-                    valid_d4_cache,
-                    calc2.ihelp,
-                    cfg2,
-                )
-        else:
-            with pytest.raises(ValueError):
-                setup_scf_inputs(
-                    nums_h2o,
-                    mats2,
-                    n0_2,
-                    occ_2,
-                    nel_2,
-                    single_list,
-                    bad_cache,
-                    calc2.ihelp,
-                    cfg2,
-                )
-
-    # D4SC cache dtype (the cache Node keeps one dtype) / atom-count mismatch
-    d4_f32 = new_d4sc(nums_h2o, par2, dtype=torch.float32)
-    assert d4_f32 is not None
-    d4_f64 = new_d4sc(nums_h2o, par2, dtype=torch.float64)
-    assert d4_f64 is not None
-    d4_h2 = new_d4sc(nums_h2, par2, dtype=torch.float64)
-    assert d4_h2 is not None
-    for bad_setup, error in (
-        (setup_d4sc(d4_f32, nums_h2o), DtypeError),
-        (setup_d4sc(d4_h2, nums_h2), ValueError),
-    ):
-        bad_d4_ic = InteractionList(d4_f64).get_cache(
-            numbers=nums_h2o, positions=pos_h2o, ihelp=calc2.ihelp
-        )
-        entry = bad_d4_ic[d4_f64.label]
-        dtype = bad_setup.rc6.dtype
-        bad_d4_ic[d4_f64.label] = DispersionD4SCCache(
-            cn=entry.cn.to(dtype),
-            dispmat=entry.dispmat.to(dtype),
-            numbers=bad_setup.numbers,
-            rc6=bad_setup.rc6,
-            model=entry.model,
-        )
-        with pytest.raises(error, match=r"d4sc\.(rc6|numbers)"):
-            setup_scf_inputs(
-                nums_h2o,
-                mats2,
-                n0_2,
-                occ_2,
-                nel_2,
-                InteractionList(d4_f64),
-                bad_d4_ic,
-                calc2.ihelp,
-                cfg2,
-            )
-
-    # ElectricField, ElectricFieldGrad, and GeneralizedBorn shape checks
-    ef = ElectricField(field=torch.zeros((3,), dtype=torch.float64))
-    ef_list = InteractionList(ef)
-    ef_bad = ef_list.get_cache(
-        numbers=nums_h2, positions=pos_h2o[:2], ihelp=ih_h2
-    )
-    with pytest.raises(ValueError, match="electric_field"):
-        setup_scf_inputs(
-            nums_h2o,
-            mats2,
-            n0_2,
-            occ_2,
-            nel_2,
-            ef_list,
-            ef_bad,
-            calc2.ihelp,
-            cfg2,
-        )
-
-    efg = ElectricFieldGrad(field_grad=torch.zeros((3, 3), dtype=torch.float64))
-    efg_list = InteractionList(efg)
-    efg_bad = efg_list.get_cache(
-        numbers=nums_h2, positions=pos_h2o[:2], ihelp=ih_h2
-    )
-    with pytest.raises(ValueError, match="electric_field_grad"):
-        setup_scf_inputs(
-            nums_h2o,
-            mats2,
-            n0_2,
-            occ_2,
-            nel_2,
-            efg_list,
-            efg_bad,
-            calc2.ihelp,
-            cfg2,
-        )
-
-    gb_h2 = GeneralizedBorn.create(
-        nums_h2, torch.tensor(78.9, dtype=torch.float64), dtype=torch.float64
-    )
-    gb_list = InteractionList(gb_h2)
-    gb_bad_cache = gb_list.get_cache(
-        numbers=nums_h2, positions=pos_h2o[:2], ihelp=ih_h2
-    )
-    with pytest.raises(ValueError, match=r"generalized_born\.mat"):
-        setup_scf_inputs(
-            nums_h2o,
-            mats2,
-            n0_2,
-            occ_2,
-            nel_2,
-            gb_list,
-            gb_bad_cache,
-            calc2.ihelp,
-            cfg2,
-        )
-
-    # Zero-orbital synthetic IndexHelper rejected before 0/0 normalization
-    import copy
-
-    zero_orb_ih = copy.copy(calc2.ihelp)
-    object.__setattr__(
-        zero_orb_ih, "orbitals_to_shell", torch.empty((0,), dtype=torch.int64)
-    )
-    with pytest.raises(ValueError):
-        setup_scf_inputs(
-            nums_h2o,
-            mats2,
-            n0_2,
-            occ_2,
-            nel_2,
-            empty_ilist,
-            empty_ilist.get_cache(
-                numbers=nums_h2o, positions=pos_h2o, ihelp=calc2.ihelp
-            ),
-            zero_orb_ih,
-            cfg2,
-        )
-
 
 def _standalone_h2o_bundle(method_label: int, dtype: torch.dtype) -> tuple[
     Tensor,
     Tensor,
-    InteractionList,
-    object,
+    tuple[InteractionEntry, ...],
     IndexHelper,
     ConfigSCF,
     IntegralMatrices,
     Tensor,
 ]:
-    """Build standalone H2O numbers, geometry, integrals, cache, and config."""
+    """Build standalone H2O inputs, integrals, entries, and config."""
     from dxtb._src.integral.driver.pytorch import (
         build_overlap,
         setup_integrals,
@@ -1044,20 +509,18 @@ def _standalone_h2o_bundle(method_label: int, dtype: torch.dtype) -> tuple[
         hcore, _ = build_hcore(h0, pos, ovlp, charge=chrg0)
         mats = IntegralMatrices(hcore=hcore, overlap=ovlp)
     if method_label == labels.GFN0_XTB:
-        ilist = InteractionList()
-        icache = ilist.get_cache(numbers=nums, positions=pos, ihelp=ihelp)
+        entries: tuple[InteractionEntry, ...] = ()
         cfg = ConfigSCF(method=labels.GFN0_XTB)
     else:
         calc = Calculator(
             nums, par, opts={"verbosity": 0, "maxiter": 40}, dtype=dtype
         )
-        ilist = calc.interactions
-        icache = ilist.get_cache(numbers=nums, positions=pos, ihelp=ihelp)
+        entries = interaction_entries(calc.interactions, nums, pos, ihelp)
         cfg = ConfigSCF.create(
             method=method_label, differentiation="unrolled", maxiter=40
         )
     cfg = replace(cfg, fermi=replace(cfg.fermi, etemp=300.0))
-    return nums, pos, ilist, icache, ihelp, cfg, mats, h0.refocc
+    return nums, pos, entries, ihelp, cfg, mats, h0.refocc
 
 
 def test_standalone_solve_charge_spin_dtypes_and_autograd() -> None:
@@ -1088,7 +551,7 @@ def test_standalone_solve_charge_spin_dtypes_and_autograd() -> None:
             ref_energies: dict[torch.dtype, Tensor] = {}
             ref_chrg_grads: dict[torch.dtype, Tensor] = {}
             for dt in (torch.float64, torch.float32):
-                nums, pos, ilist, icache, ihelp, cfg, mats, refocc = bundles[
+                nums, pos, entries, ihelp, cfg, mats, refocc = bundles[
                     (m_lbl, dt)
                 ]
                 cfg_g = replace(cfg, guess=guess)
@@ -1099,8 +562,7 @@ def test_standalone_solve_charge_spin_dtypes_and_autograd() -> None:
                     pos,
                     c_ref,
                     s_ref,
-                    ilist,
-                    icache,
+                    entries,
                     ihelp,
                     cfg_g,
                     mats,
@@ -1111,7 +573,7 @@ def test_standalone_solve_charge_spin_dtypes_and_autograd() -> None:
                 ref_chrg_grads[dt] = torch.autograd.grad(e_ref.sum(), c_ref)[0]
 
             for calc_dt, chrg_dt, spin_dt in combos:
-                nums, pos, ilist, icache, ihelp, cfg, mats, refocc = bundles[
+                nums, pos, entries, ihelp, cfg, mats, refocc = bundles[
                     (m_lbl, calc_dt)
                 ]
                 cfg_g = replace(cfg, guess=guess)
@@ -1125,8 +587,7 @@ def test_standalone_solve_charge_spin_dtypes_and_autograd() -> None:
                     pos_g,
                     chrg,
                     spin,
-                    ilist,
-                    icache,
+                    entries,
                     ihelp,
                     cfg_g,
                     mats,
@@ -1157,7 +618,7 @@ def test_standalone_solve_charge_spin_dtypes_and_autograd() -> None:
                     )
 
     # Implicit SCF route also accepts integer/mixed spin and charge dtypes
-    nums, pos, ilist, icache, ihelp, cfg, mats, refocc = bundles[
+    nums, pos, entries, ihelp, cfg, mats, refocc = bundles[
         (labels.GFN1_XTB, torch.float64)
     ]
     cfg_imp = replace(
@@ -1166,7 +627,7 @@ def test_standalone_solve_charge_spin_dtypes_and_autograd() -> None:
     c_imp = torch.tensor([0.0], dtype=torch.float32, requires_grad=True)
     s_imp = torch.tensor([0], dtype=torch.int64)
     res_imp = solve(
-        nums, pos, c_imp, s_imp, ilist, icache, ihelp, cfg_imp, mats, refocc
+        nums, pos, c_imp, s_imp, entries, ihelp, cfg_imp, mats, refocc
     )
     assert not isinstance(res_imp, dict)
     assert res_imp.energy.dtype is torch.float64
@@ -1180,7 +641,7 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
 
     from dxtb._src.xtb import setup_h0
 
-    nums, pos, ilist, icache, ihelp, cfg, mats, refocc = _standalone_h2o_bundle(
+    nums, pos, entries, ihelp, cfg, mats, refocc = _standalone_h2o_bundle(
         labels.GFN1_XTB, torch.float64
     )
     e_ref = solve(
@@ -1188,8 +649,7 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
         pos,
         torch.tensor([0.0], dtype=torch.float64),
         torch.tensor([0], dtype=torch.int64),
-        ilist,
-        icache,
+        entries,
         ihelp,
         cfg,
         mats,
@@ -1208,48 +668,17 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
         (torch.tensor([0.0], dtype=torch.float64), [0]),
     ):
         r_ok = solve(
-            nums, pos, c_ok, s_ok, ilist, icache, ihelp, cfg, mats, refocc  # type: ignore[arg-type]
+            nums, pos, c_ok, s_ok, entries, ihelp, cfg, mats, refocc  # type: ignore[arg-type]
         )
         assert not isinstance(r_ok, dict)
         torch.testing.assert_close(
             r_ok.energy.sum(), ref_sum, atol=1e-12, rtol=1e-12
         )
 
-    # Rejected single-System malformed shapes, devices, and dtypes
+    # Charge shapes that do not fit a single System are rejected
     for exc_cls, c_bad, s_bad in (
-        (
-            ValueError,
-            torch.tensor(0.0, dtype=torch.float64),
-            torch.tensor(0, dtype=torch.int64),
-        ),
         (ValueError, torch.zeros((2,), dtype=torch.float64), None),
-        (
-            ValueError,
-            torch.zeros((1,), dtype=torch.float64),
-            torch.zeros((2,), dtype=torch.int64),
-        ),
         (ValueError, torch.zeros((1, 1), dtype=torch.float64), None),
-        (TypeError, 0.0, None),
-        (TypeError, torch.zeros((1,), dtype=torch.float64), 0),
-        (TypeError, torch.tensor([False]), None),
-        (
-            TypeError,
-            torch.zeros((1,), dtype=torch.float64),
-            torch.tensor([False]),
-        ),
-        (TypeError, torch.zeros((1,), dtype=torch.float64), [False]),
-        (TypeError, torch.zeros((1,), dtype=torch.float64), ["bad"]),
-        (TypeError, torch.tensor([0.0 + 0.0j]), None),
-        (
-            DeviceError,
-            torch.tensor([0.0], dtype=torch.float64, device="meta"),
-            None,
-        ),
-        (
-            DeviceError,
-            torch.tensor([0.0], dtype=torch.float64),
-            torch.tensor([0], dtype=torch.int64, device="meta"),
-        ),
     ):
         with pytest.raises(exc_cls):
             solve(
@@ -1257,8 +686,7 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
                 pos,
                 c_bad,  # type: ignore[arg-type]
                 s_bad,  # type: ignore[arg-type]
-                ilist,
-                icache,
+                entries,
                 ihelp,
                 cfg,
                 mats,
@@ -1280,16 +708,13 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
     b0_ihelp = IndexHelper.from_numbers(bnums, par0, batch_mode=1)
     bh0_0 = setup_h0(bnums, par0, b0_ihelp, dtype=torch.float64)
     bcfg0 = ConfigSCF(method=labels.GFN0_XTB)
-    b_ilist = InteractionList()
-    b_icache = b_ilist.get_cache(numbers=bnums, positions=bpos, ihelp=b0_ihelp)
 
     out_b0 = solve(
         bnums,
         bpos,
         torch.zeros((2, 1), dtype=torch.int64),
         torch.zeros((2, 1), dtype=torch.int64),
-        b_ilist,
-        b_icache,
+        (),
         b0_ihelp,
         bcfg0,
         bmats0,
@@ -1305,8 +730,7 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
             bpos,
             torch.zeros((2,), dtype=torch.float64),
             None,
-            b_ilist,
-            b_icache,
+            (),
             b0_ihelp,
             bcfg0,
             bmats0,
@@ -1319,22 +743,9 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
             None,
             b0_ihelp,
         )
-    with pytest.raises(TypeError):
-        solve(
-            bnums,
-            bpos,
-            torch.zeros((2, 1), dtype=torch.float64),
-            [[False], [False]],  # type: ignore[arg-type]
-            b_ilist,
-            b_icache,
-            b0_ihelp,
-            bcfg0,
-            bmats0,
-            bh0_0.refocc,
-        )
 
     # Transform compatibility (vmap over 0D scalar chrg + int64 spin, jacrev/jvp)
-    nums0, pos0, ilist0, icache0, ihelp0, cfg0, mats0, refocc0 = (
+    nums0, pos0, entries0, ihelp0, cfg0, mats0, refocc0 = (
         _standalone_h2o_bundle(labels.GFN0_XTB, torch.float64)
     )
 
@@ -1345,8 +756,7 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
             pos0,
             c_in,
             None,
-            ilist0,
-            icache0,
+            entries0,
             ihelp0,
             cfg0_t0,
             mats0,
@@ -1357,8 +767,17 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
 
     def eval_gfn1_fixed_trip(c_in: Tensor, s_in: Tensor) -> Tensor:
         cfg_sad = replace(cfg, guess=labels.GUESS_SAD, maxiter=15)
-        res_ft = scf_iterator.run_system_fixed_trip(
-            nums, pos, c_in, s_in, ilist, icache, ihelp, cfg_sad, mats, refocc
+        res_ft = scf_iterator.solve(
+            nums,
+            pos,
+            c_in,
+            s_in,
+            entries,
+            ihelp,
+            cfg_sad,
+            mats,
+            refocc,
+            eager=False,
         )
         assert not isinstance(res_ft, dict)
         return res_ft.energy.sum()
@@ -1384,8 +803,7 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
             pos0,
             c_val,
             s0,
-            ilist0,
-            icache0,
+            entries0,
             ihelp0,
             cfg0,
             mats0,

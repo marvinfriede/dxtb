@@ -31,7 +31,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, Calculator, labels
 from dxtb._src.basis.indexhelper import IndexHelper
 from dxtb._src.calculators.model import Model, System
-from dxtb._src.calculators.singlepoint import _interaction_cache, singlepoint
+from dxtb._src.calculators.singlepoint import _build_entries, singlepoint
 from dxtb._src.components.classicals import (
     IES,
     Classical,
@@ -99,8 +99,6 @@ def test_single_system_node_ownership_and_packed_mode_rejection() -> None:
     assert single.dtype is torch.float64
     assert single.term(Repulsion) is not None
     assert type(single.term(Repulsion).setup).__name__ == "RepulsionSetup"
-    assert single.classical_cache is not single.classical_cache
-    assert single.classical_cache["Repulsion"] is single.term(Repulsion).setup
     assert single.integral_setup is not None
     assert not hasattr(single.integral_setup, "index")
     assert not hasattr(single.integral_setup.backend, "index")
@@ -188,11 +186,8 @@ def test_interaction_descriptors_feed_functional_preparation(
             int_driver=labels.INTDRIVER_PYTORCH,
         ),
     ).setup(numbers)
-    data = _interaction_cache(system, positions)
-    entries = tuple(
-        InteractionEntry(component=comp, cache=data[comp.label])
-        for comp in system.interactions.components
-    )
+    entries = _build_entries(system, positions, None, None)
+    assert all(isinstance(e, InteractionEntry) for e in entries)
     assert tuple(e.component.label for e in entries) == tuple(
         term.label for term in system.interaction_terms
     )
@@ -321,7 +316,7 @@ def test_captured_index_maps_and_zero_clones_during_singlepoint(
     assert not hasattr(system.integral_setup.pytorch, "index")
 
     expected_index = system.ihelp
-    original = scf_iterator.setup_scf_inputs_core
+    original = scf_iterator.setup_scf_inputs
     constructions = 0
     prepared = []
     original_init = IndexHelper.__init__
@@ -336,7 +331,7 @@ def test_captured_index_maps_and_zero_clones_during_singlepoint(
         prepared.append(result)
         return result
 
-    monkeypatch.setattr(scf_iterator, "setup_scf_inputs_core", record)
+    monkeypatch.setattr(scf_iterator, "setup_scf_inputs", record)
     monkeypatch.setattr(IndexHelper, "__init__", count_init)
     clone_counter = _MapCloneCounter(
         (system.ihelp.shells_to_atom, system.ihelp.orbitals_to_shell)
@@ -363,7 +358,7 @@ def test_implicit_singlepoint_reuses_captured_scf_index(
         x_atol_max=1.0e-12,
     )
     system = system.replace(config=replace(system.config, scf=scf_cfg))
-    original = scf_iterator.setup_scf_inputs_core
+    original = scf_iterator.setup_scf_inputs
     prepared = []
 
     def record(*args, **kwargs):
@@ -371,7 +366,7 @@ def test_implicit_singlepoint_reuses_captured_scf_index(
         prepared.append(result)
         return result
 
-    monkeypatch.setattr(scf_iterator, "setup_scf_inputs_core", record)
+    monkeypatch.setattr(scf_iterator, "setup_scf_inputs", record)
     positions = torch.tensor(
         [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], dtype=torch.float64
     )

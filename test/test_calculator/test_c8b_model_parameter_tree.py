@@ -1170,7 +1170,6 @@ def test_functional_setup_preserves_additional_classical_component() -> None:
     assert system.classicals.components[-1] is extension
     d3 = system.terms(DispersionD3)[-1]
     assert d3.component is extension
-    assert system.classical_cache[extension.label] is d3.setup
     assert any(term.label == extension.label for term in system.classical_terms)
 
 
@@ -1218,7 +1217,7 @@ def test_functional_setup_preserves_custom_classical_component() -> None:
     )
     assert system.classicals.components[-1] is custom
     assert "get_cache" in calls
-    assert system.classical_cache[custom.label] is not None
+    assert system.classical_terms[-1].setup is not None
     energy = system.singlepoint(positions).energy.sum()
     (grad,) = torch.autograd.grad(energy, changed_h0)
     assert torch.isfinite(grad).all()

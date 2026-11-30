@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from math import sqrt
+from typing import Any
 
 import numpy as np
 import pytest
@@ -40,6 +41,12 @@ from dxtb.config import ConfigSCF
 
 from ..conftest import DEVICE
 from .samples import samples
+
+
+def _fermi_core(*args: Any, **kwargs: Any) -> Any:
+    """Fixed-trip Fermi occupation result, as the SCF evaluates it."""
+    return filling._get_fermi_occupation_core_state(*args, **kwargs).result
+
 
 sample_list = ["H", "H2", "LiH", "SiH4", "S2"]
 
@@ -255,9 +262,14 @@ def test_kt(dtype: torch.dtype, kt: float):
 
     # electronic free energy
     mask = torch.ones(emo.shape[-1], device=DEVICE)
-    fenergy = filling.get_fermi_entropy(
-        focc, emo[..., 0, :], emo.new_tensor(kt * KELVIN2AU), mask
-    ).sum(-1)
+    kt_au = emo.new_tensor(kt * KELVIN2AU)
+    if kt == 0.0:
+        fenergy = filling.get_fermi_entropy_low_temperature(focc, kt_au)
+    else:
+        fenergy = filling.get_fermi_entropy_finite(
+            focc, emo[..., 0, :], kt_au, mask
+        )
+    fenergy = fenergy.sum(-1)
     ref = ref_fenergy[kt]
     assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == fenergy.cpu()
 
@@ -441,7 +453,7 @@ def test_reference_root_finding(name: str, ktemp: float, nel: float):
 
     focc = filling.get_fermi_occupation(nab, emo, kt)
     assert pytest.approx(fermi(mu), abs=1e-8) == focc[0].cpu().numpy()
-    core = filling.get_fermi_occupation_core(nab, emo, kt)
+    core = _fermi_core(nab, emo, kt)
     assert (
         pytest.approx(fermi(mu), abs=1e-8) == core.occupation[0].cpu().numpy()
     )

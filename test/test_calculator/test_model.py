@@ -64,9 +64,9 @@ def test_setup() -> None:
     assert system.config.ints.level == labels.INTLEVEL_QUADRUPOLE
     assert model.config.ints.level != labels.INTLEVEL_QUADRUPOLE
     # the data of the classical terms is part of the system
-    assert set(system.classical_cache) == set(
+    assert [t.label for t in system.classical_terms] == [
         c.label for c in system.classicals.components
-    )
+    ]
 
     with pytest.raises(dataclasses.FrozenInstanceError):
         system.ihelp = None  # type: ignore[misc]
@@ -92,20 +92,6 @@ def test_single_system_setup_does_not_use_generic_classical_cache(
     d3 = system.term(DispersionD3)
     assert type(d3.setup).__name__ == "DispersionD3Setup"
     assert not hasattr(system, "_packed_classical_cache")
-    assert set(system.classical_cache) == {
-        component.label for component in system.classicals.components
-    }
-    assert system.classical_cache is not system.classical_cache
-    assert system.classical_cache["Repulsion"] is system.term(Repulsion).setup
-    assert list(system.classical_cache) == [
-        component.label for component in system.classicals.components
-    ]
-    first_view = system.classical_cache
-    second_view = system.classical_cache
-    first_view["Repulsion"] = object()
-    assert first_view is not second_view
-    assert second_view["Repulsion"] is system.term(Repulsion).setup
-    assert system.classical_cache["Repulsion"] is system.term(Repulsion).setup
 
 
 def test_unknown_method_name_has_no_default_integral_level() -> None:
@@ -152,8 +138,8 @@ def test_builtin_multipole_interaction_raises_integral_level() -> None:
     )
 
 
-def test_empty_single_system_has_no_classical_cache_entries() -> None:
-    """The compatibility view is empty when every classical is excluded."""
+def test_empty_single_system_has_no_classical_terms() -> None:
+    """A System has no classical terms when every classical is excluded."""
     numbers = torch.tensor([3, 1], device=DEVICE)
     positions = torch.zeros((2, 3), **DD)
     system = Model(
@@ -162,14 +148,14 @@ def test_empty_single_system_has_no_classical_cache_entries() -> None:
     ).setup(numbers)
 
     assert system.classicals.components == []
-    assert not system.classical_cache
+    assert system.classical_terms == ()
     result = system.singlepoint(positions)
     assert result.classical == ()
     torch.testing.assert_close(result.energy, torch.zeros_like(result.energy))
 
 
-def test_classical_cache_view_includes_custom_extension_data() -> None:
-    """The view combines family Nodes with setup-time custom Classical values."""
+def test_custom_classical_setup_is_part_of_the_system() -> None:
+    """A custom Classical keeps its setup-time data next to the built-ins."""
 
     class ClassicalExtension(Classical):
         scale: Tensor = child()
@@ -193,19 +179,15 @@ def test_classical_cache_view_includes_custom_extension_data() -> None:
         classical=(extension,),
     ).setup(numbers)
 
-    first = system.classical_cache
-    second = system.classical_cache
-    assert first is not second
-    torch.testing.assert_close(first[extension.label], extension.scale)
-    torch.testing.assert_close(second[extension.label], extension.scale)
-    first[extension.label] = object()
-    torch.testing.assert_close(
-        system.classical_cache[extension.label], extension.scale
-    )
+    term = system.classical_terms[-1]
+    assert term.component is extension
+    torch.testing.assert_close(term.setup, extension.scale)
 
     charge = torch.tensor(0.0, **DD)
     compatibility = system.classicals.get_energy(
-        positions, second, charge=charge
+        positions,
+        system.classicals.get_cache(numbers, system.ihelp),
+        charge=charge,
     )
     expected = dict(system.singlepoint(positions, chrg=charge).classical)
     assert compatibility.keys() == expected.keys()
@@ -414,13 +396,10 @@ def test_single_system_d3_labels_preserve_order_and_identity() -> None:
         if type(component) is DispersionD3
     ]
     assert selected_d3 == [first, second]
-    assert list(system.classical_cache) == [
-        component.label for component in system.classicals.components
-    ]
-    first, second = system.terms(DispersionD3)
-    view = system.classical_cache
-    assert view["D3:first"] is first.setup
-    assert view["D3:second"] is second.setup
+    first_term, second_term = system.terms(DispersionD3)
+    assert first_term.component is first and first_term.label == "D3:first"
+    assert second_term.component is second
+    assert second_term.label == "D3:second"
 
 
 def test_single_system_rejects_multiple_exact_single_setup_families() -> None:
@@ -705,7 +684,7 @@ def test_setup_is_differentiable() -> None:
 
     system = Model(par=par).setup(numbers)
     (grad,) = torch.autograd.grad(
-        system.classical_cache["Repulsion"].arep.sum(), arep
+        system.term(Repulsion).setup.arep.sum(), arep
     )
     assert grad.abs().sum() > 0
 
@@ -819,9 +798,9 @@ def test_batched_calculator_captures_classical_cache_once_per_composition(
     expected_count = 2 if batch_mode == 1 else 1
     assert len(cache_calls) == expected_count
     sys0 = calc.plan.groups[0].system
-    assert set(sys0.classical_cache) == {
+    assert [t.label for t in sys0.classical_terms] == [
         component.label for component in sys0.classicals.components
-    }
+    ]
     assert len(cache_calls) == expected_count
 
 
@@ -924,13 +903,10 @@ def test_param_module_ownership_and_zero_eval_constructions(
 def test_internal_numerical_setups_reject_raw_param_and_models_wrap_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Internal setup nodes require ParamModule; per-method Model builders wrap once."""
+    """Internal setup nodes require ParamModule; Model.setup wraps nothing."""
     from dxtb import GFN0_XTB, IndexHelper, labels
     from dxtb._src.integral.evaluation import setup_integral_evaluation
     from dxtb._src.xtb import (
-        new_gfn0_model,
-        new_gfn1_model,
-        new_gfn2_model,
         setup_gfn0_h0,
         setup_gfn1_h0,
         setup_gfn2_h0,
@@ -963,18 +939,9 @@ def test_internal_numerical_setups_reject_raw_param_and_models_wrap_once(
 
     monkeypatch.setattr(ParamModule, "__init__", spy_init)
 
-    for model_fn, par in (
-        (new_gfn0_model, GFN0_XTB),
-        (new_gfn1_model, GFN1_XTB),
-        (new_gfn2_model, GFN2_XTB),
-    ):
-        init_calls = 0
-        _ = model_fn(par=par, **DD)
-        assert init_calls == 1
-
     pm = ParamModule(GFN1_XTB, **DD)
     init_calls = 0
-    _ = new_gfn1_model(par=pm, **DD).setup(numbers)
+    _ = Model(par=pm).setup(numbers)
     assert init_calls == 0
 
     pos32 = torch.tensor(

@@ -253,7 +253,7 @@ def test_functional_setup_repeated_slater_gradients_and_transforms(
     from dxtb._src.calculators.model import Model, ModelParameterNode
     from dxtb._src.calculators.properties.functional import (
         system_energy,
-        system_parameter_force_jacobian,
+        system_forces,
     )
 
     dd: DD = {"dtype": torch.double, "device": DEVICE}
@@ -278,8 +278,8 @@ def test_functional_setup_repeated_slater_gradients_and_transforms(
     )
     base_slater = base_tree.parameters.params[skey].detach().clone()
 
-    def energy_for_slater_and_geom(slater_val: Tensor, geom: Tensor) -> Tensor:
-        """Total SCF energy from a fresh functional System setup."""
+    def system_for_slater(slater_val: Tensor):
+        """Functional System setup with the Slater exponents replaced."""
         updated = dict(base_tree.parameters.params)
         updated[skey] = slater_val
         tree = ModelParameterNode(
@@ -287,8 +287,15 @@ def test_functional_setup_repeated_slater_gradients_and_transforms(
             config=base_tree.config,
             auto_int_level=base_tree.auto_int_level,
         )
-        sys_obj = model.setup_functional(numbers, tree)
-        return system_energy(sys_obj, geom)
+        return model.setup_functional(numbers, tree)
+
+    def energy_for_slater_and_geom(slater_val: Tensor, geom: Tensor) -> Tensor:
+        """Total SCF energy from a fresh functional System setup."""
+        return system_energy(system_for_slater(slater_val), geom)
+
+    def forces_for_slater(slater_val: Tensor) -> Tensor:
+        """Nuclear forces at ``pos1`` from a fresh functional System setup."""
+        return system_forces(system_for_slater(slater_val), pos1)
 
     energy_of_slater = partial(energy_for_slater_and_geom, geom=pos1)
 
@@ -327,7 +334,7 @@ def test_functional_setup_repeated_slater_gradients_and_transforms(
     torch.testing.assert_close(jv, g1.sum(), atol=1e-10, rtol=1e-10)
 
     # Mixed 2nd-order geometry/parameter Jacobian dF(R, theta)/d(theta) vs FD
-    mixed_jac = system_parameter_force_jacobian(model, numbers, pos1, skey)
+    mixed_jac = jacfwd(forces_for_slater)(base_slater)
     fd_forces = torch.zeros(pos1.shape + base_slater.shape, **dd)
     for idx in range(base_slater.numel()):
         ds = torch.zeros_like(base_slater)

@@ -27,6 +27,7 @@ from tad_mctc.convert import str_to_device
 from tad_mctc.typing import MockTensor
 
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, IndexHelper, Param, ParamModule
+from dxtb._src.calculators.model import Model
 from dxtb._src.components.classicals import Halogen
 from dxtb._src.components.interactions.coulomb import AES2
 from dxtb._src.xtb import (
@@ -35,9 +36,6 @@ from dxtb._src.xtb import (
     assemble_xtb_components,
     get_method,
     get_occupation,
-    new_gfn0_model,
-    new_gfn1_model,
-    new_gfn2_model,
     setup_gfn0_h0,
     setup_gfn1_h0,
     setup_gfn2_h0,
@@ -171,12 +169,12 @@ def test_occupation_per_method_models_and_removed_legacy_classes() -> None:
             ["ES2", "AES2", "ES3", "DispersionD4SC"],
         ),
     }
-    for method, par_raw, model_fn in (
-        ("gfn0", GFN0_XTB, new_gfn0_model),
-        ("gfn1", GFN1_XTB, new_gfn1_model),
-        ("gfn2", GFN2_XTB, new_gfn2_model),
+    for method, par_raw in (
+        ("gfn0", GFN0_XTB),
+        ("gfn1", GFN1_XTB),
+        ("gfn2", GFN2_XTB),
     ):
-        model = model_fn(dtype=torch.float64)
+        model = Model(par=ParamModule(par_raw, dtype=torch.float64))
         sys = model.setup(numbers)
         assert isinstance(sys.h0_setup, H0Setup)
         assert isinstance(sys.h0_setup, GFN0H0Setup) == (method == "gfn0")
@@ -195,6 +193,7 @@ def test_occupation_per_method_models_and_removed_legacy_classes() -> None:
     # Verify custom cross-method ParamModule block assembly still works cleanly
     hybrid = GFN1_XTB.model_copy(deep=True)
     hybrid.multipole = GFN2_XTB.model_copy(deep=True).multipole
-    hybrid_sys = new_gfn1_model(par=hybrid, dtype=torch.float64).setup(numbers)
+    hybrid_par = ParamModule(hybrid, dtype=torch.float64)
+    hybrid_sys = Model(par=hybrid_par).setup(numbers)
     assert hybrid_sys.term(AES2).setup is not None
     assert hybrid_sys.term(Halogen) is not None

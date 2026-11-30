@@ -30,8 +30,8 @@ from dxtb._src.calculators.model import System
 from dxtb._src.calculators.singlepoint import (
     Scalar,
     _build_entries,
-    _integrals_core,
     _validate_inputs,
+    build_integral_matrices,
 )
 from dxtb._src.components.classicals.dispersion.d4 import (
     DispersionD4,
@@ -217,7 +217,7 @@ def _solve_primal_state(
                 dq,
             )
         else:
-            mats0, refocc0 = _integrals_core(
+            mats0, refocc0 = build_integral_matrices(
                 sys.integral_setup, sys.h0_setup, sys.ihelp, pos0, c0
             )
             int_derivs = None
@@ -336,7 +336,7 @@ def _hf_nuclear_energy(
     """
     assert sys.integral_setup is not None and sys.h0_setup is not None
     e_cls = _sum_classical_energy(sys.classical_terms, r, st.c_t)
-    mats, _ = _integrals_core(
+    mats, _ = build_integral_matrices(
         sys.integral_setup, sys.h0_setup, sys.ihelp, r, st.c_t
     )
     fock = potential_to_hamiltonian(
@@ -581,7 +581,7 @@ def _dipole_deriv_surrogate_vec(
     """
     sys, st = ctx.sys, ctx.st
     assert sys.integral_setup is not None and sys.h0_setup is not None
-    mats, _ = _integrals_core(
+    mats, _ = build_integral_matrices(
         sys.integral_setup, sys.h0_setup, sys.ihelp, r, st.c_t
     )
     nao, nat, _, _ = multipole_dims(st.inputs0)
@@ -767,7 +767,7 @@ def _surrogate_lagrangian(
     """Evaluate Wigner ``(2n+1)`` surrogate Lagrangian with live AO integrals."""
     sys, st = ctx.sys, ctx.st
     assert sys.integral_setup is not None and sys.h0_setup is not None
-    mats, _ = _integrals_core(
+    mats, _ = build_integral_matrices(
         sys.integral_setup, sys.h0_setup, sys.ihelp, r, st.c_t
     )
     return _surrogate_lagrangian_given_moments(
@@ -945,7 +945,7 @@ def _pol_deriv_hf_vec6(
 ) -> Tensor:
     """Evaluate the 6 symmetric ``d^2/dF_a dF_b`` Hellmann-Feynman scalars at ``r``."""
     assert sys.integral_setup is not None and sys.h0_setup is not None
-    mats, _ = _integrals_core(
+    mats, _ = build_integral_matrices(
         sys.integral_setup, sys.h0_setup, sys.ihelp, r, st.c_t
     )
     nao, nat, _, _ = multipole_dims(st.inputs0)

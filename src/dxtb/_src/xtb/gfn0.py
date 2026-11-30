@@ -33,7 +33,6 @@ References
 from __future__ import annotations
 
 from functools import partial
-from typing import TYPE_CHECKING
 
 import torch
 from tad_mctc import Structure, storch
@@ -47,12 +46,9 @@ from tad_mctc.units import EV2AU
 from tad_multicharge.model.base import SolveMode
 from tad_multicharge.model.eeq import EEQModel
 
-from dxtb import IndexHelper, labels
-from dxtb._src.components.classicals import Classical
-from dxtb._src.components.interactions import Interaction
-from dxtb._src.param import Param, ParamModule, as_param_module
+from dxtb import IndexHelper
+from dxtb._src.param import ParamModule
 from dxtb._src.utils.tensors import structure_charge
-from dxtb.config import Config, ConfigSCF
 
 from .h0 import (
     ANGULAR_LABELS,
@@ -63,9 +59,6 @@ from .h0 import (
     _validate_h0_inputs,
 )
 
-if TYPE_CHECKING:
-    from dxtb._src.calculators.model import Model
-
 __all__ = [
     "GFN0H0Setup",
     "build_gfn0_hcore",
@@ -74,7 +67,6 @@ __all__ = [
     "get_gfn0_coordination_number",
     "get_gfn0_eeq_charges",
     "get_gfn0_selfenergy",
-    "new_gfn0_model",
     "setup_gfn0_h0",
 ]
 
@@ -593,59 +585,3 @@ def build_gfn0_hcore(
     diagonal = ihelp.spread_shell_to_orbital(selfenergy)
     h0 = symmetrize(h0, force=True) + torch.diag_embed(diagonal)
     return h0, setup.refocc
-
-
-def new_gfn0_model(
-    *,
-    par: Param | ParamModule | None = None,
-    config: Config | None = None,
-    classical: tuple[Classical, ...] = (),
-    interaction: tuple[Interaction, ...] = (),
-    auto_int_level: bool = True,
-    device: torch.device | None = None,
-    dtype: torch.dtype | None = None,
-) -> Model:
-    """
-    Create a GFN0-xTB :class:`~dxtb._src.calculators.model.Model`.
-
-    Parameters
-    ----------
-    par : Param | ParamModule | None, optional
-        GFN0-xTB parametrization. Defaults to built-in :data:`dxtb.GFN0_XTB`.
-    config : Config | None, optional
-        Model configuration. Defaults to GFN0-xTB defaults.
-    classical : tuple[Classical, ...], optional
-        Additional classical components. Defaults to ``()``.
-    interaction : tuple[Interaction, ...], optional
-        Additional self-consistent interactions. Defaults to ``()``.
-    auto_int_level : bool, optional
-        Automatically promote integral level to satisfy components.
-        Defaults to ``True``.
-    device : torch.device | None, optional
-        Target device for parameter conversion. Defaults to ``None``.
-    dtype : torch.dtype | None, optional
-        Target dtype for parameter conversion. Defaults to ``None``.
-
-    Returns
-    -------
-    Model
-        Configured GFN0-xTB model.
-    """
-    from dxtb import GFN0_XTB
-    from dxtb._src.calculators.model import Model
-
-    pm = as_param_module(
-        GFN0_XTB if par is None else par, device=device, dtype=dtype
-    )
-    cfg = (
-        Config(scf=ConfigSCF(method=labels.GFN0_XTB))
-        if config is None
-        else config
-    )
-    return Model(
-        par=pm,
-        config=cfg,
-        classical=classical,
-        interaction=interaction,
-        auto_int_level=auto_int_level,
-    )

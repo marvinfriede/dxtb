@@ -460,6 +460,68 @@ def scf_options(
     return out
 
 
+def interaction_entries(
+    interactions: Any,
+    numbers: Tensor,
+    positions: Tensor,
+    ihelp: IndexHelper,
+) -> tuple[Any, ...]:
+    """
+    Pair each interaction with its cache for one geometry, as the SCF takes
+    them (``dxtb._src.scf.solve``, ``setup_scf_inputs``).
+
+    Parameters
+    ----------
+    interactions : InteractionList
+        Interactions to evaluate.
+    numbers : Tensor
+        Atomic numbers (shape: ``(nat,)``).
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(nat, 3)``).
+    ihelp : IndexHelper
+        Index mapping for the basis set.
+
+    Returns
+    -------
+    tuple[InteractionEntry, ...]
+        Interaction entries in list order.
+    """
+    from dxtb._src.scf.data import InteractionEntry
+
+    return tuple(
+        InteractionEntry(
+            component=c,
+            cache=c.get_cache(
+                numbers=numbers, positions=positions, ihelp=ihelp
+            ),
+        )
+        for c in interactions.components
+    )
+
+
+def system_interaction_caches(system: Any, positions: Tensor) -> dict[str, Any]:
+    """
+    Caches of the interactions of a System for one geometry, keyed by label,
+    built as the single point builds them.
+
+    Parameters
+    ----------
+    system : System
+        System whose interactions are evaluated.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(nat, 3)``).
+
+    Returns
+    -------
+    dict[str, Any]
+        Interaction caches keyed by the interaction labels.
+    """
+    from dxtb._src.calculators.singlepoint import _build_entries
+
+    entries = _build_entries(system, positions, None, None)
+    return {entry.component.label: entry.cache for entry in entries}
+
+
 def make_basis(
     numbers: Tensor,
     par: Param | ParamModule,

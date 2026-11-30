@@ -18,11 +18,18 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 import torch
 from torch.func import jacfwd, jacrev, jvp, vmap
 
 from dxtb._src.wavefunction import filling
+
+
+def _fermi_core(*args: Any, **kwargs: Any) -> Any:
+    """Fixed-trip Fermi occupation result, as the SCF evaluates it."""
+    return filling._get_fermi_occupation_core_state(*args, **kwargs).result
 
 
 def _case() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -46,12 +53,11 @@ def _case() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
 def test_core_matches_eager_and_independent_vmap_loops() -> None:
     """The fixed-trip core agrees with eager search and maps spectra/counts."""
     spectra, electrons, mask, kt = _case()
-    actual = vmap(
-        lambda e, n: filling.get_fermi_occupation_core(n, e, kt, mask=mask)
-    )(spectra, electrons)
+    actual = vmap(lambda e, n: _fermi_core(n, e, kt, mask=mask))(
+        spectra, electrons
+    )
     loop = [
-        filling.get_fermi_occupation_core(n, e, kt, mask=mask)
-        for e, n in zip(spectra, electrons)
+        _fermi_core(n, e, kt, mask=mask) for e, n in zip(spectra, electrons)
     ]
     for index, result in enumerate(loop):
         torch.testing.assert_close(actual.occupation[index], result.occupation)
@@ -74,24 +80,17 @@ def test_core_vmap_over_fractional_electron_counts() -> None:
         [[1.0, 0.5], [1.5, 0.75], [2.75, 1.25]], dtype=torch.float64
     )
     fixed_spectrum = spectra[0].expand(targets.shape[0], -1, -1)
-    actual = vmap(
-        lambda n, e: filling.get_fermi_occupation_core(n, e, kt, mask=mask)
-    )(targets, fixed_spectrum)
+    actual = vmap(lambda n, e: _fermi_core(n, e, kt, mask=mask))(
+        targets, fixed_spectrum
+    )
     expected = torch.stack(
-        [
-            filling.get_fermi_occupation_core(
-                n, spectra[0], kt, mask=mask
-            ).occupation
-            for n in targets
-        ]
+        [_fermi_core(n, spectra[0], kt, mask=mask).occupation for n in targets]
     )
     torch.testing.assert_close(actual.occupation, expected)
     assert bool(actual.status.converged.all())
 
     def occupied_orbitals(emo: torch.Tensor) -> torch.Tensor:
-        return filling.get_fermi_occupation_core(
-            electrons[0], emo, kt, mask=mask
-        ).occupation
+        return _fermi_core(electrons[0], emo, kt, mask=mask).occupation
 
     energy_jacobian = jacrev(occupied_orbitals)(spectra[0])
     assert torch.count_nonzero(energy_jacobian[..., -1]) == 0
@@ -103,9 +102,7 @@ def test_core_electron_count_gradient_is_channel_local() -> None:
     spectra, electrons, mask, kt = _case()
 
     def occupation(nel: torch.Tensor) -> torch.Tensor:
-        return filling.get_fermi_occupation_core(
-            nel, spectra[1], kt, mask=mask
-        ).occupation
+        return _fermi_core(nel, spectra[1], kt, mask=mask).occupation
 
     jacobian = jacrev(occupation)(electrons[1])
     response = jacobian.sum(dim=-2)
@@ -121,7 +118,7 @@ def test_core_empty_full_channels_keep_exact_occupations() -> None:
     )
     mask = torch.tensor([[1, 1, 1, 0], [1, 1, 1, 0]], dtype=torch.bool)
     electrons = torch.tensor([0.0, 3.0], dtype=torch.float64)
-    result = filling.get_fermi_occupation_core(
+    result = _fermi_core(
         electrons, spectra, torch.tensor(0.025, dtype=torch.float64), mask=mask
     )
     torch.testing.assert_close(
@@ -139,9 +136,7 @@ def test_core_jvp_jacfwd_and_reverse_agree() -> None:
     direction = torch.full_like(spectrum, 0.2)
 
     def scalar(emo: torch.Tensor) -> torch.Tensor:
-        occupation = filling.get_fermi_occupation_core(
-            electrons[1], emo, kt, mask=mask
-        ).occupation
+        occupation = _fermi_core(electrons[1], emo, kt, mask=mask).occupation
         weights = torch.arange(
             1, occupation.numel() + 1, dtype=occupation.dtype
         )
@@ -164,9 +159,7 @@ def test_core_reverse_derivatives_through_order_three_are_finite() -> None:
     ).reshape_as(energies)
 
     def scalar(value: torch.Tensor) -> torch.Tensor:
-        return filling.get_fermi_occupation_core(
-            electrons[1], value, kt, mask=mask
-        ).occupation[0, 1]
+        return _fermi_core(electrons[1], value, kt, mask=mask).occupation[0, 1]
 
     value = scalar(energies)
     first = torch.autograd.grad(value, energies, create_graph=True)[0]
@@ -186,9 +179,7 @@ def test_core_temperature_gradient_is_transform_compatible() -> None:
 
     def scalar(temp: torch.Tensor) -> torch.Tensor:
         return (
-            filling.get_fermi_occupation_core(
-                electrons[1], spectra[1], temp, mask=mask
-            )
+            _fermi_core(electrons[1], spectra[1], temp, mask=mask)
             .occupation.square()
             .sum()
         )
@@ -204,13 +195,11 @@ def test_core_temperature_gradient_is_transform_compatible() -> None:
 def test_core_returns_finite_status_for_bad_or_unconverged_inputs() -> None:
     """Invalid and under-iterated searches return finite values plus status."""
     spectra, electrons, mask, kt = _case()
-    invalid = filling.get_fermi_occupation_core(
-        electrons[0], spectra[0], -kt, mask=mask
-    )
+    invalid = _fermi_core(electrons[0], spectra[0], -kt, mask=mask)
     assert invalid.status.invalid_temperature
     assert torch.isfinite(invalid.occupation).all()
 
-    too_many = filling.get_fermi_occupation_core(
+    too_many = _fermi_core(
         torch.tensor([4.0, 0.5], dtype=torch.float64),
         spectra[0],
         kt,
@@ -219,9 +208,7 @@ def test_core_returns_finite_status_for_bad_or_unconverged_inputs() -> None:
     assert too_many.status.too_many_electrons[0]
     assert torch.isfinite(too_many.occupation).all()
 
-    unfinished = filling.get_fermi_occupation_core(
-        electrons[1], spectra[1], kt, mask=mask, maxiter=0
-    )
+    unfinished = _fermi_core(electrons[1], spectra[1], kt, mask=mask, maxiter=0)
     assert not bool(unfinished.status.converged.all())
     assert torch.isfinite(unfinished.status.residual).all()
     assert torch.isfinite(unfinished.occupation).all()
@@ -279,9 +266,7 @@ def test_core_bypasses_host_control_search_helpers(
 
     monkeypatch.setattr(filling, "_read_flags", fail)
     monkeypatch.setattr(filling, "_fermi_energy_search", fail)
-    result = filling.get_fermi_occupation_core(
-        electrons[0], spectra[0], kt, mask=mask
-    )
+    result = _fermi_core(electrons[0], spectra[0], kt, mask=mask)
     assert bool(result.status.converged.all())
 
 
@@ -290,7 +275,7 @@ def test_transform_critical_fermi_sources_have_no_host_control() -> None:
     import inspect
 
     sources = (
-        inspect.getsource(filling.get_fermi_occupation_core),
+        inspect.getsource(filling._get_fermi_occupation_core_state),
         inspect.getsource(filling._fermi_energy_search_fixed),
         inspect.getsource(filling._fermi_search_step),
         inspect.getsource(filling.get_fermi_entropy_finite),
@@ -310,7 +295,7 @@ def test_search_status_is_separate_from_scf_electron_count_guard() -> None:
         dtype=torch.float64,
     )
     electrons = torch.tensor([0.5, 0.5], dtype=torch.float64)
-    result = filling.get_fermi_occupation_core(
+    result = _fermi_core(
         electrons,
         energies,
         torch.tensor(2.8405667729892673e-05, dtype=torch.float64),
@@ -495,9 +480,7 @@ def test_eager_search_stop_multi_channel_different_iteration_counts_and_derivati
             emo = emo_base.clone().requires_grad_(True)
             nel = nel_base.clone().requires_grad_(True)
             temp = kt.clone().requires_grad_(True)
-            occ = filling.get_fermi_occupation_core(
-                nel, emo, temp, mask=mask, maxiter=50
-            ).occupation
+            occ = _fermi_core(nel, emo, temp, mask=mask, maxiter=50).occupation
             scalar = (occ * weights).sum()
             g1_emo, g1_nel, g1_kt = torch.autograd.grad(
                 scalar, (emo, nel, temp), create_graph=True
@@ -549,12 +532,10 @@ def test_search_stops_early_under_cpu_transforms(
     def map_fn(
         e: torch.Tensor, n: torch.Tensor
     ) -> filling.FermiOccupationResult:
-        return filling.get_fermi_occupation_core(
-            n, e, kt, mask=mask, maxiter=maxiter
-        )
+        return _fermi_core(n, e, kt, mask=mask, maxiter=maxiter)
 
     def occ_fn(e: torch.Tensor) -> torch.Tensor:
-        return filling.get_fermi_occupation_core(
+        return _fermi_core(
             electrons[1], e, kt, mask=mask, maxiter=maxiter
         ).occupation
 
@@ -608,16 +589,14 @@ def test_search_runs_all_trips_under_compile(
     """``torch.compile`` traces the static search and matches eager values."""
     spectra, electrons, mask, kt = _case()
     maxiter = 12
-    eager = filling.get_fermi_occupation_core(
+    eager = _fermi_core(
         electrons[1], spectra[1], kt, mask=mask, maxiter=maxiter
     )
 
     torch._dynamo.reset()
     trips = _count_search_trips(monkeypatch)
     compiled = torch.compile(
-        lambda n, e: filling.get_fermi_occupation_core(
-            n, e, kt, mask=mask, maxiter=maxiter
-        ),
+        lambda n, e: _fermi_core(n, e, kt, mask=mask, maxiter=maxiter),
         backend="aot_eager",
     )
     result = compiled(electrons[1], spectra[1])

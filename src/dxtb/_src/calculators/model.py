@@ -33,7 +33,6 @@ from dxtb import IndexHelper, OutputHandler, labels
 from dxtb._src import xtb as _xtb
 from dxtb._src.components import classicals as _cls
 from dxtb._src.components.classicals import Classical, ClassicalList
-from dxtb._src.components.classicals.list import ClassicalListCache
 from dxtb._src.components.custom import validate_custom_cache
 from dxtb._src.components.interactions import (
     Interaction,
@@ -275,13 +274,6 @@ class System(Node):
     @cached_property
     def interactions(self) -> InteractionList:
         return InteractionList(*(t.component for t in self.interaction_terms))
-
-    @property
-    def classical_cache(self) -> ClassicalListCache:
-        cache = ClassicalListCache()
-        for t in self.classical_terms:
-            cache[t.label] = t.setup
-        return cache
 
     def terms(
         self, cls: type

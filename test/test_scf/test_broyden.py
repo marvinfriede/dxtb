@@ -408,8 +408,7 @@ def test_full_broyden_keeps_position_parameter_and_field_gradients() -> None:
         positions,
         case.charge,
         case.spin,
-        case.interactions,
-        case.interaction_data,
+        case.entries,
         case.system.ihelp,
         replace(
             case.system.config.scf, differentiation=SCFDifferentiation.UNROLLED

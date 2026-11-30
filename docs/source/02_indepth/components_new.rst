@@ -208,10 +208,10 @@ Transforms, ``vmap``, and Differentiation
     cannot be shared by distinct instances (:class:`ValueError`), and direct
     single-``System`` :meth:`~dxtb.calculators.Model.setup` (``batch_mode=0``,
     as well as initial 1D :class:`~dxtb.Calculator` setup) rejects duplicate
-    classical labels because ``System.classical_cache`` is label-keyed. Batched
-    ``Model.setup`` (``batch_mode=1`` or ``2``) and ``Calculator`` evaluations
-    support multiple custom :class:`~dxtb.components.base.Classical` instances
-    sharing a non-reserved ``label``: each component sees its real
+    classical labels. Batched ``Model.setup`` (``batch_mode=1`` or ``2``) and
+    ``Calculator`` evaluations support multiple custom
+    :class:`~dxtb.components.base.Classical` instances sharing a non-reserved
+    ``label``: each component sees its real
     ``self.label`` inside ``get_cache``, keeps an independent setup
     or core descriptor, and contributes a separate ``(label, energy)`` entry in
     ``Result.classical``.

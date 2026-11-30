@@ -23,13 +23,11 @@ from __future__ import annotations
 import pytest
 import torch
 
-from dxtb import GFN1_XTB, Calculator, IndexHelper, scf
-from dxtb._src.calculators.singlepoint import build_integral_matrices
-from dxtb._src.components.interactions import (
-    InteractionList,
-    InteractionListCache,
+from dxtb import GFN1_XTB, Calculator, scf
+from dxtb._src.calculators.singlepoint import (
+    _build_entries,
+    build_integral_matrices,
 )
-from dxtb._src.integral.container import IntegralMatrices
 from dxtb._src.scf.iterator import solve
 from dxtb.config import ConfigSCF
 
@@ -54,58 +52,8 @@ def test_legacy_mixer_constructor_validates_mixer_type() -> None:
         ConfigSCF(mixer=object())  # type: ignore[arg-type]
 
 
-def test_scf_solve_rejects_batched_input_and_runs_single_system() -> None:
-    """Direct single-System SCF solve rejects batched inputs and runs single Systems."""
-    from tad_mctc.batch import pack
-
-    numbers_batch = pack([torch.tensor([1, 1]), torch.tensor([1, 1])])
-    positions_batch = torch.tensor(
-        [
-            [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]],
-            [[0.0, 0.0, 0.0], [0.0, 0.0, 1.6]],
-        ],
-        dtype=torch.float64,
-    )
-    calc_batch = Calculator(
-        numbers_batch,
-        GFN1_XTB,
-        dtype=torch.float64,
-        opts={
-            "verbosity": 0,
-            **scf_options("linear"),
-            "maxiter": 5,
-        },
-        batch_mode=2,
-    )
-    charge_batch = torch.zeros((2, 1), dtype=torch.float64)
-    spin_batch = torch.zeros_like(charge_batch)
-    ihelp_batch = IndexHelper.from_numbers(
-        numbers_batch, GFN1_XTB, batch_mode=2
-    )
-    nao_b = ihelp_batch.nao
-    nus_b = int(ihelp_batch.unique_angular.shape[-1])
-    integrals_batch = IntegralMatrices(
-        hcore=torch.zeros((2, nao_b, nao_b), dtype=torch.float64),
-        overlap=torch.eye(nao_b, dtype=torch.float64).expand(2, nao_b, nao_b),
-    )
-    refocc_batch = torch.ones((2, nus_b), dtype=torch.float64)
-    with pytest.raises(
-        NotImplementedError,
-        match="single-System SCF only",
-    ):
-        solve(
-            numbers_batch,
-            positions_batch,
-            charge_batch,
-            spin_batch,
-            InteractionList(),
-            InteractionListCache(),
-            ihelp_batch,
-            calc_batch.opts.scf,
-            integrals_batch,
-            refocc_batch,
-        )
-
+def test_scf_solve_runs_single_system() -> None:
+    """Direct single-System SCF solve matches the Calculator charges."""
     numbers_single = torch.tensor([8, 1, 1])
     positions_single = torch.tensor(
         [[0.0, 0.0, 0.0], [0.0, 1.4, 1.1], [0.0, -1.4, 1.1]],
@@ -130,18 +78,13 @@ def test_scf_solve_rejects_batched_input_and_runs_single_system() -> None:
         positions_single,
         charge_single,
     )
-    cache_single = calc_single.interactions.get_cache(
-        numbers=numbers_single,
-        positions=positions_single,
-        ihelp=calc_single.ihelp,
-    )
+    entries = _build_entries(calc_single.system, positions_single, None, None)
     solved = solve(
         numbers_single,
         positions_single,
         charge_single,
         spin_single,
-        calc_single.interactions,
-        cache_single,
+        entries,
         calc_single.ihelp,
         calc_single.opts.scf,
         integrals_single,

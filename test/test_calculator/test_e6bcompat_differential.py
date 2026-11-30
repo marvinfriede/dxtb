@@ -609,13 +609,13 @@ print("EXPLICIT_REJECT_AND_DEFAULT_WARNED_FALLBACK")
 
 
 @pytest.mark.parametrize("method", [labels.GFN1_XTB, labels.GFN2_XTB])
-def test_pack_system_results_and_evaluate_packed_systems_parity(
+def test_pack_lane_results_and_evaluate_packed_systems_parity(
     method: int,
 ) -> None:
     """Candidate E6broute packed adapter matches public Calculator and serial Results."""
     from dxtb._src.calculators.batch import (
         evaluate_packed_systems,
-        pack_system_results,
+        pack_lane_results,
     )
 
     compositions = ((1, 1), (8, 1, 1), (6, 1, 1, 1, 1))
@@ -697,8 +697,8 @@ def test_pack_system_results_and_evaluate_packed_systems_parity(
     assert packed_functional.residual is not None
     assert packed_functional.residual.shape[0] == 3
 
-    # Direct pack_system_results on serial results matches packed_functional
-    repacked_serial = pack_system_results(serial)
+    # Direct pack_lane_results on serial results matches packed_functional
+    repacked_serial = pack_lane_results(serial)
     torch.testing.assert_close(
         packed_functional.energy,
         repacked_serial.energy,
@@ -872,7 +872,7 @@ def test_packed_classical_multiplicity_and_gradients() -> None:
 
     from dxtb._src.calculators.batch import (
         evaluate_packed_systems,
-        pack_system_results,
+        pack_lane_results,
     )
     from dxtb._src.components.classicals.dispersion import new_dispersion
 

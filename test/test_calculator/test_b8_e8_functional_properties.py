@@ -23,9 +23,6 @@ import torch
 
 from dxtb import GFN1_XTB, GFN2_XTB, Calculator, ParamModule, labels
 from dxtb._src.calculators.model import Model
-from dxtb._src.calculators.properties.functional import (
-    system_parameter_force_jacobian,
-)
 from dxtb.config import Config
 
 from ..utils import scf_options
@@ -212,12 +209,6 @@ def test_b8b_e8_third_order_directional_param_forces_and_open_shell_free_energy(
         12.0 * step
     )
     torch.testing.assert_close(third_sys, fd_third, atol=1.0e-8, rtol=1.0e-8)
-
-    # Mixed parameter-force Jacobian dF(R, theta)/d(theta)
-    param_key = "parameter_tree.hamiltonian.xtb.shell.ss.param"
-    pf_jac = system_parameter_force_jacobian(model, numbers, pos, param_key)
-    assert pf_jac.shape == (2, 3)
-    assert bool(torch.isfinite(pf_jac).all()) and pf_jac.abs().max() > 0.0
 
     # Finite-temperature open-shell free-energy parity (no fenergy double-counting)
     is_gfn2 = method is GFN2_XTB

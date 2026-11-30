@@ -29,17 +29,14 @@ References
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import torch
 from tad_mctc.ncoord import CNModel, cn_d3
 from tad_mctc.typing import DD, Tensor
 
-from dxtb import IndexHelper, labels
-from dxtb._src.components.classicals import Classical
-from dxtb._src.components.interactions import Interaction
-from dxtb._src.param import Param, ParamModule, as_param_module
-from dxtb.config import Config, ConfigSCF
+from dxtb import IndexHelper
+from dxtb._src.param import ParamModule
 
 from .h0 import (
     _UNSET,
@@ -51,12 +48,8 @@ from .h0 import (
     _validate_h0_inputs,
 )
 
-if TYPE_CHECKING:
-    from dxtb._src.calculators.model import Model
-
 __all__ = [
     "gather_gfn1_hscale",
-    "new_gfn1_model",
     "setup_gfn1_h0",
 ]
 
@@ -191,60 +184,4 @@ def setup_gfn1_h0(
         hscale=hscale,
         cn=cn_fn,
         **common,
-    )
-
-
-def new_gfn1_model(
-    *,
-    par: Param | ParamModule | None = None,
-    config: Config | None = None,
-    classical: tuple[Classical, ...] = (),
-    interaction: tuple[Interaction, ...] = (),
-    auto_int_level: bool = True,
-    device: torch.device | None = None,
-    dtype: torch.dtype | None = None,
-) -> Model:
-    """
-    Create a GFN1-xTB :class:`~dxtb._src.calculators.model.Model`.
-
-    Parameters
-    ----------
-    par : Param | ParamModule | None, optional
-        GFN1-xTB parametrization. Defaults to built-in :data:`dxtb.GFN1_XTB`.
-    config : Config | None, optional
-        Model configuration. Defaults to GFN1-xTB defaults.
-    classical : tuple[Classical, ...], optional
-        Additional classical components. Defaults to ``()``.
-    interaction : tuple[Interaction, ...], optional
-        Additional self-consistent interactions. Defaults to ``()``.
-    auto_int_level : bool, optional
-        Automatically promote integral level to satisfy components.
-        Defaults to ``True``.
-    device : torch.device | None, optional
-        Target device for parameter conversion. Defaults to ``None``.
-    dtype : torch.dtype | None, optional
-        Target dtype for parameter conversion. Defaults to ``None``.
-
-    Returns
-    -------
-    Model
-        Configured GFN1-xTB model.
-    """
-    from dxtb import GFN1_XTB
-    from dxtb._src.calculators.model import Model
-
-    pm = as_param_module(
-        GFN1_XTB if par is None else par, device=device, dtype=dtype
-    )
-    cfg = (
-        Config(scf=ConfigSCF(method=labels.GFN1_XTB))
-        if config is None
-        else config
-    )
-    return Model(
-        par=pm,
-        config=cfg,
-        classical=classical,
-        interaction=interaction,
-        auto_int_level=auto_int_level,
     )

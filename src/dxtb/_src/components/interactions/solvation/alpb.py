@@ -91,14 +91,10 @@ DEFAULT_BORN_OFFSET = 0.0
 __all__ = [
     "GeneralizedBorn",
     "GeneralizedBornSetup",
-    "LABEL_GENERALIZED_BORN",
     "build_generalized_born_cache",
     "new_solvation",
     "setup_generalized_born",
 ]
-
-LABEL_GENERALIZED_BORN = "GeneralizedBorn"
-"""Label for the :class:`.GeneralizedBorn` interaction."""
 
 
 def p16_kernel(r1: Tensor, ab: Tensor) -> Tensor:

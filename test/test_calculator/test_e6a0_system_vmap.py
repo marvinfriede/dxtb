@@ -372,9 +372,9 @@ def test_calculator_retains_eager_single_system_adapter() -> None:
     )
 
     eager = calculator.singlepoint(positions)
-    from dxtb._src.calculators.singlepoint import _singlepoint_eager
+    from dxtb._src.calculators.singlepoint import singlepoint
 
-    reference = _singlepoint_eager(calculator.system, positions)
+    reference = singlepoint(calculator.system, positions)
     torch.testing.assert_close(eager.energy, reference.energy)
     assert torch.equal(eager.iterations, reference.iterations)
     assert eager.converged is not None and reference.converged is not None

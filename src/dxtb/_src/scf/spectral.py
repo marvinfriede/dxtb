@@ -37,7 +37,6 @@ __all__ = [
     "aufbau_density_matrix",
     "fermi_density_and_free_energy",
     "fermi_density_matrix",
-    "fermi_free_energy_trace",
     "inputs_track_derivatives",
     "stop_gradient",
     "stop_gradient_tree",
@@ -919,27 +918,6 @@ def fermi_density_matrix(
     )
     d = _fermi_density_from_setup(s, nel_eff, hamiltonian.dtype)
     return 2.0 * d if collapse else d
-
-
-def fermi_free_energy_trace(
-    hamiltonian: Tensor,
-    nel: Tensor,
-    kt: Tensor,
-    state: _FermiCoreState,
-    *,
-    l_inv: Tensor | None = None,
-    mask: Tensor | None = None,
-    diff_steps: int = 2,
-) -> Tensor:
-    """Return exact smooth electronic free-energy trace via ``_trace_logcosh``."""
-    collapse = _can_collapse_spin_channels(nel, state)
-    nel_eff = nel[..., :1] if collapse else nel
-    state_eff = _slice_state_channel0(state) if collapse else state
-    s = _fermi_free_energy_setup(
-        hamiltonian, nel_eff, kt, state_eff, l_inv, mask, diff_steps
-    )
-    fe = _fermi_free_energy_from_setup(s, state_eff, nel_eff, hamiltonian.dtype)
-    return 2.0 * fe if collapse else fe
 
 
 def _projector(
