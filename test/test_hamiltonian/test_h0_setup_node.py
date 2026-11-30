@@ -14,7 +14,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Unified ``H0Setup(Node)`` schema, PyTree, and transform parity tests."""
+"""``H0Setup(Node)`` schema, PyTree, and transform parity tests."""
 
 from __future__ import annotations
 
@@ -34,8 +34,8 @@ from dxtb import (
     ParamModule,
     labels,
 )
-from dxtb._src.xtb import h0 as h0_module
-from dxtb._src.xtb.h0 import H0Setup, build_hcore, build_hcore_raw, setup_h0
+from dxtb._src import xtb as xtb_module
+from dxtb._src.xtb import GFN0H0Setup, H0Setup, build_hcore, setup_h0
 
 from .samples import samples
 
@@ -72,11 +72,11 @@ def _assert_close(a: torch.Tensor, b: torch.Tensor) -> None:
 def test_h0_setup_node_schema_roundtrip_dtype_device_and_stack(
     method: str,
 ) -> None:
-    """Unified H0Setup(Node) exposes all setup tensors and preserves structural dtypes."""
+    """H0Setup(Node) exposes all setup tensors and preserves structural dtypes."""
     _, _, _, _, core = _setup_fixture(method)
-    assert type(core) is H0Setup
+    setup_type = GFN0H0Setup if method == "gfn0" else H0Setup
+    assert type(core) is setup_type
     assert isinstance(core, Node)
-    assert core.method == method
     expected_cn = {"gfn0": None, "gfn1": cn_d3, "gfn2": cn_gfn2}[method]
     if expected_cn is None:
         assert core.cn is None
@@ -85,15 +85,12 @@ def test_h0_setup_node_schema_roundtrip_dtype_device_and_stack(
 
     leaves, spec = tree_flatten(core)
     rebuilt = tree_unflatten(leaves, spec)
-    assert type(rebuilt) is H0Setup
-    assert rebuilt.method == core.method
-    assert rebuilt.cn_cutoff == core.cn_cutoff
-    if method == "gfn0":
+    assert type(rebuilt) is setup_type
+    if isinstance(core, GFN0H0Setup):
         assert isinstance(core.cn_cutoff, float)
-    else:
-        assert core.cn_cutoff is None
+        assert rebuilt.cn_cutoff == core.cn_cutoff
 
-    for name in (
+    names = [
         "numbers",
         "unique",
         "hscale",
@@ -106,19 +103,22 @@ def test_h0_setup_node_schema_roundtrip_dtype_device_and_stack(
         "en",
         "enscale",
         "rad",
-        "kq",
-        "kqat",
-        "h0rad",
-        "kdiff",
-        "enshell",
-        "enscale4",
-        "cn_radii",
-        "cn_max",
-        "cn_kcn",
-    ):
+    ]
+    if isinstance(core, GFN0H0Setup):
+        names += [
+            "kq",
+            "kqat",
+            "h0rad",
+            "kdiff",
+            "enshell",
+            "enscale4",
+            "cn_radii",
+            "cn_max",
+            "cn_kcn",
+        ]
+    for name in names:
         tensor = getattr(core, name)
-        if tensor is not None:
-            assert any(leaf is tensor for leaf in leaves), name
+        assert any(leaf is tensor for leaf in leaves), name
 
     converted = core.to(dtype=torch.float32)
     assert converted.numbers.dtype == core.numbers.dtype
@@ -127,7 +127,7 @@ def test_h0_setup_node_schema_roundtrip_dtype_device_and_stack(
     assert converted.hscale.dtype == torch.float32
     assert converted.refocc.dtype == torch.float32
     assert core.hscale.dtype == torch.float64
-    if core.eeq_model is not None:
+    if isinstance(core, GFN0H0Setup):
         assert converted.eeq_model is not core.eeq_model
         assert converted.eeq_model.chi.dtype == torch.float32
 
@@ -135,7 +135,7 @@ def test_h0_setup_node_schema_roundtrip_dtype_device_and_stack(
     assert meta.numbers.device.type == "meta"
     assert meta.hscale.device.type == "meta"
     stacked = stack((core, core))
-    assert type(stacked) is H0Setup
+    assert type(stacked) is setup_type
     assert stacked.numbers.shape[0] == 2
     assert stacked.hscale.shape[0] == 2
 
@@ -215,14 +215,14 @@ def test_calculator_type_and_model_setup_single_h0_setup(
     assert core.valence.dtype == torch.bool
 
     calc.type(torch.float64)
-    original = h0_module.setup_h0
+    original = xtb_module.setup_h0
     calls: list[None] = []
 
     def counted(*args, **kwargs):
         calls.append(None)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(h0_module, "setup_h0", counted)
+    monkeypatch.setattr(xtb_module, "setup_h0", counted)
     single = calc.model.setup(numbers, dd=calc.dd)
     assert len(calls) == 1
     assert type(single.h0_setup) is H0Setup

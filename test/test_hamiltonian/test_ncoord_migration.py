@@ -36,12 +36,13 @@ from dxtb._src.components.classicals.shortrangebond import (
     short_range_bond_energy,
 )
 from dxtb._src.components.interactions.coulomb.multipole import build_aes2_cache
+from dxtb._src.xtb import build_hcore, setup_h0
 from dxtb._src.xtb.gfn0 import (
+    GFN0H0Setup,
     get_gfn0_cn_model,
     get_gfn0_coordination_number,
     get_gfn0_eeq_charges,
 )
-from dxtb._src.xtb.h0 import build_hcore, setup_h0
 from dxtb.config import Config
 
 from tad_dftd import D4Model
@@ -132,6 +133,7 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
         assert isinstance(cn_model, CNModel)
         assert isinstance(cn_model.cutoff, float)
         if method == "gfn0":
+            assert isinstance(core, GFN0H0Setup)
             assert isinstance(core.cn_cutoff, float)
             cn_val = get_gfn0_coordination_number(core, positions)
             cn_ref = cn_model(Structure(numbers=numbers, positions=positions))
@@ -139,7 +141,7 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
             with pytest.raises(ValueError, match="different structure"):
                 stack((core, core.replace(cn_cutoff=core.cn_cutoff + 1.0)))
         else:
-            assert core.cn_cutoff is None
+            assert not isinstance(core, GFN0H0Setup)
 
         batched_pos = torch.stack(
             (positions, positions + _DISP3), dim=0

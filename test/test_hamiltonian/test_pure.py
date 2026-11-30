@@ -242,6 +242,30 @@ def test_pure_gfn0_requires_charge() -> None:
         build_hcore(setup, positions, overlap)
 
 
+def test_pure_h0_without_overlap_gives_pre_overlap_factors() -> None:
+    """Passing ``overlap=None`` returns H0 before the overlap weighting."""
+    sample = samples["H2"]
+    numbers = sample["numbers"]
+    positions = sample["positions"].to(dtype=torch.float64)
+    par = ParamModule(
+        GFN0_XTB.model_copy(deep=True),
+        device=positions.device,
+        dtype=positions.dtype,
+    )
+    setup = setup_h0(numbers, par, IndexHelper.from_numbers(numbers, par))
+    charge = torch.tensor(0.0, dtype=positions.dtype)
+    eye = torch.eye(setup.ihelp.nao, dtype=positions.dtype)
+    overlap = eye + 0.05 * (torch.ones_like(eye) - eye)
+
+    raw, _ = build_hcore(setup, positions, None, charge)
+    torch.testing.assert_close(raw, setup.hcore(positions, None, charge)[0])
+
+    weighted, _ = build_hcore(setup, positions, overlap, charge)
+    offsite = eye == 0
+    assert not torch.equal(weighted[offsite], raw[offsite])
+    torch.testing.assert_close(weighted[offsite], (raw * overlap)[offsite])
+
+
 @pytest.mark.parametrize("method", ["gfn1", "gfn2"])
 def test_pure_h0_multispecies_multishell(method: str) -> None:
     """Build H0 for a molecule with multiple elements and p shells."""

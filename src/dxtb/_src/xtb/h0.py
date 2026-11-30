@@ -18,8 +18,10 @@
 xTB Hamiltonians: Shared H0
 ===========================
 
-Shared ``H0Setup`` PyTree container, extended-Hueckel (EHT) core-Hamiltonian
-builder for GFN1-xTB and GFN2-xTB, and method dispatchers.
+Shared ``H0Setup`` PyTree container and the extended-Hueckel (EHT)
+core-Hamiltonian builder of GFN1-xTB and GFN2-xTB. The method-specific parts
+(the shell-pair scaling ``hscale``, the coordination number, and the GFN0-xTB
+Hamiltonian) live in the per-method modules.
 
 References
 ----------
@@ -36,7 +38,7 @@ References
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Callable
 
 import torch
 from tad_mctc import Structure, storch
@@ -44,10 +46,9 @@ from tad_mctc.batch import real_pairs
 from tad_mctc.convert import symmetrize
 from tad_mctc.data.radii import ATOMIC_RADII
 from tad_mctc.ncoord import CNModel
-from tad_mctc.tree import Node, child, context
+from tad_mctc.tree import Node, child
 from tad_mctc.typing import DD, Tensor
 from tad_mctc.units import EV2AU
-from tad_multicharge.model.eeq import EEQModel
 
 from dxtb import IndexHelper
 from dxtb._src.param import ParamModule
@@ -59,46 +60,15 @@ __all__ = [
     "PAD",
     "build_eht_hcore",
     "build_hcore",
-    "build_hcore_raw",
-    "gather_hscale",
+    "get_method",
     "get_occupation",
-    "resolve_cn_cutoff",
-    "setup_h0",
 ]
 
 PAD = -1
 _UNSET = object()
+"""Marker for an omitted coordination-number argument (``None`` disables it)."""
+
 ANGULAR_LABELS: dict[int, str] = {0: "s", 1: "p", 2: "d", 3: "f", 4: "g"}
-
-
-def resolve_cn_cutoff(cutoff: Tensor | float | int | None) -> float | None:
-    """
-    Resolve an optional coordination-number cutoff to a static Python float.
-
-    Parameters
-    ----------
-    cutoff : Tensor | float | int | None
-        Scalar cutoff distance (in Bohr) or ``None``.
-
-    Returns
-    -------
-    float | None
-        Resolved Python ``float`` cutoff, or ``None``.
-    """
-    if cutoff is None:
-        return None
-    if isinstance(cutoff, Tensor):
-        if cutoff.ndim != 0 and cutoff.numel() != 1:
-            raise ValueError(
-                "H0 coordination-number cutoff must be a scalar value."
-            )
-        return float(cutoff.detach())
-    if isinstance(cutoff, (int, float)) and not isinstance(cutoff, bool):
-        return float(cutoff)
-    raise TypeError(
-        "H0 coordination-number cutoff must be a scalar float or Tensor, "
-        f"got {type(cutoff).__name__}."
-    )
 
 
 class H0Setup(Node):
@@ -107,15 +77,12 @@ class H0Setup(Node):
     parametrization.
 
     For the core Hamiltonians, no integral driver is needed during evaluation:
-    building ``H0`` only requires atomic positions, the optional AO overlap
-    matrix, and (for GFN0-xTB) the total molecular charge.
+    building ``H0`` only requires atomic positions and the optional AO overlap
+    matrix (:meth:`hcore`). This setup describes the extended-Hueckel
+    Hamiltonian of GFN1-xTB and GFN2-xTB. Methods with another Hamiltonian
+    extend it with their own data and override :meth:`hcore`, e.g., GFN0-xTB
+    (:class:`~dxtb._src.xtb.gfn0.GFN0H0Setup`).
     """
-
-    method: str = context()
-    """Identifier of the xTB Hamiltonian method (``"gfn0"``, ``"gfn1"``, or ``"gfn2"``)."""
-
-    cn_cutoff: float | None = context(default=None)
-    """Static real-space cutoff (in Bohr) for the GFN0 coordination number."""
 
     numbers: Tensor = child(keep_dtype=True)
     """Atomic numbers of the atoms in the system (shape: ``(..., nat)``)."""
@@ -147,7 +114,8 @@ class H0Setup(Node):
     valence: Tensor = child(keep_dtype=True)
     """
     Whether the shell belongs to the valence shell (shape: ``(nushell,)``).
-    Only ``False`` for the polarizing second hydrogen s-function in GFN0/GFN1-xTB.
+    Only ``False`` for the polarizing second hydrogen s-function in
+    GFN0/GFN1-xTB.
     """
 
     en: Tensor = child()
@@ -162,41 +130,44 @@ class H0Setup(Node):
     cn: CNModel | Callable[[Tensor, Tensor], Tensor] | None = child(
         default=None
     )
-    """Coordination-number model or callable."""
+    """
+    Coordination-number model or callable. ``None`` disables the
+    coordination-number shift of the self-energies.
+    """
 
-    kq: Tensor | None = child(default=None)
-    """Linear EEQ-charge shift of the GFN0 self-energy (in Hartree)."""
+    def hcore(
+        self,
+        positions: Tensor,
+        overlap: Tensor | None,
+        charge: Tensor | float | int | None = None,
+        *,
+        ihelp: IndexHelper | None = None,
+    ) -> tuple[Tensor, Tensor]:
+        r"""
+        Build the extended-Hueckel core Hamiltonian (see
+        :func:`build_eht_hcore`).
 
-    kqat: Tensor | None = child(default=None)
-    """Quadratic EEQ-charge shift of the GFN0 self-energy (in Hartree)."""
+        Parameters
+        ----------
+        positions : Tensor
+            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
+        overlap : Tensor | None
+            AO overlap matrix of shape ``(..., nao, nao)``. If ``None``,
+            returns the pre-overlap core Hamiltonian factors without
+            multiplying the off-site blocks by :math:`S_{\mu\nu}`.
+        charge : Tensor | float | int | None, optional
+            Total molecular charge. Not used by the extended-Hueckel
+            Hamiltonian. Defaults to ``None``.
+        ihelp : IndexHelper | None, optional
+            Optional explicit index helper overriding ``setup.ihelp``.
 
-    h0rad: Tensor | None = child(default=None)
-    """Element-specific covalent H0 radii for GFN0 distance scaling (in Bohr)."""
-
-    kdiff: Tensor | None = child(default=None)
-    """Off-site scaling factor for valence/non-valence shell pairs in GFN0."""
-
-    enshell: Tensor | None = child(default=None)
-    """Angular-momentum-dependent electronegativity scaling parameters in GFN0."""
-
-    enscale4: Tensor | None = child(default=None)
-    """Quartic electronegativity polynomial scaling factor in GFN0."""
-
-    eeq_model: EEQModel | None = child(default=None)
-    """Electronegativity-equilibration (EEQ) charge model for GFN0 H0."""
-
-    cn_radii: Tensor | None = child(default=None)
-    """D3 covalent radii used by the capped ``erf`` coordination number in GFN0."""
-
-    cn_max: Tensor | None = child(default=None)
-    """Maximum (capping) value of the GFN0 ``erf`` coordination number."""
-
-    cn_kcn: Tensor | None = child(default=None)
-    """Steepness parameter ``k_CN`` of the GFN0 ``erf`` counting function."""
-
-    def _normalize(self) -> dict[str, object]:
-        cutoff = resolve_cn_cutoff(self.cn_cutoff)
-        return {} if cutoff == self.cn_cutoff else {"cn_cutoff": cutoff}
+        Returns
+        -------
+        tuple[Tensor, Tensor]
+            Symmetric core Hamiltonian of shape ``(..., nao, nao)`` (in
+            Hartree) and unique-shell reference occupations ``refocc``.
+        """
+        return build_eht_hcore(self, positions, overlap, ihelp=ihelp)
 
 
 def get_occupation(
@@ -228,16 +199,51 @@ def get_occupation(
     return torch.where(orb_per_shell != 0, refocc / orb_per_shell, zero)
 
 
-def _resolve_h0_inputs(
+def get_method(par: ParamModule) -> str:
+    """
+    Obtain the xTB method of a parametrization.
+
+    Parameters
+    ----------
+    par : ParamModule
+        Differentiable xTB parametrization module.
+
+    Returns
+    -------
+    str
+        Method identifier (``"gfn0"``, ``"gfn1"``, or ``"gfn2"``).
+
+    Raises
+    ------
+    TypeError
+        `par` is not a :class:`~dxtb._src.param.ParamModule`.
+    ValueError
+        The parametrization has no or an unsupported method name.
+    """
+    if not isinstance(par, ParamModule):
+        raise TypeError(
+            "The parametrization must be a ParamModule instance, got "
+            f"{type(par).__name__}."
+        )
+    if par.is_none("meta.name"):
+        raise ValueError("The parametrization must specify a method name.")
+    assert par.meta is not None and par.meta.name is not None
+    name = par.meta.name.casefold().replace("-xtb", "")
+    if name not in ("gfn0", "gfn1", "gfn2"):
+        raise ValueError(f"Unsupported Hamiltonian type: {par.meta.name}")
+    return name
+
+
+def _validate_h0_inputs(
+    method: str,
     numbers: Tensor,
     par: ParamModule,
     ihelp: IndexHelper,
     *,
     device: torch.device | None = None,
     dtype: torch.dtype | None = None,
-    expected_method: str | None = None,
-) -> tuple[str, DD]:
-    """Validate H0 setup inputs and resolve method name and target ``dd``."""
+) -> DD:
+    """Validate the H0 setup inputs of `method` and resolve the target dd."""
     target_device = normalize_device(
         numbers.device if device is None else device
     )
@@ -246,43 +252,43 @@ def _resolve_h0_inputs(
         or normalize_device(ihelp.device) != target_device
     ):
         raise ValueError("All input tensors must be on the same device")
-    if not isinstance(par, ParamModule):
-        raise TypeError(
-            f"setup_h0 requires a ParamModule instance, got {type(par).__name__}."
-        )
-    if par.is_none("meta.name"):
-        raise ValueError("The parametrization must specify a method name.")
-    assert par.meta is not None and par.meta.name is not None
-    name = par.meta.name.casefold().replace("-xtb", "")
-    if name not in ("gfn0", "gfn1", "gfn2"):
-        raise ValueError(f"Unsupported Hamiltonian type: {par.meta.name}")
-    if expected_method is not None and name != expected_method:
+    if get_method(par) != method:
         raise ValueError(
-            f"Expected {expected_method.upper()}-xTB parametrization, "
-            f"got {par.meta.name}."
+            f"Expected {method.upper()}-xTB parametrization, "
+            f"got {par.meta.name}."  # type: ignore[union-attr]
         )
     if par.is_none("hamiltonian"):
         raise RuntimeError("Parametrization does not specify Hamiltonian.")
     assert target_device is not None
-    dd: DD = {
+    return {
         "device": target_device,
         "dtype": par.dtype if dtype is None else dtype,
     }
-    return name, dd
+
+
+def _shell_pair_param(
+    shell: dict, label_i: str, label_j: str, dd: DD
+) -> Tensor | None:
+    """
+    Look up a shell-pair scaling parameter in either order ("sp" or "ps"), as
+    the parametrization stores each pair only once.
+    """
+    for key in (f"{label_i}{label_j}", f"{label_j}{label_i}"):
+        if key in shell:
+            # view(-1)[0] keeps the value as a tensor
+            return shell[key].param.view(-1)[0].to(**dd)
+    return None
 
 
 def _gather_common_h0(
     numbers: Tensor,
     par: ParamModule,
-    ihelp: IndexHelper,
     *,
     dd: DD,
     element_pad: int = PAD,
-    all_valence: bool = False,
 ) -> dict[str, Tensor]:
     """Gather element and pair H0 tables shared across GFN0/GFN1/GFN2."""
     unique = torch.unique(numbers)
-    target_device = dd["device"]
 
     # Initialize Hamiltonian parameters
 
@@ -296,13 +302,7 @@ def _gather_common_h0(
     )
 
     # shell-resolved element parameters
-    valence = (
-        torch.ones(
-            len(ihelp.unique_angular), device=target_device, dtype=torch.bool
-        )
-        if all_valence
-        else par.get_elem_valence(unique, pad_val=PAD).to(device=target_device)
-    )
+    valence = par.get_elem_valence(unique, pad_val=PAD).to(device=dd["device"])
     kcn = par.get_elem_param(unique, "kcn", pad_val=element_pad).to(**dd)
     selfenergy = par.get_elem_param(unique, "levels", pad_val=element_pad).to(
         **dd
@@ -331,106 +331,6 @@ def _gather_common_h0(
         "refocc": refocc.clone(),
         "kpair": kpair,
     }
-
-
-def gather_hscale(
-    method: str,
-    unique: Tensor,
-    ihelp: IndexHelper,
-    valence: Tensor,
-    par: ParamModule,
-    dd: DD,
-) -> Tensor:
-    """
-    Obtain the shell-pair off-site scaling factor ``hscale`` for ``method``.
-
-    Parameters
-    ----------
-    method : str
-        Hamiltonian identifier (``"gfn0"``, ``"gfn1"``, or ``"gfn2"``).
-    unique : Tensor
-        Unique atomic numbers in the system.
-    ihelp : IndexHelper
-        Index mapping for the basis set.
-    valence : Tensor
-        Boolean mask indicating valence shells per unique shell.
-    par : ParamModule
-        Differentiable xTB parametrization module.
-    dd : DD
-        Target device and floating-point dtype dictionary.
-
-    Returns
-    -------
-    Tensor
-        Shell-pair off-site scaling matrix of shape ``(nushell, nushell)``.
-    """
-    if method == "gfn0":
-        from .gfn0 import gather_gfn0_hscale
-
-        return gather_gfn0_hscale(unique, ihelp, valence, par, dd)
-    if method == "gfn1":
-        from .gfn1 import gather_gfn1_hscale
-
-        return gather_gfn1_hscale(unique, ihelp, valence, par, dd)
-    if method == "gfn2":
-        from .gfn2 import gather_gfn2_hscale
-
-        return gather_gfn2_hscale(unique, ihelp, valence, par, dd)
-    raise ValueError(f"Unsupported H0 method '{method}'.")
-
-
-def setup_h0(
-    numbers: Tensor,
-    par: ParamModule,
-    ihelp: IndexHelper,
-    *,
-    device: torch.device | None = None,
-    dtype: torch.dtype | None = None,
-    cn: Any = _UNSET,
-) -> H0Setup:
-    """
-    Gather all composition-dependent data needed to build H0.
-
-    Parameters
-    ----------
-    numbers : Tensor
-        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
-    par : ParamModule
-        Differentiable xTB parametrization module.
-    ihelp : IndexHelper
-        Helper class for indexing.
-    device : torch.device | None, optional
-        Target device. Defaults to ``numbers.device``.
-    dtype : torch.dtype | None, optional
-        Target floating-point dtype. Defaults to ``par.dtype``.
-    cn : CNModel | Callable | None, optional
-        Optional coordination-number model or callable override.
-
-    Returns
-    -------
-    H0Setup
-        Composition-dependent H0 container for the method specified in ``par``.
-    """
-    name, dd = _resolve_h0_inputs(
-        numbers, par, ihelp, device=device, dtype=dtype
-    )
-    if name == "gfn0":
-        from .gfn0 import setup_gfn0_h0
-
-        return setup_gfn0_h0(
-            numbers, par, ihelp, device=dd["device"], dtype=dd["dtype"], cn=cn
-        )
-    if name == "gfn1":
-        from .gfn1 import setup_gfn1_h0
-
-        return setup_gfn1_h0(
-            numbers, par, ihelp, device=dd["device"], dtype=dd["dtype"], cn=cn
-        )
-    from .gfn2 import setup_gfn2_h0
-
-    return setup_gfn2_h0(
-        numbers, par, ihelp, device=dd["device"], dtype=dd["dtype"], cn=cn
-    )
 
 
 def build_eht_hcore(
@@ -588,14 +488,14 @@ def build_eht_hcore(
 def build_hcore(
     setup: H0Setup,
     positions: Tensor,
-    overlap: Tensor,
+    overlap: Tensor | None,
     charge: Tensor | float | int | None = None,
     *,
     ihelp: IndexHelper | None = None,
 ) -> tuple[Tensor, Tensor]:
-    """
-    Build the overlap-weighted xTB core Hamiltonian :math:`H^0` and return
-    reference shell occupations.
+    r"""
+    Build the xTB core Hamiltonian :math:`H^0` of the method of ``setup`` and
+    return reference shell occupations (shorthand for :meth:`H0Setup.hcore`).
 
     Parameters
     ----------
@@ -603,8 +503,10 @@ def build_hcore(
         Composition-dependent H0 setup data.
     positions : Tensor
         Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-    overlap : Tensor
-        AO overlap matrix of shape ``(..., nao, nao)``.
+    overlap : Tensor | None
+        AO overlap matrix of shape ``(..., nao, nao)``. If ``None``, returns
+        the pre-overlap core Hamiltonian factors without multiplying the
+        off-site blocks by :math:`S_{\mu\nu}`.
     charge : Tensor | float | int | None, optional
         Total molecular charge. Required by GFN0-xTB and ignored by
         GFN1-xTB/GFN2-xTB. Defaults to ``None``.
@@ -617,48 +519,4 @@ def build_hcore(
         Symmetric core Hamiltonian of shape ``(..., nao, nao)`` (in Hartree)
         and unique-shell reference occupations ``setup.refocc``.
     """
-    if setup.method == "gfn0":
-        from .gfn0 import build_gfn0_hcore
-
-        return build_gfn0_hcore(
-            setup, positions, overlap, charge=charge, ihelp=ihelp
-        )
-    return build_eht_hcore(setup, positions, overlap, ihelp=ihelp)
-
-
-def build_hcore_raw(
-    setup: H0Setup,
-    positions: Tensor,
-    charge: Tensor | float | int | None = None,
-    *,
-    ihelp: IndexHelper | None = None,
-) -> tuple[Tensor, Tensor]:
-    r"""
-    Build the pre-overlap xTB core Hamiltonian factors (without multiplying
-    off-site blocks by :math:`S_{\mu\nu}`) and return reference occupations.
-
-    Parameters
-    ----------
-    setup : H0Setup
-        Composition-dependent H0 setup data.
-    positions : Tensor
-        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-    charge : Tensor | float | int | None, optional
-        Total molecular charge. Required by GFN0-xTB and ignored by
-        GFN1-xTB/GFN2-xTB. Defaults to ``None``.
-    ihelp : IndexHelper | None, optional
-        Optional explicit index helper overriding ``setup.ihelp``.
-
-    Returns
-    -------
-    tuple[Tensor, Tensor]
-        Symmetric pre-overlap core Hamiltonian of shape ``(..., nao, nao)``
-        and unique-shell reference occupations ``setup.refocc``.
-    """
-    if setup.method == "gfn0":
-        from .gfn0 import build_gfn0_hcore
-
-        return build_gfn0_hcore(
-            setup, positions, None, charge=charge, ihelp=ihelp
-        )
-    return build_eht_hcore(setup, positions, None, ihelp=ihelp)
+    return setup.hcore(positions, overlap, charge, ihelp=ihelp)

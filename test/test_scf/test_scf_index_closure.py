@@ -311,7 +311,7 @@ def test_standalone_scf_without_system_object_and_metadata_guards() -> None:
         evaluate_integrals,
         setup_integral_evaluation,
     )
-    from dxtb._src.xtb.h0 import build_hcore, setup_h0
+    from dxtb._src.xtb import build_hcore, setup_h0
 
     nums = torch.tensor([8, 1, 1], dtype=torch.int64)
     pos = torch.tensor(
@@ -587,7 +587,7 @@ def test_batched_implicit_solve_and_all_interaction_metadata_guards(
     from dxtb._src.components.interactions.solvation.alpb import (
         GeneralizedBorn,
     )
-    from dxtb._src.xtb.h0 import setup_h0
+    from dxtb._src.xtb import setup_h0
 
     par1 = ParamModule(GFN1_XTB, dtype=torch.float64)
     par2 = ParamModule(GFN2_XTB, dtype=torch.float64)
@@ -1008,7 +1008,7 @@ def _standalone_h2o_bundle(method_label: int, dtype: torch.dtype) -> tuple[
         evaluate_integrals,
         setup_integral_evaluation,
     )
-    from dxtb._src.xtb.h0 import build_hcore, setup_h0
+    from dxtb._src.xtb import build_hcore, setup_h0
 
     raw_par = {
         labels.GFN0_XTB: GFN0_XTB,
@@ -1178,7 +1178,7 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
     """Verify WP1.3/WP5 charge/spin shape contract, broadcasting guard, vmap."""
     from tad_mctc.batch import pack
 
-    from dxtb._src.xtb.h0 import setup_h0
+    from dxtb._src.xtb import setup_h0
 
     nums, pos, ilist, icache, ihelp, cfg, mats, refocc = _standalone_h2o_bundle(
         labels.GFN1_XTB, torch.float64

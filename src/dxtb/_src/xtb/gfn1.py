@@ -18,7 +18,7 @@
 xTB Hamiltonians: GFN1-xTB
 ==========================
 
-GFN1-xTB H0 specification and model builders.
+GFN1-xTB H0 specification and model builder.
 
 References
 ----------
@@ -29,7 +29,6 @@ References
 
 from __future__ import annotations
 
-from collections.abc import Collection
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -37,11 +36,8 @@ from tad_mctc.ncoord import CNModel, cn_d3
 from tad_mctc.typing import DD, Tensor
 
 from dxtb import IndexHelper, labels
-from dxtb._src.components import classicals as _cls
 from dxtb._src.components.classicals import Classical
 from dxtb._src.components.interactions import Interaction
-from dxtb._src.components.interactions import coulomb as _coul
-from dxtb._src.constants import defaults
 from dxtb._src.param import Param, ParamModule, as_param_module
 from dxtb.config import Config, ConfigSCF
 
@@ -51,7 +47,8 @@ from .h0 import (
     PAD,
     H0Setup,
     _gather_common_h0,
-    _resolve_h0_inputs,
+    _shell_pair_param,
+    _validate_h0_inputs,
 )
 
 if TYPE_CHECKING:
@@ -59,14 +56,12 @@ if TYPE_CHECKING:
 
 __all__ = [
     "gather_gfn1_hscale",
-    "gfn1_components",
     "new_gfn1_model",
     "setup_gfn1_h0",
 ]
 
 
 def gather_gfn1_hscale(
-    unique: Tensor,
     ihelp: IndexHelper,
     valence: Tensor,
     par: ParamModule,
@@ -91,8 +86,6 @@ def gather_gfn1_hscale(
 
     Parameters
     ----------
-    unique : Tensor
-        Unique atomic numbers in the system (unused by GFN1 ``hscale``).
     ihelp : IndexHelper
         Index mapping for the basis set.
     valence : Tensor
@@ -109,10 +102,6 @@ def gather_gfn1_hscale(
         Symmetric shell-pair off-site scaling matrix of shape
         ``(nushell, nushell)``.
     """
-    del unique
-    if par.is_none("hamiltonian"):
-        raise RuntimeError("Parametrization does not specify Hamiltonian.")
-
     angular = ihelp.unique_angular
     angular_labels = [ANGULAR_LABELS.get(int(ang), PAD) for ang in angular]
     shell = par.get("hamiltonian.xtb.shell")
@@ -127,11 +116,10 @@ def gather_gfn1_hscale(
         # For non-valence shells, use kpol
         if valence[i] == 0:
             kii.append(kpol)
-        elif f"{label}{label}" in shell:
-            # Use view(-1)[0] to keep the value as a tensor.
-            kii.append(shell[f"{label}{label}"].param.view(-1)[0].to(**dd))
-        else:
-            kii.append(torch.tensor(1.0, **dd))
+            continue
+
+        k = _shell_pair_param(shell, label, label, dd)
+        kii.append(torch.tensor(1.0, **dd) if k is None else k)
 
     # -----------------------------------
     # Eqs.26-27: k_{ll'} = (k_l + k_l')/2
@@ -141,17 +129,12 @@ def gather_gfn1_hscale(
         for j in range(i + 1):
             # only if both belong to the valence shell,
             # we will read from the parametrization
+            value = None
             if valence[i] == 1 and valence[j] == 1:
-                # check both "sp" and "ps"
-                key1 = f"{angular_labels[i]}{angular_labels[j]}"
-                key2 = f"{angular_labels[j]}{angular_labels[i]}"
-                if key1 in shell:
-                    value = shell[key1].param.view(-1)[0].to(**dd)
-                elif key2 in shell:
-                    value = shell[key2].param.view(-1)[0].to(**dd)
-                else:
-                    value = (kii[i] + kii[j]) / 2.0
-            else:
+                value = _shell_pair_param(
+                    shell, angular_labels[i], angular_labels[j], dd
+                )
+            if value is None:
                 value = (kii[i] + kii[j]) / 2.0
 
             # Assign symmetrically.
@@ -192,80 +175,22 @@ def setup_gfn1_h0(
     H0Setup
         Composition-dependent GFN1-xTB H0 container.
     """
-    _, dd = _resolve_h0_inputs(
-        numbers,
-        par,
-        ihelp,
-        device=device,
-        dtype=dtype,
-        expected_method="gfn1",
+    dd = _validate_h0_inputs(
+        "gfn1", numbers, par, ihelp, device=device, dtype=dtype
     )
     # Include valence-shell mask for GFN1's polarizing second H s-function
-    common = _gather_common_h0(numbers, par, ihelp, dd=dd, element_pad=PAD)
-    hscale = gather_gfn1_hscale(
-        common["unique"], ihelp, common["valence"], par, dd
-    )
+    common = _gather_common_h0(numbers, par, dd=dd)
+    hscale = gather_gfn1_hscale(ihelp, common["valence"], par, dd)
 
     # coordination number function (D3 exponential counting function)
     cn_fn = cn_d3 if cn is _UNSET else cn
     if isinstance(cn_fn, CNModel):
         cn_fn = cn_fn.to(**dd)
     return H0Setup(
-        method="gfn1",
         ihelp=ihelp,
         hscale=hscale,
         cn=cn_fn,
         **common,
-    )
-
-
-def gfn1_components(
-    numbers: Tensor,
-    par: ParamModule,
-    *,
-    exclude: Collection[str] = (),
-    dd: DD,
-) -> tuple[tuple[Classical, ...], tuple[Interaction, ...]]:
-    """
-    Instantiate built-in classical and interaction components for GFN1-xTB.
-
-    Parameters
-    ----------
-    numbers : Tensor
-        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
-    par : ParamModule
-        GFN1-xTB parametrization module.
-    exclude : Collection[str], optional
-        Component names to omit (``"hal"``, ``"disp"``, ``"rep"``, ``"es2"``,
-        ``"es3"``). Defaults to ``()``.
-    dd : DD
-        Target device and floating-point dtype dictionary.
-
-    Returns
-    -------
-    tuple[tuple[Classical, ...], tuple[Interaction, ...]]
-        Classical terms (halogen, dispersion, repulsion) and self-consistent
-        interactions (ES2, ES3).
-    """
-    exc = set(exclude)
-    uniq = torch.unique(numbers)
-    c0 = torch.tensor(defaults.CHRG, **dd)
-    raw_cls = (
-        None if {"all", "hal"} & exc else _cls.new_halogen(uniq, par, **dd),
-        (
-            None
-            if {"all", "disp"} & exc
-            else _cls.new_dispersion(numbers, par, charge=c0, **dd)
-        ),
-        None if {"all", "rep"} & exc else _cls.new_repulsion(uniq, par, **dd),
-    )
-    raw_int = (
-        None if {"all", "es2"} & exc else _coul.new_es2(uniq, par, **dd),
-        None if {"all", "es3"} & exc else _coul.new_es3(uniq, par, **dd),
-    )
-    return (
-        tuple(c for c in raw_cls if c is not None),
-        tuple(i for i in raw_int if i is not None),
     )
 
 

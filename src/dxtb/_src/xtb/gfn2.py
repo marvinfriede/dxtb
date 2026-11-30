@@ -18,7 +18,7 @@
 xTB Hamiltonians: GFN2-xTB
 ==========================
 
-GFN2-xTB H0 specification and model builders.
+GFN2-xTB H0 specification and model builder.
 
 References
 ----------
@@ -29,7 +29,6 @@ References
 
 from __future__ import annotations
 
-from collections.abc import Collection
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -38,12 +37,8 @@ from tad_mctc.ncoord import CNModel, cn_gfn2
 from tad_mctc.typing import DD, Tensor
 
 from dxtb import IndexHelper, labels
-from dxtb._src.components import classicals as _cls
 from dxtb._src.components.classicals import Classical
 from dxtb._src.components.interactions import Interaction
-from dxtb._src.components.interactions import coulomb as _coul
-from dxtb._src.components.interactions.dispersion import new_d4sc
-from dxtb._src.constants import defaults
 from dxtb._src.param import Param, ParamModule, as_param_module
 from dxtb.config import Config, ConfigSCF
 
@@ -53,7 +48,8 @@ from .h0 import (
     PAD,
     H0Setup,
     _gather_common_h0,
-    _resolve_h0_inputs,
+    _shell_pair_param,
+    _validate_h0_inputs,
 )
 
 if TYPE_CHECKING:
@@ -61,7 +57,6 @@ if TYPE_CHECKING:
 
 __all__ = [
     "gather_gfn2_hscale",
-    "gfn2_components",
     "new_gfn2_model",
     "setup_gfn2_h0",
 ]
@@ -70,7 +65,6 @@ __all__ = [
 def gather_gfn2_hscale(
     unique: Tensor,
     ihelp: IndexHelper,
-    valence: Tensor,
     par: ParamModule,
     dd: DD,
 ) -> Tensor:
@@ -94,8 +88,6 @@ def gather_gfn2_hscale(
         Unique atomic numbers in the system.
     ihelp : IndexHelper
         Index mapping for the basis set.
-    valence : Tensor
-        Unused valence-shell mask (all GFN2 shells are valence shells).
     par : ParamModule
         GFN2-xTB parametrization module.
     dd : DD
@@ -106,10 +98,6 @@ def gather_gfn2_hscale(
     Tensor
         Shell-pair off-site scaling matrix of shape ``(nushell, nushell)``.
     """
-    del valence
-    if par.is_none("hamiltonian"):
-        raise RuntimeError("Parametrization does not specify Hamiltonian.")
-
     angular = ihelp.unique_angular
     angular_labels = [ANGULAR_LABELS.get(int(ang), PAD) for ang in angular]
     shell = par.get("hamiltonian.xtb.shell")
@@ -127,8 +115,6 @@ def gather_gfn2_hscale(
     result = torch.ones((len(angular), len(angular)), **dd)
     for i, label_i in enumerate(angular_labels):
         for j, label_j in enumerate(angular_labels):
-            key1, key2 = f"{label_i}{label_j}", f"{label_j}{label_i}"
-
             # Since the parametrization only contains "sp" (not "ps"),
             # we need to check both.
             # For some reason, the parametrization does not contain "sp"
@@ -136,23 +122,18 @@ def gather_gfn2_hscale(
             # and hence, always the same. The paper, however, specifically
             # mentions this.
             # tblite: xtb/gfn2.f90::new_gfn2_h0spec
-            if key1 in shell:
-                value = shell[key1].param.view(-1)[0].to(**dd)
-            elif key2 in shell:
-                value = shell[key2].param.view(-1)[0].to(**dd)
-            elif PAD not in (label_i, label_j):
-                key_ii, key_jj = f"{label_i}{label_i}", f"{label_j}{label_j}"
-                if key_ii not in shell or key_jj not in shell:
+            value = _shell_pair_param(shell, label_i, label_j, dd)
+            if value is None and PAD in (label_i, label_j):
+                value = torch.tensor(1.0, **dd)  # dummy for padding
+            elif value is None:
+                kii = _shell_pair_param(shell, label_i, label_i, dd)
+                kjj = _shell_pair_param(shell, label_j, label_j, dd)
+                if kii is None or kjj is None:
                     raise KeyError(
                         "GFN2 Core Hamiltonian: missing shell parameters "
-                        f"'{key_ii}'/'{key_jj}'."
+                        f"'{label_i}{label_i}'/'{label_j}{label_j}'."
                     )
-                value = 0.5 * (
-                    shell[key_ii].param.view(-1)[0].to(**dd)
-                    + shell[key_jj].param.view(-1)[0].to(**dd)
-                )
-            else:
-                value = torch.tensor(1.0, **dd)  # dummy for padding
+                value = 0.5 * (kii + kjj)
 
             result[i, j] = value * zmat[i, j]
     return result
@@ -190,87 +171,23 @@ def setup_gfn2_h0(
     H0Setup
         Composition-dependent GFN2-xTB H0 container.
     """
-    _, dd = _resolve_h0_inputs(
-        numbers,
-        par,
-        ihelp,
-        device=device,
-        dtype=dtype,
-        expected_method="gfn2",
+    dd = _validate_h0_inputs(
+        "gfn2", numbers, par, ihelp, device=device, dtype=dtype
     )
-    # For GFN2-xTB all shells belong to the valence shell (no second H s-shell)
-    common = _gather_common_h0(
-        numbers, par, ihelp, dd=dd, element_pad=PAD, all_valence=True
-    )
-    hscale = gather_gfn2_hscale(
-        common["unique"], ihelp, common["valence"], par, dd
-    )
+    # For GFN2-xTB all shells belong to the valence shell (no second H
+    # s-shell), so the valence mask of the parametrization is all True.
+    common = _gather_common_h0(numbers, par, dd=dd)
+    hscale = gather_gfn2_hscale(common["unique"], ihelp, par, dd)
 
     # coordination number function (GFN2 double-exponential counting function)
     cn_fn = cn_gfn2 if cn is _UNSET else cn
     if isinstance(cn_fn, CNModel):
         cn_fn = cn_fn.to(**dd)
     return H0Setup(
-        method="gfn2",
         ihelp=ihelp,
         hscale=hscale,
         cn=cn_fn,
         **common,
-    )
-
-
-def gfn2_components(
-    numbers: Tensor,
-    par: ParamModule,
-    *,
-    exclude: Collection[str] = (),
-    dd: DD,
-) -> tuple[tuple[Classical, ...], tuple[Interaction, ...]]:
-    """
-    Instantiate built-in classical and interaction components for GFN2-xTB.
-
-    Parameters
-    ----------
-    numbers : Tensor
-        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
-    par : ParamModule
-        GFN2-xTB parametrization module.
-    exclude : Collection[str], optional
-        Component names to omit (``"disp"``, ``"rep"``, ``"es2"``, ``"aes2"``,
-        ``"es3"``, ``"d4sc"``). Defaults to ``()``.
-    dd : DD
-        Target device and floating-point dtype dictionary.
-
-    Returns
-    -------
-    tuple[tuple[Classical, ...], tuple[Interaction, ...]]
-        Classical terms (D4 ATM, repulsion) and self-consistent interactions
-        (ES2, AES2, ES3, D4SC).
-    """
-    exc = set(exclude)
-    uniq = torch.unique(numbers)
-    c0 = torch.tensor(defaults.CHRG, **dd)
-    raw_cls = (
-        (
-            None
-            if {"all", "disp"} & exc
-            else _cls.new_dispersion(numbers, par, charge=c0, **dd)
-        ),
-        None if {"all", "rep"} & exc else _cls.new_repulsion(uniq, par, **dd),
-    )
-    raw_int = (
-        None if {"all", "es2"} & exc else _coul.new_es2(uniq, par, **dd),
-        None if {"all", "aes2"} & exc else _coul.new_aes2(uniq, par, **dd),
-        None if {"all", "es3"} & exc else _coul.new_es3(uniq, par, **dd),
-        (
-            None
-            if {"all", "d4sc", "disp"} & exc
-            else new_d4sc(numbers, par, **dd)
-        ),
-    )
-    return (
-        tuple(c for c in raw_cls if c is not None),
-        tuple(i for i in raw_int if i is not None),
     )
 
 

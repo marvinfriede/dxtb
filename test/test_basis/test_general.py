@@ -537,7 +537,7 @@ def test_basis_and_setups_keep_parametrization_in_place() -> None:
     )
     from dxtb._src.integral.evaluation import setup_integral_evaluation
     from dxtb._src.typing.exceptions import DeviceError
-    from dxtb._src.xtb.h0 import setup_h0
+    from dxtb._src.xtb import setup_h0
 
     raw_numbers = torch.tensor([8, 1, 1])
     positions = torch.tensor(

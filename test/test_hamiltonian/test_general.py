@@ -28,15 +28,11 @@ from tad_mctc.typing import MockTensor
 
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, IndexHelper, Param, ParamModule
 from dxtb._src.xtb import (
+    GFN0H0Setup,
     H0Setup,
     assemble_xtb_components,
-    gather_gfn0_hscale,
-    gather_gfn1_hscale,
-    gather_gfn2_hscale,
+    get_method,
     get_occupation,
-    gfn0_components,
-    gfn1_components,
-    gfn2_components,
     new_gfn0_model,
     new_gfn1_model,
     new_gfn2_model,
@@ -60,21 +56,41 @@ def test_no_h0_fail(par: Param) -> None:
         setup_h0(numbers, pm, ihelp)
 
 
-def test_no_h0_fail_hscale() -> None:
-    """Reject missing hamiltonian block in per-method gather_hscale helpers."""
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("GFN0-xTB", "gfn0"), ("gfn1-xtb", "gfn1"), ("GFN2-xTB", "gfn2")],
+)
+def test_get_method(name: str, expected: str) -> None:
+    """Read the xTB method from the name of the parametrization."""
+    par = GFN1_XTB.model_copy(deep=True)
+    assert par.meta is not None
+    par.meta.name = name
+    assert get_method(ParamModule(par)) == expected
+
+
+def test_get_method_fail() -> None:
+    """Reject non-ParamModule inputs and missing or unknown method names."""
+    with pytest.raises(TypeError, match="ParamModule"):
+        get_method(GFN1_XTB)  # type: ignore[arg-type]
+
+    par = GFN1_XTB.model_copy(deep=True)
+    assert par.meta is not None
+    par.meta.name = None
+    with pytest.raises(ValueError, match="method name"):
+        get_method(ParamModule(par))
+
+    par.meta.name = "GFN3-xTB"
+    with pytest.raises(ValueError, match="Unsupported Hamiltonian type"):
+        get_method(ParamModule(par))
+
+
+def test_setup_with_wrong_method_fail() -> None:
+    """Reject a parametrization of another method in a per-method setup."""
     numbers = torch.tensor([1])
-    for par_raw, setup_fn, hscale_fn in (
-        (GFN0_XTB, setup_gfn0_h0, gather_gfn0_hscale),
-        (GFN1_XTB, setup_gfn1_h0, gather_gfn1_hscale),
-        (GFN2_XTB, setup_gfn2_h0, gather_gfn2_hscale),
-    ):
-        par = par_raw.model_copy(deep=True)
-        ihelp = IndexHelper.from_numbers(numbers, par)
-        h0 = setup_fn(numbers, ParamModule(par), ihelp)
-        par.hamiltonian = None
-        dd = {"device": h0.device, "dtype": h0.dtype}
-        with pytest.raises(RuntimeError, match="Hamiltonian"):
-            hscale_fn(h0.unique, ihelp, h0.valence, ParamModule(par), dd)
+    pm = ParamModule(GFN2_XTB)
+    ihelp = IndexHelper.from_numbers(numbers, pm)
+    with pytest.raises(ValueError, match="Expected GFN1-xTB"):
+        setup_gfn1_h0(numbers, pm, ihelp)
 
 
 def test_missing_shell_parameters_fail() -> None:
@@ -138,39 +154,41 @@ def test_change_device(device_str: str) -> None:
 
 
 def test_occupation_per_method_models_and_removed_legacy_classes() -> None:
-    """Verify get_occupation, per-method model/component builders, and legacy removal."""
+    """Verify get_occupation, per-method models and components, and legacy removal."""
     assert importlib.util.find_spec("dxtb._src.xtb.abc") is None
     assert importlib.util.find_spec("dxtb._src.xtb.base") is None
 
     numbers = torch.tensor([8, 1, 1])
     dd = {"device": torch.device("cpu"), "dtype": torch.float64}
 
-    for method, par_raw, comp_fn, model_fn in (
-        ("gfn0", GFN0_XTB, gfn0_components, new_gfn0_model),
-        ("gfn1", GFN1_XTB, gfn1_components, new_gfn1_model),
-        ("gfn2", GFN2_XTB, gfn2_components, new_gfn2_model),
+    expected = {
+        "gfn0": (["IES", "DispersionD4", "Repulsion", "ShortRangeBond"], []),
+        "gfn1": (["Halogen", "DispersionD3", "Repulsion"], ["ES2", "ES3"]),
+        "gfn2": (
+            ["DispersionD4", "Repulsion"],
+            ["ES2", "AES2", "ES3", "DispersionD4SC"],
+        ),
+    }
+    for method, par_raw, model_fn in (
+        ("gfn0", GFN0_XTB, new_gfn0_model),
+        ("gfn1", GFN1_XTB, new_gfn1_model),
+        ("gfn2", GFN2_XTB, new_gfn2_model),
     ):
         model = model_fn(dtype=torch.float64)
         sys = model.setup(numbers)
         assert isinstance(sys.h0_setup, H0Setup)
-        assert sys.h0_setup.method == method
+        assert isinstance(sys.h0_setup, GFN0H0Setup) == (method == "gfn0")
 
         occ = get_occupation(sys.h0_setup)
         torch.testing.assert_close(
             occ.sum(), torch.tensor(8.0, dtype=torch.float64)
         )
 
+        # the parametrization alone selects the components
         pm = ParamModule(par_raw, **dd)
-        direct_cls, direct_int = comp_fn(numbers, pm, dd=dd)
-        via_dispatch_cls, via_dispatch_int = assemble_xtb_components(
-            numbers, pm, dd=dd
-        )
-        assert [type(c) for c in direct_cls] == [
-            type(c) for c in via_dispatch_cls
-        ]
-        assert [type(i) for i in direct_int] == [
-            type(i) for i in via_dispatch_int
-        ]
+        classicals, interactions = assemble_xtb_components(numbers, pm, dd=dd)
+        assert [c.label for c in classicals] == expected[method][0]
+        assert [i.label for i in interactions] == expected[method][1]
 
     # Verify custom cross-method ParamModule block assembly still works cleanly
     hybrid = GFN1_XTB.model_copy(deep=True)

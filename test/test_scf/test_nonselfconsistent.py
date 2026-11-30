@@ -35,7 +35,7 @@ from dxtb._src.param import GFN0_XTB
 from dxtb._src.scf.data import SCFResult
 from dxtb._src.scf.iterator import solve
 from dxtb._src.typing import Tensor
-from dxtb._src.xtb.h0 import H0Setup, build_hcore, setup_h0
+from dxtb._src.xtb import H0Setup, build_hcore, setup_h0
 from dxtb.config import ConfigSCF
 
 from ..utils import get_param_module, scf_options

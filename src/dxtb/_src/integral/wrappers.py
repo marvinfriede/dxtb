@@ -202,7 +202,7 @@ def hcore(
         Core Hamiltonian of shape ``(nao, nao)``.
     """
     # pylint: disable=import-outside-toplevel
-    from dxtb._src.xtb.h0 import build_hcore, setup_h0
+    from dxtb._src.xtb import build_hcore, setup_h0
 
     _validate_structure(structure, allow_batch=False)
     numbers, positions = _extract_active_atoms(

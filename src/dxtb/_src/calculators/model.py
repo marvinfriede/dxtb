@@ -31,6 +31,7 @@ from tad_mctc.tree import ModuleNode, Node, child, context
 from torch import nn
 
 from dxtb import IndexHelper, OutputHandler, labels
+from dxtb._src import xtb as _xtb
 from dxtb._src.components import classicals as _cls
 from dxtb._src.components.classicals import Classical, ClassicalList
 from dxtb._src.components.classicals.list import ClassicalListCache
@@ -66,7 +67,6 @@ from dxtb._src.timing import timer
 from dxtb._src.typing import DD, Self, Tensor
 from dxtb._src.utils.tensors import normalize_device, unwrap_functorch_tensor
 from dxtb._src.xtb import assemble_xtb_components
-from dxtb._src.xtb import h0 as _h0
 from dxtb._src.xtb.h0 import H0Setup
 from dxtb.config import Config
 
@@ -785,7 +785,7 @@ class Model:
         h0_s: H0Setup | None = None
         int_s: IntegralSetup | None = None
         if config.ints.level >= labels.INTLEVEL_OVERLAP:
-            h0_s = _h0.setup_h0(numbers, par, ihelp, **rdd)
+            h0_s = _xtb.setup_h0(numbers, par, ihelp, **rdd)
             ikw = {
                 "driver_type": config.ints.driver,
                 "intlevel": config.ints.level,

@@ -28,7 +28,7 @@ from tad_mctc.batch import pack
 from dxtb import GFN1_XTB, IndexHelper
 from dxtb._src.typing import DD
 from dxtb._src.wavefunction import mulliken
-from dxtb._src.xtb.h0 import get_occupation, setup_h0
+from dxtb._src.xtb import get_occupation, setup_h0
 
 from ..conftest import DEVICE
 from ..utils import get_param_module
