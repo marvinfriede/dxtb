@@ -46,7 +46,6 @@ from dxtb._src.calculators.batch import (
     evaluate_packed_systems,
 )
 from dxtb._src.calculators.model import Model, ModelParameterNode, System
-from dxtb._src.components.custom import CustomClassicalCoreSetup
 from dxtb._src.components.interactions import (
     Charges,
     InteractionList,
@@ -890,10 +889,9 @@ def test_system_node_tree_stack_and_classical_label_uniqueness() -> None:
         classical=(SliceTaggedHarmonic(k=torch.tensor(0.12, **DD64)),),
     ).setup(numbers)
     stacked_sys = tree_stack((sys_1, sys_2))
-    stacked_custom = stacked_sys.classical_terms[-1].setup
-    assert isinstance(stacked_custom, CustomClassicalCoreSetup)
+    stacked_custom = stacked_sys.classical_terms[-1]
     assert stacked_custom.component.k.shape[0] == 2
-    assert stacked_custom.cache.shape[0] == 2
+    assert stacked_custom.setup.shape[0] == 2
 
     class SharedLabelClassical(Classical):
         factor: float = context()

@@ -23,20 +23,9 @@ from tad_mctc.exceptions import DeviceError, DtypeError
 
 from dxtb import IndexHelper, labels
 from dxtb._src import scf
-from dxtb._src.calculators.model import ClassicalTermDescriptor, System
+from dxtb._src.calculators.model import System
 from dxtb._src.calculators.result import Result
-from dxtb._src.components.classicals.dispersion.d3 import dispersion_d3_energy
-from dxtb._src.components.classicals.dispersion.d4 import dispersion_d4_energy
-from dxtb._src.components.classicals.halogen import halogen_energy
-from dxtb._src.components.classicals.ies import ies_energy
-from dxtb._src.components.classicals.repulsion import repulsion_energy
-from dxtb._src.components.classicals.shortrangebond import (
-    short_range_bond_energy,
-)
-from dxtb._src.components.custom import (
-    CustomClassicalCoreSetup,
-    validate_custom_cache,
-)
+from dxtb._src.components.custom import validate_custom_cache
 from dxtb._src.components.interactions import InteractionListCache
 from dxtb._src.components.interactions.base import (
     validate_unique_interaction_labels,
@@ -68,30 +57,6 @@ __all__ = [
 ]
 
 Scalar = Tensor | float | int
-
-
-def _evaluate_classical_descriptor(
-    desc: ClassicalTermDescriptor,
-    pos: Tensor,
-    charge: Tensor,
-) -> Tensor:
-    s, k = desc.setup, desc.kind
-    if k == "d3":
-        return dispersion_d3_energy(s, pos)
-    if k == "repulsion":
-        return repulsion_energy(s, pos)
-    if k == "srb":
-        return short_range_bond_energy(s, pos)
-    if k == "d4":
-        return dispersion_d4_energy(s, pos, charge)
-    if k == "ies":
-        return ies_energy(s, pos, charge)
-    if k == "halogen":
-        return halogen_energy(s, pos)
-    if k == "custom":
-        assert isinstance(s, CustomClassicalCoreSetup)
-        return s.evaluate_energy(pos, charge)
-    raise RuntimeError(f"Unknown classical term kind '{k}'.")
 
 
 def _custom_cache(sys: System, comp: Any, pos: Tensor) -> Any:
@@ -298,7 +263,10 @@ def _singlepoint_core(
     for term in sys.classical_terms:
         timer.start(term.label, parent_uid="Classicals")
         cls_pairs.append(
-            (term.label, _evaluate_classical_descriptor(term, pos, chrg))
+            (
+                term.label,
+                term.component.get_energy(pos, term.setup, charge=chrg),
+            )
         )
         timer.stop(term.label)
     e_cls = (

@@ -239,7 +239,9 @@ def test_functional_repulsion_parameter_reaches_setup_and_energy() -> None:
     torch.testing.assert_close(system_a.repulsion_setup.arep[0, 1], replacement)
     torch.testing.assert_close(system_b.repulsion_setup.arep[0, 1], changed)
     repulsion_descriptor = next(
-        term for term in system_a.classical_terms if term.kind == "repulsion"
+        term
+        for term in system_a.classical_terms
+        if term.component is system_a.repulsion_classical
     )
     assert repulsion_descriptor.setup is system_a.repulsion_setup
     assert not hasattr(system_a, "par")

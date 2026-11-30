@@ -30,11 +30,11 @@ from dxtb._src.calculators.model import System
 from dxtb._src.calculators.singlepoint import (
     Scalar,
     _build_entries,
-    _evaluate_classical_descriptor,
     _integrals_core,
     _validate_inputs,
 )
 from dxtb._src.components.classicals.dispersion.d4 import (
+    DispersionD4,
     _is_standard_atm_only,
     dispersion_d4_hessian,
 )
@@ -270,7 +270,9 @@ def _sum_classical_energy(
 ) -> Tensor:
     e_cls = r.new_zeros(())
     for term in cls_terms:
-        e_cls = e_cls + _evaluate_classical_descriptor(term, r, c_t).sum()
+        e_cls = (
+            e_cls + term.component.get_energy(r, term.setup, charge=c_t).sum()
+        )
     return e_cls
 
 
@@ -817,7 +819,7 @@ def response_hessian(
     h_d4_cls = st.pos0.new_zeros((nat, 3, nat, 3))
     if eager:
         for term in system.classical_terms:
-            if term.kind == "d4" and _is_standard_atm_only(
+            if type(term.component) is DispersionD4 and _is_standard_atm_only(
                 term.setup, st.pos0, None
             ):
                 h_d4_cls = h_d4_cls + dispersion_d4_hessian(

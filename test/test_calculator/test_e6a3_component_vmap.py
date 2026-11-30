@@ -126,14 +126,18 @@ def test_gfn1_public_vmap_preserves_classical_and_coulomb_terms() -> None:
     serial = [system.singlepoint(position) for position in positions]
 
     _assert_result_matches_serial(mapped, serial)
-    assert [term.kind for term in system.classical_terms] == [
-        "halogen",
-        "d3",
-        "repulsion",
+    assert [
+        type(term.component).__name__ for term in system.classical_terms
+    ] == [
+        "Halogen",
+        "DispersionD3",
+        "Repulsion",
     ]
-    assert [term.kind for term in system.interaction_terms] == [
-        "es2",
-        "es3",
+    assert [
+        type(term.component).__name__ for term in system.interaction_terms
+    ] == [
+        "ES2",
+        "ES3",
     ]
     classical = dict(first.classical)
     assert classical["Halogen"].count_nonzero() == 0
@@ -178,15 +182,19 @@ def test_gfn2_public_vmap_preserves_aggregate_builtin_families() -> None:
     serial = [system.singlepoint(position) for position in positions]
 
     _assert_result_matches_serial(mapped, serial)
-    assert [term.kind for term in system.classical_terms] == [
-        "d4",
-        "repulsion",
+    assert [
+        type(term.component).__name__ for term in system.classical_terms
+    ] == [
+        "DispersionD4",
+        "Repulsion",
     ]
-    assert [term.kind for term in system.interaction_terms] == [
-        "es2",
-        "aes2",
-        "es3",
-        "d4sc",
+    assert [
+        type(term.component).__name__ for term in system.interaction_terms
+    ] == [
+        "ES2",
+        "AES2",
+        "ES3",
+        "DispersionD4SC",
     ]
     for _, contribution in mapped.classical:
         assert contribution.abs().sum() > 0
@@ -366,10 +374,12 @@ def test_gfn1_alpb_public_vmap_matches_serial_and_position_gradients() -> None:
     serial = [system.singlepoint(position) for position in positions]
 
     _assert_result_matches_serial(mapped, serial)
-    assert [term.kind for term in system.interaction_terms] == [
-        "es2",
-        "es3",
-        "generalized_born",
+    assert [
+        type(term.component).__name__ for term in system.interaction_terms
+    ] == [
+        "ES2",
+        "ES3",
+        "GeneralizedBorn",
     ]
     assert system.generalized_born_setup is not None
     without_solvation, _ = _model()

@@ -112,12 +112,11 @@ def test_single_system_node_ownership_and_packed_mode_rejection() -> None:
     ],
     ids=["gfn0", "gfn1", "gfn2"],
 )
-def test_classical_descriptors_drive_exact_evaluation(
-    monkeypatch: pytest.MonkeyPatch,
+def test_classical_terms_evaluate_through_their_components(
     method: object,
     method_label: int,
 ) -> None:
-    """Captured ordered descriptors evaluate built-ins without component hooks."""
+    """Classical terms keep their order and match the component energies."""
     numbers = torch.tensor([1, 1])
     positions = torch.tensor(
         [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], dtype=torch.float64
@@ -138,14 +137,6 @@ def test_classical_descriptors_drive_exact_evaluation(
     legacy = system.classicals.get_energy(
         positions, system.classical_cache, charge=charge
     )
-    for component in system.classicals.components:
-        monkeypatch.setattr(
-            type(component),
-            "get_energy",
-            lambda *args, **kwargs: pytest.fail(
-                "exact classical descriptor called component.get_energy"
-            ),
-        )
     actual = system.singlepoint(positions, chrg=charge)
     assert [label for label, _ in actual.classical] == list(legacy)
     for label, energy in actual.classical:

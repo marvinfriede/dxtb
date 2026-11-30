@@ -29,18 +29,14 @@ by flattening and unflattening the pair.
 
 from __future__ import annotations
 
-import torch
-from tad_mctc.tree import Node, child
+from tad_mctc.tree import Node
 
 from dxtb._src.typing import Any, Tensor
 
 from .classicals.base import Classical
 from .interactions.base import Interaction
 
-__all__ = [
-    "CustomClassicalCoreSetup",
-    "validate_custom_cache",
-]
+__all__ = ["validate_custom_cache"]
 
 
 def _is_valid_cache(value: Any) -> bool:
@@ -82,42 +78,3 @@ def validate_custom_cache(
             "ComponentCache), a tensor, None, or a list, tuple or dict of "
             f"them; got {type(cache).__name__}."
         )
-
-
-class CustomClassicalCoreSetup(Node):
-    """
-    A custom :class:`~dxtb.components.base.Classical` together with the
-    setup data its ``get_cache`` returned.
-
-    The setup data must be a :class:`~tad_mctc.tree.Node` (such as a
-    :class:`~dxtb.components.base.ClassicalCache`), a tensor, a container of
-    them, or ``None``.
-    """
-
-    component: Classical = child()
-    """The custom classical component."""
-
-    cache: Any = child(keep_dtype=True)
-    """
-    Setup data of the component for one System. Its floating-point dtype may
-    differ from the component's, so it is converted explicitly.
-    """
-
-    def _convert_child(
-        self,
-        name: str,
-        value: Any,
-        device: torch.device | str | None,
-        dtype: torch.dtype | None,
-    ) -> Any:
-        """Convert floating-point tensors inside ``cache`` during ``to()``."""
-        if name == "cache":
-            return super()._convert_child("component", value, device, dtype)
-        return super()._convert_child(name, value, device, dtype)
-
-    def evaluate_energy(self, positions: Tensor, charge: Tensor) -> Tensor:
-        """Evaluate the atom-resolved energy of the component."""
-        energy: Tensor = self.component.get_energy(
-            positions, self.cache, charge=charge
-        )
-        return energy

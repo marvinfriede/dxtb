@@ -34,10 +34,7 @@ from dxtb._src import xtb as _xtb
 from dxtb._src.components import classicals as _cls
 from dxtb._src.components.classicals import Classical, ClassicalList
 from dxtb._src.components.classicals.list import ClassicalListCache
-from dxtb._src.components.custom import (
-    CustomClassicalCoreSetup,
-    validate_custom_cache,
-)
+from dxtb._src.components.custom import validate_custom_cache
 from dxtb._src.components.interactions import (
     Interaction,
     InteractionList,
@@ -85,22 +82,22 @@ _METHOD_INT_LEVEL = {
     "gfn2": labels.INTLEVEL_QUADRUPOLE,
 }
 
-_INTERACTION_KINDS: dict[type, str] = {
-    _coul.ES2: "es2",
-    _coul.ES3: "es3",
-    _coul.AES2: "aes2",
-    DispersionD4SC: "d4sc",
-    GeneralizedBorn: "generalized_born",
-}
-
-_CLASSICAL_KINDS: dict[type, str] = {
-    _cls.DispersionD3: "d3",
-    _cls.Repulsion: "repulsion",
-    _cls.ShortRangeBond: "srb",
-    _cls.DispersionD4: "d4",
-    _cls.IES: "ies",
-    _cls.Halogen: "halogen",
-}
+# Built-in components, matched by exact type: a subclass is a custom component.
+_BUILTIN_INTERACTIONS = (
+    _coul.ES2,
+    _coul.ES3,
+    _coul.AES2,
+    DispersionD4SC,
+    GeneralizedBorn,
+)
+_BUILTIN_CLASSICALS = (
+    _cls.DispersionD3,
+    _cls.Repulsion,
+    _cls.ShortRangeBond,
+    _cls.DispersionD4,
+    _cls.IES,
+    _cls.Halogen,
+)
 
 
 def _required_int_level(inter: Interaction) -> int:
@@ -157,7 +154,6 @@ class ClassicalTermDescriptor(_TermNode):
 
     component: Classical = child()
     setup: Any = child(keep_dtype=True)
-    kind: str = context()
     label: str = context()
 
 
@@ -166,7 +162,6 @@ class InteractionTermDescriptor(_TermNode):
 
     component: Interaction = child()
     setup: Any = child(default=None, keep_dtype=True)
-    kind: str = context()
     label: str = context()
 
 
@@ -194,16 +189,16 @@ class _ModelSetupAdapter(nn.Module):
         return self._model.setup(numbers, batch_mode=batch_mode, dd=dd)
 
 
-def _cls_prop(kind: str, slot: int) -> property:
+def _cls_prop(cls: type, slot: int) -> property:
     def getter(self: System) -> Any:
-        return self._classical_pair(kind)[slot]
+        return self._classical_pair(cls)[slot]
 
     return property(getter)
 
 
-def _int_prop(kind: str, slot: int) -> property:
+def _int_prop(cls: type, slot: int) -> property:
     def getter(self: System) -> Any:
-        return self._interaction_pair(kind)[slot]
+        return self._interaction_pair(cls)[slot]
 
     return property(getter)
 
@@ -286,50 +281,46 @@ class System(Node):
     def classical_cache(self) -> ClassicalListCache:
         cache = ClassicalListCache()
         for t in self.classical_terms:
-            cache[t.label] = (
-                t.setup.cache
-                if isinstance(t.setup, CustomClassicalCoreSetup)
-                else t.setup
-            )
+            cache[t.label] = t.setup
         return cache
 
-    def _classical_pair(self, kind: str) -> tuple[Any, Any]:
+    def _classical_pair(self, cls: type) -> tuple[Any, Any]:
         return next(
             (
                 (t.component, t.setup)
                 for t in self.classical_terms
-                if t.kind == kind
+                if type(t.component) is cls
             ),
             (None, None),
         )
 
-    def _interaction_pair(self, kind: str) -> tuple[Any, Any]:
+    def _interaction_pair(self, cls: type) -> tuple[Any, Any]:
         return next(
             (
                 (t.component, t.setup)
                 for t in self.interaction_terms
-                if t.kind == kind
+                if type(t.component) is cls
             ),
             (None, None),
         )
 
-    repulsion_classical = _cls_prop("repulsion", 0)
-    repulsion_setup = _cls_prop("repulsion", 1)
-    srb_classical = _cls_prop("srb", 0)
-    srb_setup = _cls_prop("srb", 1)
-    d4_classical = _cls_prop("d4", 0)
-    d4_setup = _cls_prop("d4", 1)
-    ies_classical = _cls_prop("ies", 0)
-    ies_setup = _cls_prop("ies", 1)
-    halogen_classical = _cls_prop("halogen", 0)
-    halogen_setup = _cls_prop("halogen", 1)
+    repulsion_classical = _cls_prop(_cls.Repulsion, 0)
+    repulsion_setup = _cls_prop(_cls.Repulsion, 1)
+    srb_classical = _cls_prop(_cls.ShortRangeBond, 0)
+    srb_setup = _cls_prop(_cls.ShortRangeBond, 1)
+    d4_classical = _cls_prop(_cls.DispersionD4, 0)
+    d4_setup = _cls_prop(_cls.DispersionD4, 1)
+    ies_classical = _cls_prop(_cls.IES, 0)
+    ies_setup = _cls_prop(_cls.IES, 1)
+    halogen_classical = _cls_prop(_cls.Halogen, 0)
+    halogen_setup = _cls_prop(_cls.Halogen, 1)
 
     @property
     def d3_setups(self) -> tuple[tuple[Any, Any], ...]:
         return tuple(
             (t.component, t.setup)
             for t in self.classical_terms
-            if t.kind == "d3"
+            if type(t.component) is _cls.DispersionD3
         )
 
     @property
@@ -337,23 +328,23 @@ class System(Node):
         pairs = self.d3_setups
         return pairs[0][1] if len(pairs) == 1 else None
 
-    es2_interaction = _int_prop("es2", 0)
-    es2_setup = _int_prop("es2", 1)
-    es3_interaction = _int_prop("es3", 0)
-    es3_setup = _int_prop("es3", 1)
-    aes2_interaction = _int_prop("aes2", 0)
-    aes2_setup = _int_prop("aes2", 1)
-    d4sc_interaction = _int_prop("d4sc", 0)
-    d4sc_setup = _int_prop("d4sc", 1)
-    generalized_born_interaction = _int_prop("generalized_born", 0)
-    generalized_born_setup = _int_prop("generalized_born", 1)
+    es2_interaction = _int_prop(_coul.ES2, 0)
+    es2_setup = _int_prop(_coul.ES2, 1)
+    es3_interaction = _int_prop(_coul.ES3, 0)
+    es3_setup = _int_prop(_coul.ES3, 1)
+    aes2_interaction = _int_prop(_coul.AES2, 0)
+    aes2_setup = _int_prop(_coul.AES2, 1)
+    d4sc_interaction = _int_prop(DispersionD4SC, 0)
+    d4sc_setup = _int_prop(DispersionD4SC, 1)
+    generalized_born_interaction = _int_prop(GeneralizedBorn, 0)
+    generalized_born_setup = _int_prop(GeneralizedBorn, 1)
 
     def interaction_setup(self, component: Interaction) -> Any:
         return next(
             (
                 t.setup
                 for t in self.interaction_terms
-                if t.component is component and t.kind != "custom"
+                if t.component is component
             ),
             None,
         )
@@ -663,10 +654,9 @@ class Model:
                 component=i,
                 setup=(
                     i.get_setup(numbers, ihelp)
-                    if type(i) in _INTERACTION_KINDS
+                    if type(i) in _BUILTIN_INTERACTIONS
                     else None
                 ),
-                kind=_INTERACTION_KINDS.get(type(i), "custom"),
                 label=i.label,
             )
             for i in ic
@@ -688,7 +678,9 @@ class Model:
                 )
             seen[comp.label] = comp
         # Every built-in classical except D3 has one setup per System.
-        singletons = (t for t in _CLASSICAL_KINDS if t is not _cls.DispersionD3)
+        singletons = (
+            t for t in _BUILTIN_CLASSICALS if t is not _cls.DispersionD3
+        )
         for cls_type in singletons:
             if sum(type(c) is cls_type for c in classicals.components) > 1:
                 raise ValueError(
@@ -698,25 +690,19 @@ class Model:
         cls_terms: list[ClassicalTermDescriptor] = []
         for comp in classicals.components:
             timer.start(comp.label, parent_uid="Classicals")
-            raw_s = comp.get_cache(numbers, ihelp)
-            c_kind = _CLASSICAL_KINDS.get(type(comp))
-            if c_kind is not None:
-                c_setup = raw_s
-            else:
-                validate_custom_cache(comp, raw_s)
-                c_setup = CustomClassicalCoreSetup(
-                    component=comp, cache=raw_s
-                ).to(**rdd)
-                c_kind = "custom"
-            timer.stop(comp.label)
-            cls_terms.append(
-                ClassicalTermDescriptor(
-                    component=comp,
-                    setup=c_setup,
-                    kind=c_kind,
-                    label=comp.label,
-                )
+            setup = comp.get_cache(numbers, ihelp)
+            custom = type(comp) not in _BUILTIN_CLASSICALS
+            if custom:
+                validate_custom_cache(comp, setup)
+            term = ClassicalTermDescriptor(
+                component=comp, setup=setup, label=comp.label
             )
+            if custom:
+                # The setup of a custom classical may hold tensors of another
+                # dtype or device; convert them like the component.
+                term = term.to(**rdd)
+            timer.stop(comp.label)
+            cls_terms.append(term)
         OutputHandler.write_stdout("done", v=4)
 
         OutputHandler.write_stdout_nf(" - Integrals         ... ", v=4)

@@ -127,15 +127,19 @@ def test_gfn2_public_forward_and_mapped_derivatives(
     mapped = torch.func.vmap(system.singlepoint, in_dims=(0,))(positions)
     serial = [system.singlepoint(position) for position in positions]
     _assert_result_tree_matches(mapped, serial)
-    assert tuple(term.kind for term in system.classical_terms) == (
-        "d4",
-        "repulsion",
+    assert tuple(
+        type(term.component).__name__ for term in system.classical_terms
+    ) == (
+        "DispersionD4",
+        "Repulsion",
     )
-    assert tuple(term.kind for term in system.interaction_terms) == (
-        "es2",
-        "aes2",
-        "es3",
-        "d4sc",
+    assert tuple(
+        type(term.component).__name__ for term in system.interaction_terms
+    ) == (
+        "ES2",
+        "AES2",
+        "ES3",
+        "DispersionD4SC",
     )
 
     def energy(geometry: torch.Tensor) -> torch.Tensor:

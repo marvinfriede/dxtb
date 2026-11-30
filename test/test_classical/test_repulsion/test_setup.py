@@ -28,7 +28,6 @@ from torch.utils import _pytree
 
 from dxtb import GFN1_XTB, GFN2_XTB, Calculator, ParamModule
 from dxtb._src.calculators.model import Model
-from dxtb._src.calculators.singlepoint import _evaluate_classical_descriptor
 from dxtb._src.components.classicals import (
     Repulsion,
     RepulsionSetup,
@@ -106,7 +105,7 @@ def test_core_repulsion_transforms_and_legacy_parity() -> None:
     repulsion = system.repulsion_classical
     assert core is not None and repulsion is not None
     descriptor = next(
-        term for term in system.classical_terms if term.kind == "repulsion"
+        term for term in system.classical_terms if term.component is repulsion
     )
     charge = torch.zeros(1, dtype=positions.dtype, device=positions.device)
     direction = torch.arange(
@@ -124,8 +123,8 @@ def test_core_repulsion_transforms_and_legacy_parity() -> None:
     )[0]
 
     pos_desc = positions.clone().requires_grad_(True)
-    desc_energy = _evaluate_classical_descriptor(
-        descriptor, pos_desc, charge
+    desc_energy = descriptor.component.get_energy(
+        pos_desc, descriptor.setup, charge=charge
     ).sum()
     desc_pos_grad, desc_par_grad = torch.autograd.grad(
         desc_energy, (pos_desc, parameter), create_graph=True
