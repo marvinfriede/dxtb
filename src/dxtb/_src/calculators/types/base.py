@@ -387,8 +387,17 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
             raise DtypeError(
                 f"Only '{self.allowed_dtypes}' allowed (got '{dtype}')."
             )
+        if self.device.type == "meta":
+            plan = self._plan.to(dtype=dtype)
+            sig = self._plan_sig
+        else:
+            plan = self._plan.rebuild(
+                self.model, {"device": self.device, "dtype": dtype}
+            )
+            sig = self._param_sig()
+        self._plan = plan
+        self._plan_sig = sig
         self.override_dtype(dtype)
-        self._refresh_plan()
         return self
 
     @override
@@ -413,15 +422,22 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
                 f"Only '{self.allowed_dtypes}' allowed (got '{dt}')."
             )
 
+        if dt == self.dtype or dev.type == "meta":
+            plan = self._plan.to(device=dev, dtype=dt)
+            sig = self._plan_sig
+        else:
+            plan = self._plan.rebuild(self.model, {"device": dev, "dtype": dt})
+            sig = self._param_sig()
+
         obj = self.__class__.__new__(self.__class__)
         obj.override_device(dev)
         obj.override_dtype(dt)
         obj.model = self.model
-        obj._plan = self._plan.rebuild(self.model, obj.dd)
-        obj.numbers = obj._plan.numbers
+        obj._plan = plan
+        obj.numbers = plan.numbers
         obj.opts = self.opts
         obj._ncalcs = self._ncalcs
-        obj._plan_sig = obj._param_sig()
+        obj._plan_sig = sig
         return obj
 
     def __str__(self) -> str:  # pragma: no cover

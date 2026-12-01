@@ -183,13 +183,10 @@ def _solve_noniterative(inputs: SCFInputs, *, eager: bool = True) -> SCFResult:
     b, dev = inputs.numbers.shape[:-1], inputs.numbers.device
     conv = torch.ones(b, dtype=torch.bool, device=dev)
     if step.fermi_status is not None:
-        raw = unwrap_functorch_tensor(
-            fermi_failure_code(step.fermi_status, like=conv), allow_vmap=eager
-        )
-        if raw is not None and raw.device.type != "meta":
-            with disable_functorch():
-                if bool((raw != FERMI_FAILURE_NONE).any()):
-                    _raise_failure_code(raw)
+        code = fermi_failure_code(step.fermi_status, like=conv)
+        if eager:
+            _check_mask(None, "", code)
+        conv = conv & (code == FERMI_FAILURE_NONE)
     ch = step.charges
     assert ch.mono is not None
     pot = Potential(
@@ -377,7 +374,7 @@ def solve_primal_scf(
 ) -> tuple[SCFInputs, SCFStep, Potential]:
     """Converge, polish, and validate a detached primal SCF fixed point."""
     _check_scf_cfg(config)
-    n0, occ, nel = get_refocc(refocc, chrg, spin, ihelp, validate_spin=eager)
+    n0, occ, nel = get_refocc(refocc, chrg, spin, ihelp, validate_spin=True)
     inputs = setup_scf_inputs(
         numbers, integrals, n0, occ, nel, entries, ihelp, config
     )
@@ -462,7 +459,13 @@ def solve(
         Eager SCF did not converge and ``config.force_convergence`` is set.
     """
     _check_scf_cfg(config)
-    n0, occ, nel = get_refocc(refocc, chrg, spin, ihelp, validate_spin=True)
+    check_spin = eager or (
+        not config.requires_iterations
+        and unwrap_functorch_tensor(chrg, allow_vmap=False) is not None
+    )
+    n0, occ, nel = get_refocc(
+        refocc, chrg, spin, ihelp, validate_spin=check_spin
+    )
     inputs = setup_scf_inputs(
         numbers, integrals, n0, occ, nel, entries, ihelp, config
     )

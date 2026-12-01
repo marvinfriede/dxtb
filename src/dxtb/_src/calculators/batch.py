@@ -107,18 +107,45 @@ class BatchPlan:
                 out[li] = g.system
         return tuple(s for s in out if s is not None)
 
-    def rebuild(self, model: Model, dd: DD) -> BatchPlan:
-        """Set up all groups again from ``model`` on ``dd``."""
-        dev = dd.get("device") or model.par.device
+    def to(
+        self,
+        device: torch.device | str | None = None,
+        dtype: torch.dtype | None = None,
+    ) -> BatchPlan:
+        """Convert all group systems and index tensors to ``device`` / ``dtype``."""
+        dev = None if device is None else normalize_device(device)
         gs = tuple(
             replace(
                 g,
-                system=model.setup(g.system.numbers.to(dev), dd=dd),
-                index_tensor=g.index_tensor.to(dev),
+                system=g.system.to(device=dev, dtype=dtype),
+                index_tensor=(
+                    g.index_tensor if dev is None else g.index_tensor.to(dev)
+                ),
             )
             for g in self.groups
         )
-        return BatchPlan(self.numbers.to(dev), self.batch_mode, gs, self.nats)
+        nums = self.numbers if dev is None else self.numbers.to(dev)
+        return BatchPlan(nums, self.batch_mode, gs, self.nats)
+
+    def rebuild(self, model: Model, dd: DD) -> BatchPlan:
+        """Set up all groups again from ``model`` on ``dd``."""
+        par_dev = model.par.device
+        raw_dev = dd.get("device")
+        t_dev = par_dev if raw_dev is None else normalize_device(raw_dev)
+        sdd: DD = {
+            "device": par_dev,
+            "dtype": dd.get("dtype") or model.par.dtype,
+        }
+        gs = tuple(
+            replace(
+                g,
+                system=model.setup(g.system.numbers.to(par_dev), dd=sdd),
+                index_tensor=g.index_tensor.to(t_dev),
+            )
+            for g in self.groups
+        )
+        plan = BatchPlan(self.numbers.to(t_dev), self.batch_mode, gs, self.nats)
+        return plan if t_dev == par_dev else plan.to(device=t_dev)
 
 
 def build_batch_plan(

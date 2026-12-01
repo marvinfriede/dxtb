@@ -82,15 +82,11 @@ Scalar = Tensor | float | int
 
 
 def _f0(pos: Tensor, field: Tensor | None) -> Tensor:
-    return (
-        pos.new_zeros((3,))
-        if field is None
-        else field.to(pos.device, pos.dtype)
-    )
+    return pos.new_zeros((3,)) if field is None else field
 
 
 def _g0(pos: Tensor, fg: Tensor | None) -> Tensor:
-    return pos.new_zeros((3, 3)) if fg is None else fg.to(pos.device, pos.dtype)
+    return pos.new_zeros((3, 3)) if fg is None else fg
 
 
 def system_energy(

@@ -101,3 +101,72 @@ def test_change_type_after_energy(int_driver: str) -> None:
     assert setup.backend.alphas[0].dtype == torch.float32
 
     timer.reset()
+
+
+@pytest.mark.parametrize(
+    "numbers",
+    [torch.tensor([1, 1]), torch.tensor([[1, 1], [1, 1]])],
+    ids=["1d", "2d"],
+)
+def test_to_meta_and_cross_device_rebuild(numbers: torch.Tensor) -> None:
+    """Converting to meta and cross-device BatchPlan.rebuild succeed."""
+    calc = Calculator(
+        numbers,
+        GFN1_XTB,
+        dtype=torch.float64,
+        opts={"int_driver": labels.INTDRIVER_PYTORCH, "verbosity": 0},
+    )
+
+    moved = calc.to(device=torch.device("meta"))
+    assert moved.device.type == "meta"
+    assert moved.dtype == torch.float64
+    assert moved.numbers.device.type == "meta"
+    assert moved.plan.groups[0].system.device.type == "meta"
+    assert moved.plan.groups[0].index_tensor.device.type == "meta"
+
+    moved32 = calc.to(device=torch.device("meta"), dtype=torch.float32)
+    assert moved32.device.type == "meta"
+    assert moved32.dtype == torch.float32
+    assert moved32.plan.groups[0].system.dtype == torch.float32
+
+    rebuilt = calc.plan.rebuild(
+        calc.model, {"device": torch.device("meta"), "dtype": torch.float32}
+    )
+    assert rebuilt.numbers.device.type == "meta"
+    assert rebuilt.groups[0].system.device.type == "meta"
+    assert rebuilt.groups[0].system.dtype == torch.float32
+    assert rebuilt.groups[0].index_tensor.device.type == "meta"
+
+
+def test_type_exception_safe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failing Calculator.type keeps dtype and plan intact so retries run."""
+    from dxtb._src.calculators.batch import BatchPlan
+
+    calc = Calculator(
+        torch.tensor([1, 1]),
+        GFN1_XTB,
+        dtype=torch.float64,
+        opts={"int_driver": labels.INTDRIVER_PYTORCH, "verbosity": 0},
+    )
+    orig_rebuild = BatchPlan.rebuild
+    calls = 0
+
+    def flaky_rebuild(self: BatchPlan, model, dd):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("injected rebuild failure")
+        return orig_rebuild(self, model, dd)
+
+    monkeypatch.setattr(BatchPlan, "rebuild", flaky_rebuild)
+
+    with pytest.raises(RuntimeError, match="injected rebuild failure"):
+        calc.type(torch.float32)
+
+    assert calc.dtype == torch.float64
+    assert calc.plan.groups[0].system.dtype == torch.float64
+
+    calc.type(torch.float32)
+    assert calls == 2
+    assert calc.dtype == torch.float32
+    assert calc.plan.groups[0].system.dtype == torch.float32

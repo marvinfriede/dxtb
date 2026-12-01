@@ -28,6 +28,7 @@ import contextlib
 from collections.abc import Callable
 
 import torch
+from tad_mctc.exceptions import DeviceError, DtypeError
 
 from dxtb import OutputHandler, timer
 from dxtb._src.calculators.batch import evaluate_batch
@@ -47,6 +48,33 @@ from .energy import (
 __all__ = ["AutogradCalculator"]
 
 Scalar = Tensor | float | int
+
+
+def _check_real_tensor(
+    name: str,
+    val: Any,
+    dev: torch.device,
+    dt: torch.dtype,
+    *,
+    optional: bool = False,
+) -> None:
+    if optional and val is None:
+        return
+    if not isinstance(val, Tensor):
+        exp = "Tensor or None" if optional else "torch.Tensor"
+        raise TypeError(f"{name} must be a {exp}, not {type(val).__name__}.")
+    if val.dtype is torch.bool or val.is_complex():
+        raise TypeError(
+            f"{name} must be a real floating tensor, got '{val.dtype}'."
+        )
+    if val.device != dev:
+        raise DeviceError(
+            f"Device mismatch: expected '{dev}', got '{val.device}' for {name}."
+        )
+    if val.dtype != dt:
+        raise DtypeError(
+            f"Dtype mismatch: expected '{dt}', got '{val.dtype}' for {name}."
+        )
 
 
 def _require_field_grad(field_grad: Any) -> None:
@@ -89,6 +117,13 @@ class AutogradCalculator(EnergyCalculator):
         graph: bool = True,
         kw: dict[str, Any] | None = None,
     ) -> Tensor:
+        _check_real_tensor("positions", pos, self.device, self.dtype)
+        _check_real_tensor(
+            "field", field, self.device, self.dtype, optional=True
+        )
+        _check_real_tensor(
+            "field_grad", fgrad, self.device, self.dtype, optional=True
+        )
         old = timer.cuda_sync
         if kw and "cuda_sync_in_scf" in kw:
             timer.cuda_sync = bool(kw["cuda_sync_in_scf"])

@@ -1017,3 +1017,55 @@ def test_padding_energy_is_ignored(pad: float):
     focc = filling.get_fermi_occupation(nab, emo, kt, mask=mask)
     assert torch.equal(focc, ref)
     assert (focc[..., -1] == 0.0).all()
+
+
+@pytest.mark.parametrize(
+    ("in_dims", "nel_vals", "uhf_vals", "expected_msg"),
+    [
+        (
+            (0, 1),
+            [[2.0], [2.0], [2.0]],
+            [[0.0, 1.0, 0.0]],
+            r"Odd \(even\) number of unpaired electrons \(tensor\(\[1\.\].*\)\) "
+            r"but even \(odd\) number of electrons \(tensor\(\[2\.\].*\)\)",
+        ),
+        (
+            (1, None),
+            [[2.0, 3.0, 2.0]],
+            [0.0],
+            r"Odd \(even\) number of unpaired electrons \(tensor\(\[0\.\].*\)\) "
+            r"but even \(odd\) number of electrons \(tensor\(\[3\.\].*\)\)",
+        ),
+        (
+            (1, 1),
+            [[2.0, 4.0], [2.0, 6.0]],
+            [[0.0, 0.0], [0.0, 1.0]],
+            r"Odd \(even\) number of unpaired electrons \(tensor\(\[1\.\].*\)\) "
+            r"but even \(odd\) number of electrons \(tensor\(\[6\.\].*\)\)",
+        ),
+        (
+            (0, 1),
+            [[2.0], [2.0]],
+            [[1.0, 4.0]],
+            r"Number of unpaired electrons \(tensor\(\[4\.\].*\)\) "
+            r"larger than number of electrons \(tensor\(\[2\.\].*\)\)",
+        ),
+    ],
+    ids=["bdim-0-1", "bdim-1-none", "bdim-1-1", "too-many-priority"],
+)
+def test_vmap_spin_validation_nondefault_in_dims(
+    in_dims: tuple[int | None, int | None],
+    nel_vals: list[Any],
+    uhf_vals: list[Any],
+    expected_msg: str,
+) -> None:
+    """Spin validation under vmap aligns batch dimensions before raising."""
+    dd: DD = {"device": DEVICE, "dtype": torch.double}
+    nel = torch.tensor(nel_vals, **dd)
+    uhf = torch.tensor(uhf_vals, **dd)
+
+    mapped_occ = torch.func.vmap(
+        filling.get_alpha_beta_occupation, in_dims=in_dims
+    )
+    with pytest.raises(ValueError, match=expected_msg):
+        mapped_occ(nel, uhf)

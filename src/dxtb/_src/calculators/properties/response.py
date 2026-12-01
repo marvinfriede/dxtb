@@ -90,19 +90,11 @@ _ORDER3_ATOL = 1.0e-11
 
 
 def _f0(pos: Tensor, field: Tensor | None) -> Tensor:
-    return (
-        pos.new_zeros((3,))
-        if field is None
-        else field.to(device=pos.device, dtype=pos.dtype)
-    )
+    return pos.new_zeros((3,)) if field is None else field
 
 
 def _g0(pos: Tensor, field_grad: Tensor | None) -> Tensor:
-    return (
-        pos.new_zeros((3, 3))
-        if field_grad is None
-        else field_grad.to(device=pos.device, dtype=pos.dtype)
-    )
+    return pos.new_zeros((3, 3)) if field_grad is None else field_grad
 
 
 @dataclass(frozen=True)

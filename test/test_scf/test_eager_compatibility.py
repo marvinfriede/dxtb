@@ -19,11 +19,22 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from unittest.mock import patch
 
 import pytest
 import torch
 
-from dxtb import GFN1_XTB, GFN2_XTB, OutputHandler
+from dxtb import (
+    GFN0_XTB,
+    GFN1_XTB,
+    GFN2_XTB,
+    Calculator,
+    OutputHandler,
+    ParamModule,
+    labels,
+)
+from dxtb._src.calculators.model import Model
+from dxtb._src.calculators.properties.functional import system_energy
 from dxtb._src.components.interactions.field.efield import ElectricField
 from dxtb._src.scf.data import InteractionEntry
 from dxtb._src.scf.iterator import solve
@@ -31,7 +42,7 @@ from dxtb._src.typing.exceptions import (
     SCFConvergenceError,
     SCFConvergenceWarning,
 )
-from dxtb.config import ConfigFermi, ConfigSCF
+from dxtb.config import Config, ConfigFermi, ConfigSCF
 
 from ..utils import scf_options
 from .test_map import _prepare_case
@@ -193,3 +204,86 @@ def test_eager_solve_and_fixed_trip_match_at_convergence(
     torch.testing.assert_close(
         eager.density, fixed.density, rtol=0.0, atol=1.0e-12
     )
+
+
+def test_iterative_eager_false_skips_spin_host_sync() -> None:
+    """Iterative eager=False paths execute zero host spin-validation syncs."""
+    dtype = torch.float64
+    numbers = torch.tensor([1, 1], dtype=torch.int64)
+    pos = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], dtype=dtype)
+    pos2 = torch.stack((pos, pos * 1.05))
+    cfg = Config.create(
+        method=labels.GFN1_XTB, int_driver=labels.INTDRIVER_PYTORCH
+    )
+    sys = Model(par=ParamModule(GFN1_XTB, dtype=dtype), config=cfg).setup(
+        numbers
+    )
+
+    mapped_sp = torch.func.vmap(sys.singlepoint, in_dims=(0, None, None))
+    grad_e = torch.func.grad(system_energy, argnums=1)
+    jac_e = torch.func.jacrev(system_energy, argnums=1)
+
+    with patch(
+        "dxtb._src.wavefunction.filling._check_spin",
+        side_effect=AssertionError("unexpected host spin sync"),
+    ):
+        assert bool(sys.singlepoint(pos, 0.0, 0.0).converged)
+        assert bool(mapped_sp(pos2, 0.0, 0.0).converged.all())
+        assert torch.isfinite(grad_e(sys, pos, 0.0, 0.0)).all()
+        assert torch.isfinite(jac_e(sys, pos, 0.0, 0.0)).all()
+
+
+@pytest.mark.parametrize("prop", ["forces", "hessian", "dipole"])
+@pytest.mark.parametrize("spin", [1.0, 20.0])
+def test_vmap_fast_response_validates_spin(prop: str, spin: float) -> None:
+    """Homogeneous 2D vmap fast-response properties reject invalid spin."""
+    dtype = torch.float64
+    numbers = torch.tensor([[1, 1], [1, 1]], dtype=torch.int64)
+    pos1 = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], dtype=dtype)
+    pos2 = torch.stack((pos1, pos1 * 1.05))
+    calc = Calculator(
+        numbers,
+        GFN2_XTB,
+        dtype=dtype,
+        opts={"verbosity": 0, "int_driver": labels.INTDRIVER_PYTORCH},
+    )
+
+    with pytest.raises(ValueError, match="unpaired electrons"):
+        getattr(calc, prop)(pos2, spin=spin)
+
+
+def test_gfn0_fermi_failure_eager_raises_and_non_eager_matches_vmap() -> None:
+    """GFN0 eager=False matches vmap on Fermi failure while eager=True raises."""
+    dtype = torch.float64
+    nums = torch.tensor([1, 1], dtype=torch.int64)
+    nums2 = torch.stack((nums, nums))
+    pos1 = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], dtype=dtype)
+    pos2 = torch.stack((pos1, pos1 * 1.05))
+    opts = {
+        "verbosity": 0,
+        "int_driver": labels.INTDRIVER_PYTORCH,
+        "int_level": labels.INTLEVEL_HCORE,
+        "fermi_etemp": 300.0,
+    }
+
+    cfg = Config.create(
+        method=labels.GFN0_XTB,
+        int_driver=labels.INTDRIVER_PYTORCH,
+        int_level=labels.INTLEVEL_HCORE,
+        fermi_etemp=300.0,
+    )
+    sys = Model(par=ParamModule(GFN0_XTB, dtype=dtype), config=cfg).setup(nums)
+    mapped_sp = torch.func.vmap(sys.singlepoint, in_dims=(0, None))
+
+    r1 = sys.singlepoint(pos1, chrg=-6.5)
+    r2 = mapped_sp(pos2, -6.5)
+    assert not bool(r1.converged)
+    assert torch.equal(r2.converged, torch.tensor([False, False]))
+    torch.testing.assert_close(r2.energy[0], r1.energy)
+
+    calc1 = Calculator(nums, GFN0_XTB, dtype=dtype, opts=opts)
+    calc2 = Calculator(nums2, GFN0_XTB, dtype=dtype, opts=opts)
+    with pytest.raises(ValueError, match="exceeds the number of orbitals"):
+        calc1.singlepoint(pos1, chrg=-6.5)
+    with pytest.raises(ValueError, match="exceeds the number of orbitals"):
+        calc2.singlepoint(pos2, chrg=-6.5)
