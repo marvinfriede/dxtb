@@ -33,23 +33,16 @@ from .converger import (
     simple_mix,
 )
 from .data import (
-    ChargeLayout,
     Charges,
     FermiSettings,
     InteractionEntry,
+    MultipoleLayout,
     Potential,
-    PotentialLayout,
     SCFInputs,
     SCFResult,
     SCFStep,
-    mask_packed_rows,
-    pack_charges,
-    pack_potential,
-    potential_layout,
-    restore_layout_padding,
+    mask_multipole_vector,
     setup_scf_inputs,
-    unpack_charges,
-    unpack_potential,
 )
 from .guess import get_guess
 from .iterator import (

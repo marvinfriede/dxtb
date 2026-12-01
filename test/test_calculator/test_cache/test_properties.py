@@ -22,7 +22,7 @@ import pytest
 import torch
 
 from dxtb import GFN1_XTB, Calculator
-from dxtb._src.calculators.result import ChargeResult, PotentialResult
+from dxtb._src.calculators.result import Charges, Potential
 from dxtb._src.typing import Tensor
 from dxtb.calculators import AutogradCalculator
 
@@ -117,10 +117,10 @@ def test_calculate_returns_requested_values() -> None:
     values = calc.calculate(["energy", "charges"], positions)
     assert set(values) == {"energy", "charges"}
     assert isinstance(values["energy"], Tensor)
-    assert isinstance(values["charges"], ChargeResult)
+    assert isinstance(values["charges"], Charges)
     assert calc._ncalcs == before + 1
     potential = calc.get_property("potential", positions)
-    assert isinstance(potential, PotentialResult)
+    assert isinstance(potential, Potential)
     assert calc._ncalcs == before + 2
 
 
@@ -178,7 +178,9 @@ def test_removed_store_options_raise(option: str) -> None:
     calc = Calculator(
         numbers, GFN1_XTB, opts={"verbosity": 0}, dtype=positions.dtype
     )
-    with pytest.raises(TypeError, match=f"unexpected keyword argument '{option}'"):
+    with pytest.raises(
+        TypeError, match=f"unexpected keyword argument '{option}'"
+    ):
         calc.energy(positions, **{option: True})
 
 

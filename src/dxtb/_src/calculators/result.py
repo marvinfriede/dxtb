@@ -18,42 +18,24 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, fields
 
+from tad_mctc.tree import Node, child
 from torch.utils import _pytree
 
 from dxtb import OutputHandler
+from dxtb._src.components.interactions import Charges, Potential
 from dxtb._src.integral.container import IntegralMatrices
 from dxtb._src.typing import Any, Tensor
 
-__all__ = ["ChargeResult", "Multipoles", "PotentialResult", "Result"]
+__all__ = ["Charges", "Multipoles", "Potential", "Result"]
 
 
-@dataclass(frozen=True, eq=False)
-class ChargeResult:
-    """Immutable charge tensors returned by a calculation."""
-
-    mono: Tensor
-    dipole: Tensor | None = None
-    quadrupole: Tensor | None = None
-
-
-@dataclass(frozen=True, eq=False)
-class PotentialResult:
-    """Immutable potential tensors returned by a calculation."""
-
-    mono: Tensor | None = None
-    dipole: Tensor | None = None
-    quadrupole: Tensor | None = None
-
-
-@dataclass(frozen=True, eq=False)
-class Multipoles:
+class Multipoles(Node):
     """Immutable dipole and quadrupole charge outputs."""
 
-    dipole: Tensor | None = None
-    quadrupole: Tensor | None = None
+    dipole: Tensor | None = child(default=None)
+    quadrupole: Tensor | None = child(default=None)
 
 
 @dataclass(frozen=True, eq=False)
@@ -65,12 +47,12 @@ class Result:
     classical: tuple[tuple[str, Tensor], ...]
     fenergy: Tensor | None
     iterations: Tensor
-    charges: ChargeResult | None = None
+    charges: Charges | None = None
     density: Tensor | None = None
     coefficients: Tensor | None = None
     emo: Tensor | None = None
     occupation: Tensor | None = None
-    potential: PotentialResult | None = None
+    potential: Potential | None = None
     hamiltonian: Tensor | None = None
     overlap: Tensor | None = None
     hcore: Tensor | None = None
@@ -96,13 +78,27 @@ class Result:
         ch = (
             None
             if charges is None
-            else ChargeResult(charges.mono, charges.dipole, charges.quad)
+            else (
+                charges
+                if isinstance(charges, Charges)
+                else Charges(
+                    mono=charges.mono,
+                    dipole=charges.dipole,
+                    quadrupole=charges.quadrupole,
+                )
+            )
         )
         pt = (
             None
             if potential is None
-            else PotentialResult(
-                potential.mono, potential.dipole, potential.quad
+            else (
+                potential
+                if isinstance(potential, Potential)
+                else Potential(
+                    mono=potential.mono,
+                    dipole=potential.dipole,
+                    quadrupole=potential.quadrupole,
+                )
             )
         )
         return cls(
@@ -122,7 +118,9 @@ class Result:
         return (
             None
             if self.charges is None
-            else Multipoles(self.charges.dipole, self.charges.quadrupole)
+            else Multipoles(
+                dipole=self.charges.dipole, quadrupole=self.charges.quadrupole
+            )
         )
 
     @property
@@ -184,38 +182,6 @@ class Result:
             v=v,
             precision=precision,
         )
-
-
-def _flatten_opt_dc(val: object) -> tuple[list[object], tuple[str, ...]]:
-    names = tuple(f.name for f in fields(val) if getattr(val, f.name) is not None)  # type: ignore[arg-type]
-    return [getattr(val, n) for n in names], names
-
-
-def _flatten_opt_dc_keys(
-    val: object,
-) -> tuple[list[tuple[_pytree.KeyEntry, object]], tuple[str, ...]]:
-    ch, names = _flatten_opt_dc(val)
-    return [(_pytree.GetAttrKey(n), c) for n, c in zip(names, ch)], names
-
-
-def _make_unflatten_opt_dc(
-    cls: type,
-) -> Callable[[object, tuple[str, ...]], object]:
-    def unflatten(children: object, active_names: tuple[str, ...]) -> object:
-        vals = {f.name: None for f in fields(cls)}
-        vals.update(zip(active_names, children))  # type: ignore[arg-type]
-        return cls(**vals)
-
-    return unflatten
-
-
-for _dc_type in (ChargeResult, PotentialResult, Multipoles):
-    _pytree.register_pytree_node(
-        _dc_type,
-        _flatten_opt_dc,
-        _make_unflatten_opt_dc(_dc_type),
-        flatten_with_keys_fn=_flatten_opt_dc_keys,
-    )
 
 
 def _flatten_result(

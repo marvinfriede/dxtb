@@ -32,7 +32,7 @@ from dxtb._src.calculators.properties.vibration import (
     RamanResult,
     VibResult,
 )
-from dxtb._src.calculators.result import ChargeResult, PotentialResult
+from dxtb._src.calculators.result import Charges, Potential
 from dxtb._src.constants import defaults
 from dxtb._src.typing import Any, Tensor
 
@@ -88,13 +88,7 @@ class GetPropertiesMixin(ABC):
         spin: Tensor | float | int | None = defaults.SPIN,
         **kwargs: Any,
     ) -> (
-        Tensor
-        | ChargeResult
-        | PotentialResult
-        | VibResult
-        | IRResult
-        | RamanResult
-        | None
+        Tensor | Charges | Potential | VibResult | IRResult | RamanResult | None
     ):
         """
         Get the named property.
@@ -112,7 +106,7 @@ class GetPropertiesMixin(ABC):
 
         Returns
         -------
-        Tensor | ChargeResult | PotentialResult | VibResult | IRResult | RamanResult | None
+        Tensor | Charges | Potential | VibResult | IRResult | RamanResult | None
             The requested value from the current calculation.
         """
 
@@ -256,7 +250,7 @@ class GetPropertiesMixin(ABC):
         prop = self.get_property(
             "charges", positions, chrg=chrg, spin=spin, **kwargs
         )
-        assert isinstance(prop, ChargeResult)
+        assert isinstance(prop, Charges) and prop.mono is not None
         return prop.mono
 
     get_mulliken_charges = get_charges

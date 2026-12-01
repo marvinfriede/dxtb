@@ -66,11 +66,8 @@ from dxtb._src.scf.response import (
     delta_fock_batch,
     entries_potential_flat,
     multipole_dims,
-    pack_multipoles,
     solve_lu_cpscf,
     solve_second_order_cpscf,
-    unpack_multipoles_to_charges,
-    unpack_multipoles_to_potential,
 )
 from dxtb._src.scf.spectral import stop_gradient
 from dxtb._src.typing import Tensor
@@ -238,12 +235,9 @@ def _solve_primal_state(
         )
 
         assert step.charges.mono is not None and final_pot.mono is not None
-        q_flat = pack_multipoles(
-            step.charges.mono, step.charges.dipole, step.charges.quad, inputs0
-        )
-        v_flat = pack_multipoles(
-            final_pot.mono, final_pot.dipole, final_pot.quad, inputs0
-        )
+        lay0 = inputs0.charge_layout
+        q_flat = step.charges.pack(lay0, weighted=False, fill_missing=True)
+        v_flat = final_pot.pack(lay0, weighted=False, fill_missing=True)
         occ_tot = step.occupation.sum(dim=-2)
         w_raw = (
             step.coefficients * (occ_tot * step.emo).unsqueeze(-2)
@@ -256,7 +250,7 @@ def _solve_primal_state(
             mats0=mats0,
             inputs0=inputs0,
             step=step,
-            pot=unpack_multipoles_to_potential(v_flat, inputs0),
+            pot=Potential.unpack(v_flat, lay0, weighted=False),
             q_flat=q_flat,
             v_flat=v_flat,
             occ_tot=occ_tot,
@@ -617,8 +611,9 @@ def _dipole_deriv_surrogate_vec(
     pot_r = accumulate_interaction_potentials(
         entries, st.step.charges, sys.ihelp
     )
-    assert pot_r.mono is not None
-    v_r_flat = pack_multipoles(pot_r.mono, pot_r.dipole, pot_r.quad, st.inputs0)
+    v_r_flat = pot_r.pack(
+        st.inputs0.charge_layout, weighted=False, fill_missing=True
+    )
     g_int = (v_r_flat.unsqueeze(0) @ jq_f).squeeze(0) - (
         qat0.unsqueeze(0) @ r
     ).squeeze(0)
@@ -692,7 +687,7 @@ def _surrogate_lagrangian_given_moments(
         dip_m,
         quad_m,
         sys.ihelp,
-        unpack_multipoles_to_potential(v_f, st.inputs0),
+        Potential.unpack(v_f, st.inputs0.charge_layout, weighted=False),
     )
     if dfock_extra is not None:
         fock = fock + dfock_extra
@@ -713,7 +708,7 @@ def _surrogate_lagrangian_given_moments(
         s_ch = ctx.w_ch @ dh_diag
         w_tilde = w_tilde + 0.5 * (ctx.inv_w_sum * s_ch * s_ch).sum()
 
-    ch = unpack_multipoles_to_charges(q_f, st.inputs0)
+    ch = Charges.unpack(q_f, st.inputs0.charge_layout, weighted=False)
     e_int = _sum_interaction_energy(sys, r, st.f_t, st.fg_t, ch)
     nao = int(st.inputs0.n0.shape[-1])
     legendre = -(v_f * q_f).sum() + (v_f[:nao] * st.inputs0.n0).sum()
@@ -852,7 +847,7 @@ def response_hessian(
             df_dq: Tensor | None = None
             for m0, dm, pot_m in (
                 (dp0, dd, st.pot.dipole),
-                (qp0, dq, st.pot.quad),
+                (qp0, dq, st.pot.quadrupole),
             ):
                 if m0 is not None and dm is not None and pot_m is not None:
                     sp_m = pot_m.index_select(0, orb_to_atom)

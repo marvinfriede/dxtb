@@ -305,7 +305,7 @@ def _interaction(name: str) -> Target:
             qp = 0.05 * torch.randn((len(numbers), 6), generator=gen, **DD)
 
             def f(dp: Tensor) -> Tensor:
-                charges = Charges(mono=q0, dipole=dp, quad=qp)
+                charges = Charges(mono=q0, dipole=dp, quadrupole=qp)
                 return comp.get_energy(cache, charges, ihelp)
 
             return f, _leaf(dp0)
@@ -365,7 +365,8 @@ def _aes2_positions() -> Target:
             mono=0.1 * torch.randn(ihelp.nao, generator=gen, **DD),
             dipole=0.05
             * torch.randn((numbers.numel(), 3), generator=gen, **DD),
-            quad=0.05 * torch.randn((numbers.numel(), 6), generator=gen, **DD),
+            quadrupole=0.05
+            * torch.randn((numbers.numel(), 6), generator=gen, **DD),
         )
 
         def f(pos: Tensor) -> Tensor:

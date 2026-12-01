@@ -127,14 +127,8 @@ def _energy(system: System, method: str, driver: str) -> dict[str, Tensor]:
         icache = calc.interactions.get_cache(
             numbers=calc.numbers, positions=pos, ihelp=calc.ihelp
         )
-        scf_charges = Charges(
-            mono=mono,
-            dipole=result_charges.dipole,
-            quad=result_charges.quadrupole,
-            batch_mode=0,
-        )
         eint = calc.interactions.get_energy_as_dict(
-            scf_charges, icache, calc.ihelp
+            result_charges, icache, calc.ihelp
         )
         for label, e in eint.items():
             out[f"energy.{label}"] = e.sum(-1)
@@ -163,12 +157,11 @@ def _energy(system: System, method: str, driver: str) -> dict[str, Tensor]:
                     if result_charges.dipole is None
                     else result_charges.dipole[b, :nat_b]
                 ),
-                quad=(
+                quadrupole=(
                     None
                     if result_charges.quadrupole is None
                     else result_charges.quadrupole[b, :nat_b]
                 ),
-                batch_mode=0,
             )
             eint_b = sys_b.interactions.get_energy_as_dict(
                 ch_b, icache_b, sys_b.ihelp

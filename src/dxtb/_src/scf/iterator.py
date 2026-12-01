@@ -41,7 +41,6 @@ from .data import (
     SCFInputs,
     SCFResult,
     SCFStep,
-    pack_charges,
     setup_scf_inputs,
 )
 from .guess import get_guess
@@ -131,17 +130,14 @@ def _variable_problem(
     guess: Tensor, inputs: SCFInputs, config: ConfigSCF, *, primal: bool = False
 ) -> tuple[Tensor, SCFProblem]:
     lay = inputs.charge_layout
-    dip = (
-        None if lay.dipole_shape is None else guess.new_zeros(lay.dipole_shape)
-    )
+    lead = guess.shape[:-1]
+    dip = None if not lay.has_dipole else guess.new_zeros((*lead, lay.nat, 3))
     quad = (
-        None
-        if lay.quadrupole_shape is None
-        else guess.new_zeros(lay.quadrupole_shape)
+        None if not lay.has_quadrupole else guess.new_zeros((*lead, lay.nat, 6))
     )
-    init = Charges(mono=guess, dipole=dip, quad=quad)
+    init = Charges(mono=guess, dipole=dip, quadrupole=quad)
     if config.variable is SCFVariable.CHARGE:
-        return pack_charges(init, lay), SCFProblem(
+        return init.pack(lay), SCFProblem(
             inputs, SCFVariable.CHARGE, primal=primal
         )
     if config.variable is SCFVariable.POTENTIAL:
@@ -176,7 +172,9 @@ def _solve_noniterative(inputs: SCFInputs) -> SCFResult:
     pot = Potential(
         mono=torch.zeros_like(ch.mono),
         dipole=None if ch.dipole is None else torch.zeros_like(ch.dipole),
-        quad=None if ch.quad is None else torch.zeros_like(ch.quad),
+        quadrupole=(
+            None if ch.quadrupole is None else torch.zeros_like(ch.quadrupole)
+        ),
     )
     return build_scf_result(
         step,

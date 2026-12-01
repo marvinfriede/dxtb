@@ -19,7 +19,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from math import prod
 from types import SimpleNamespace
 
 import pytest
@@ -28,10 +27,10 @@ from tad_mctc.units.energy import KELVIN2AU
 from torch.func import vmap
 
 from dxtb import GFN1_XTB, GFN2_XTB, labels
-from dxtb._src.constants import defaults
 from dxtb._src.param import ParamModule
 from dxtb._src.scf import (
     Charges,
+    Potential,
 )
 from dxtb._src.scf import map as functional_map
 from dxtb._src.scf import potential_initial_guess
@@ -72,13 +71,13 @@ def _initial_guess(case: SimpleNamespace) -> tuple[torch.Tensor, object]:
         mono=case.initial_charges,
         dipole=(
             None
-            if layout.dipole_shape is None
-            else case.initial_charges.new_zeros(layout.dipole_shape)
+            if not layout.has_dipole
+            else case.initial_charges.new_zeros((layout.nat, 3))
         ),
-        quad=(
+        quadrupole=(
             None
-            if layout.quadrupole_shape is None
-            else case.initial_charges.new_zeros(layout.quadrupole_shape)
+            if not layout.has_quadrupole
+            else case.initial_charges.new_zeros((layout.nat, 6))
         ),
     )
     return potential_initial_guess(initial, case.inputs)
@@ -239,15 +238,15 @@ def test_potential_anderson_gfn2_multipole_finite_budget() -> None:
         method=GFN2_XTB,
     )
     assert result.charges.dipole is not None
-    assert result.charges.quad is not None
+    assert result.charges.quadrupole is not None
     assert result.potential.dipole is not None
-    assert result.potential.quad is not None
+    assert result.potential.quadrupole is not None
 
 
-def test_gfn2_potential_padding_is_invariant_under_mixing(
+def test_gfn2_potential_vector_is_contiguous_without_padding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """PADNZ potential tails have zero residual and survive both mixers."""
+    """1D packed potential iterates carry exact physical size without padding."""
     case = _prepare_case(
         GFN2_XTB,
         scf_options={
@@ -260,35 +259,14 @@ def test_gfn2_potential_padding_is_invariant_under_mixing(
     )
     guess, layout = _initial_guess(case)
     mapped = apply_potential_map(guess, case.inputs, layout).mapped_x
-    row_lengths = [
-        prod(layout.mono_shape),
-        prod(layout.dipole_shape),
-        prod(layout.quadrupole_shape),
-    ]
-    for row, length in enumerate(row_lengths):
-        torch.testing.assert_close(
-            guess[row, length:],
-            torch.full_like(guess[row, length:], defaults.PADNZ),
-            rtol=0.0,
-            atol=0.0,
-        )
-        torch.testing.assert_close(
-            mapped[row, length:] - guess[row, length:],
-            torch.zeros_like(mapped[row, length:]),
-            rtol=0.0,
-            atol=0.0,
-        )
+    expected_len = layout.nao + 3 * layout.nat + 6 * layout.nat
+    assert guess.shape == (expected_len,)
+    assert mapped.shape == (expected_len,)
+
     simple = simple_mix(guess, mapped, 0.25)
     torch.testing.assert_close(
         simple, guess + 0.25 * (mapped - guess), rtol=0.0, atol=0.0
     )
-    for row, length in enumerate(row_lengths):
-        torch.testing.assert_close(
-            simple[row, length:],
-            torch.full_like(simple[row, length:], defaults.PADNZ),
-            rtol=0.0,
-            atol=0.0,
-        )
 
     mapped_pairs: list[tuple[torch.Tensor, torch.Tensor]] = []
     original = functional_problem.potential_map
@@ -306,19 +284,10 @@ def test_gfn2_potential_padding_is_invariant_under_mixing(
     assert result.iterations.item() == 3
     assert len(mapped_pairs) == 3  # initial, warm-up, accelerated transition
     for value, mapped_value in mapped_pairs:
-        for row, length in enumerate(row_lengths):
-            torch.testing.assert_close(
-                value[row, length:],
-                torch.full_like(value[row, length:], defaults.PADNZ),
-                rtol=0.0,
-                atol=0.0,
-            )
-            torch.testing.assert_close(
-                mapped_value[row, length:] - value[row, length:],
-                torch.zeros_like(mapped_value[row, length:]),
-                rtol=0.0,
-                atol=0.0,
-            )
+        assert value.shape == (expected_len,)
+        assert mapped_value.shape == (expected_len,)
+        assert torch.isfinite(value).all()
+        assert torch.isfinite(mapped_value).all()
 
 
 @pytest.mark.parametrize(
@@ -435,8 +404,8 @@ def test_potential_solver_vmap_over_fixed_system_guesses() -> None:
     )
     guess, layout = _initial_guess(case)
     guesses = torch.stack((guess, guess.clone(), guess.clone()))
-    guesses[1, 0, 0] += 0.01
-    guesses[2, 0, 0] -= 0.015
+    guesses[1, 0] += 0.01
+    guesses[2, 0] -= 0.015
     settings = setup_solver_settings(case.system.config.scf, guess.dtype)
 
     def solve(value: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -468,7 +437,7 @@ def test_potential_atomic_partition_vmap() -> None:
     )
     guess, layout = _initial_guess(case)
     guesses = torch.stack((guess, guess.clone()))
-    guesses[1, 0, 0] += 0.01
+    guesses[1, 0] += 0.01
     settings = setup_solver_settings(case.system.config.scf, guess.dtype)
 
     def solve(value: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -653,7 +622,6 @@ def test_potential_map_reverse_jvp_and_jacfwd() -> None:
     assert torch.isfinite(forward_jacobian).all()
     assert torch.isfinite(primal).all()
 
-    from dxtb._src.scf.data import unpack_potential
     from dxtb._src.scf.map import potential_to_hamiltonian
 
     direction = torch.linspace(
@@ -667,7 +635,7 @@ def test_potential_map_reverse_jvp_and_jacfwd() -> None:
     ).reshape_as(case.inputs.integrals.hcore)
 
     def smooth_spectral_input(value: torch.Tensor) -> torch.Tensor:
-        potential = unpack_potential(value, layout)
+        potential = Potential.unpack(value, layout)
         hamiltonian = potential_to_hamiltonian(
             case.inputs.integrals.hcore,
             case.inputs.integrals.overlap,

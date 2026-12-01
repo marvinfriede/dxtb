@@ -42,7 +42,7 @@ from dxtb._src.calculators.properties.vibration import (
     RamanResult,
     VibResult,
 )
-from dxtb._src.calculators.result import ChargeResult, PotentialResult
+from dxtb._src.calculators.result import Charges, Potential
 from dxtb._src.components.classicals import Classical, ClassicalList
 from dxtb._src.components.interactions import Interaction, InteractionList
 from dxtb._src.constants import defaults
@@ -357,13 +357,7 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
         return_clone: bool = False,
         **kwargs: Any,
     ) -> (
-        Tensor
-        | ChargeResult
-        | PotentialResult
-        | VibResult
-        | IRResult
-        | RamanResult
-        | None
+        Tensor | Charges | Potential | VibResult | IRResult | RamanResult | None
     ):
         """
         Get the named property.
@@ -387,7 +381,7 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
 
         Returns
         -------
-        Tensor | ChargeResult | PotentialResult | VibResult | IRResult | RamanResult | None
+        Tensor | Charges | Potential | VibResult | IRResult | RamanResult | None
             The requested value from the calculation, or ``None`` if
             ``allow_calculation`` is ``False``.
         """

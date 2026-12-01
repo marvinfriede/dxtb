@@ -256,16 +256,16 @@ class Interaction(Component):
         """
 
         assert charges.mono is not None
-        plan = _build_pair_potential_plan(((self, cache),), (self.label,))
+        plan = _build_pair_potential_plan(((self, cache),))
         vm, vd, vq = plan._eval_items(
             ((self, cache),),
             charges.mono,
             charges.dipole,
-            charges.quad,
+            charges.quadrupole,
             ihelp,
             is_pairs=True,
         )
-        return Potential(mono=vm, dipole=vd, quad=vq, label=plan.labels_out)
+        return Potential(mono=vm, dipole=vd, quadrupole=vq)
 
     def get_monopole_shell_potential(
         self,
@@ -436,7 +436,7 @@ class Interaction(Component):
             self.get_dipole_atom_energy,
             Interaction.get_dipole_atom_energy,
         )
-        has_qp = charges.quad is not None and _hook_overridden(
+        has_qp = charges.quadrupole is not None and _hook_overridden(
             self.get_quadrupole_atom_energy,
             Interaction.get_quadrupole_atom_energy,
         )
@@ -450,7 +450,7 @@ class Interaction(Component):
                 cache,
                 qat,
                 charges.dipole,
-                charges.quad,
+                charges.quadrupole,
             )
         if has_sh:
             esh = call_monopole_hook(
@@ -458,18 +458,18 @@ class Interaction(Component):
                 cache,
                 qsh,
                 charges.dipole,
-                charges.quad,
+                charges.quadrupole,
             )
             esh_at = ihelp.reduce_shell_to_atom(esh)
             e = esh_at if e is None else (e + esh_at)
         if has_dp:
             edp = self.get_dipole_atom_energy(
-                cache, qat=qat, qdp=charges.dipole, qqp=charges.quad
+                cache, qat=qat, qdp=charges.dipole, qqp=charges.quadrupole
             )
             e = edp if e is None else (e + edp)
         if has_qp:
             eqp = self.get_quadrupole_atom_energy(
-                cache, qat=qat, qdp=charges.dipole, qqp=charges.quad
+                cache, qat=qat, qdp=charges.dipole, qqp=charges.quadrupole
             )
             e = eqp if e is None else (e + eqp)
 
@@ -758,7 +758,6 @@ def _call_raw_monopole(
 class InteractionPotentialPlan:
     """Pre-resolved hook dispatch plan for ``InteractionEntry`` sequences."""
 
-    labels_out: tuple[str, ...]
     needs_dipole: bool
     needs_quad: bool
     need_sh: bool
@@ -774,7 +773,7 @@ class InteractionPotentialPlan:
         items: Sequence[Any],
         mono: Tensor,
         dipole: Tensor | None,
-        quad: Tensor | None,
+        quadrupole: Tensor | None,
         ihelp: IndexHelper,
         *,
         is_pairs: bool,
@@ -797,26 +796,30 @@ class InteractionPotentialPlan:
             assert qsh is not None
             it = items[idx]
             comp, cache = it if is_pairs else (it.component, it.cache)
-            cur = _call_raw_monopole(fn, comp, cache, qsh, ad, aq, dipole, quad)
+            cur = _call_raw_monopole(
+                fn, comp, cache, qsh, ad, aq, dipole, quadrupole
+            )
             vsh = cur if vsh is None else (vsh + cur)
         for idx, fn, ad, aq in self.at_ops:
             assert qat is not None
             it = items[idx]
             comp, cache = it if is_pairs else (it.component, it.cache)
-            cur = _call_raw_monopole(fn, comp, cache, qat, ad, aq, dipole, quad)
+            cur = _call_raw_monopole(
+                fn, comp, cache, qat, ad, aq, dipole, quadrupole
+            )
             vat = cur if vat is None else (vat + cur)
         for idx, fn in self.dp_ops:
             assert qat is not None
             it = items[idx]
             comp, cache = it if is_pairs else (it.component, it.cache)
-            cur = fn(comp, cache, qat, dipole, quad)
+            cur = fn(comp, cache, qat, dipole, quadrupole)
             if cur is not None:
                 vdip = cur if vdip is None else (vdip + cur)
         for idx, fn in self.qp_ops:
             assert qat is not None
             it = items[idx]
             comp, cache = it if is_pairs else (it.component, it.cache)
-            cur = fn(comp, cache, qat, dipole, quad)
+            cur = fn(comp, cache, qat, dipole, quadrupole)
             if cur is not None:
                 vquad = cur if vquad is None else (vquad + cur)
 
@@ -828,9 +831,6 @@ class InteractionPotentialPlan:
             if vsh is None
             else ihelp.spread_shell_to_orbital(vsh)
         )
-        if vquad is not None and vdip is None:
-            assert qat is not None
-            vdip = qat.new_zeros((*qat.shape, 3))
         return vmono, vdip, vquad
 
     def eval_tensors(
@@ -838,7 +838,7 @@ class InteractionPotentialPlan:
         entries: Sequence[Any],
         mono: Tensor,
         dipole: Tensor | None,
-        quad: Tensor | None,
+        quadrupole: Tensor | None,
         ihelp: IndexHelper,
     ) -> tuple[Tensor, Tensor | None, Tensor | None]:
         """Evaluate raw ``(vmono, vdip, vquad)`` across ``InteractionEntry`` items."""
@@ -846,12 +846,14 @@ class InteractionPotentialPlan:
             return torch.zeros_like(mono), None, None
         if self.has_custom_get_pot:
             pot = self.eval_potential(
-                entries, Charges(mono=mono, dipole=dipole, quad=quad), ihelp
+                entries,
+                Charges(mono=mono, dipole=dipole, quadrupole=quadrupole),
+                ihelp,
             )
             assert pot.mono is not None
-            return pot.mono, pot.dipole, pot.quad
+            return pot.mono, pot.dipole, pot.quadrupole
         return self._eval_items(
-            entries, mono, dipole, quad, ihelp, is_pairs=False
+            entries, mono, dipole, quadrupole, ihelp, is_pairs=False
         )
 
     def eval_potential(
@@ -875,14 +877,14 @@ class InteractionPotentialPlan:
             entries,
             charges.mono,
             charges.dipole,
-            charges.quad,
+            charges.quadrupole,
             ihelp,
         )
-        return Potential(mono=vm, dipole=vd, quad=vq, label=self.labels_out)
+        return Potential(mono=vm, dipole=vd, quadrupole=vq)
 
 
 def _build_pair_potential_plan(
-    pairs: Sequence[tuple[Any, Any]], labels_out: tuple[str, ...]
+    pairs: Sequence[tuple[Any, Any]],
 ) -> InteractionPotentialPlan:
     need_dip = False
     need_quad = False
@@ -945,7 +947,6 @@ def _build_pair_potential_plan(
             qp_ops.append((idx, cls.get_quadrupole_atom_potential))
 
     return InteractionPotentialPlan(
-        labels_out=labels_out,
         needs_dipole=need_dip,
         needs_quad=need_quad,
         need_sh=bool(sh_ops),
@@ -961,29 +962,15 @@ def _build_pair_potential_plan(
 def build_interaction_potential_plan(
     entries: Sequence[Any],
 ) -> InteractionPotentialPlan:
-    """Validate labels and build a reusable ``InteractionPotentialPlan``."""
-    labels_out: list[str] = []
-    seen_labels: set[str] = set()
-    pairs: list[tuple[Any, Any]] = []
-    for ent in entries:
-        lbl = ent.component.label
-        if lbl:
-            if lbl in seen_labels:
-                raise ValueError(
-                    f"A property with label in {(lbl,)!r} already exists in "
-                    "the Container."
-                )
-            seen_labels.add(lbl)
-            labels_out.append(lbl)
-        pairs.append((ent.component, ent.cache))
-    return _build_pair_potential_plan(pairs, tuple(labels_out))
+    """Build a reusable ``InteractionPotentialPlan`` for ``entries``."""
+    return _build_pair_potential_plan(
+        tuple((ent.component, ent.cache) for ent in entries)
+    )
 
 
 def interactions_multipole_flags(entries: Sequence[Any]) -> tuple[bool, bool]:
     """Return ``(needs_dipole, needs_quad)`` for potential evaluation on ``entries``."""
-    plan = _build_pair_potential_plan(
-        tuple((e.component, e.cache) for e in entries), ()
-    )
+    plan = build_interaction_potential_plan(entries)
     return plan.needs_dipole, plan.needs_quad
 
 

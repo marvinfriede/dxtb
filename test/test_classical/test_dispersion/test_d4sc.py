@@ -49,18 +49,6 @@ opts = {
 }
 
 
-def _scf_charges(result: Result, batch_mode: int) -> Charges:
-    """Adapt public Result charge tensors for this legacy SCF operation."""
-    charge_result = result.charges
-    assert charge_result is not None
-    return Charges(
-        mono=charge_result.mono,
-        dipole=charge_result.dipole,
-        quad=charge_result.quadrupole,
-        batch_mode=batch_mode,
-    )
-
-
 @pytest.mark.filterwarnings("ignore")
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
 @pytest.mark.parametrize("name", slist)
@@ -84,12 +72,11 @@ def test_single(dtype: torch.dtype, name: str) -> None:
     )
 
     result = calc.singlepoint(positions, charges)
+    assert result.charges is not None
     d4sc = calc.interactions.get_interaction("DispersionD4SC")
     cache = d4sc.get_cache(numbers=numbers, positions=positions)
 
-    edisp = d4sc.get_energy(
-        cache, _scf_charges(result, calc.ihelp.batch_mode), calc.ihelp
-    )
+    edisp = d4sc.get_energy(cache, result.charges, calc.ihelp)
     assert pytest.approx(ref.cpu(), abs=10 * tol, rel=tol) == edisp.cpu()
 
 
@@ -141,7 +128,8 @@ def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
         cache_b = d4sc_b.get_cache(
             numbers=sys_b.numbers, positions=positions[b, :nat_b]
         )
-        ch_b = Charges(mono=result.charges.mono[b, :nao_b], batch_mode=0)
+        assert result.charges.mono is not None
+        ch_b = Charges(mono=result.charges.mono[b, :nao_b])
         lane_edisp.append(d4sc_b.get_energy(cache_b, ch_b, sys_b.ihelp))
     edisp = pack(lane_edisp)
     assert pytest.approx(ref.cpu(), abs=10 * tol, rel=tol) == edisp.cpu()
@@ -183,14 +171,13 @@ def test_h3_7_d4sc_casimir_polder_derivatives_and_compatibility() -> None:
     3. Custom `D4Model` subclasses are preserved in `setup_d4sc` /
        `DispersionD4SCSetup`.
     """
-    from tad_dftd import D4Model
-
     from dxtb._src.components.interactions.dispersion.d4sc import (
         DispersionD4SC,
         build_d4sc_cache,
         new_d4sc,
         setup_d4sc,
     )
+    from tad_dftd import D4Model
 
     dd: DD = {"dtype": torch.double, "device": DEVICE}
     sample = samples["MB16_43_01"]

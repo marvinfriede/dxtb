@@ -38,17 +38,10 @@ from dxtb._src.wavefunction.filling import _FermiCoreState
 
 from ..wavefunction import filling
 from .data import (
-    PotentialLayout,
+    MultipoleLayout,
     SCFInputs,
     SCFResult,
     SCFStep,
-    pack_charges,
-    pack_potential,
-    pack_raw_multipoles,
-    potential_layout,
-    unpack_charges,
-    unpack_potential,
-    unpack_raw_multipoles,
 )
 from .spectral import (
     _all_true_host,
@@ -199,7 +192,7 @@ def potential_to_hamiltonian(
         index,
         potential.mono,
         potential.dipole,
-        potential.quad,
+        potential.quadrupole,
     )
 
 
@@ -214,7 +207,7 @@ def _h_from_pot(pot: Potential, inputs: SCFInputs) -> Tensor:
         inputs.index,
         pot.mono,
         pot.dipole,
-        pot.quad,
+        pot.quadrupole,
     )
 
 
@@ -295,7 +288,7 @@ def density_to_charges_and_core_energy(
     mono, dip, quad = _density_to_raw_charges(
         density, inputs, need_dipole=need_dipole, need_quad=need_quad
     )
-    return Charges(mono=mono, dipole=dip, quad=quad), orb_e
+    return Charges(mono=mono, dipole=dip, quadrupole=quad), orb_e
 
 
 def _fermi_core(
@@ -604,13 +597,13 @@ def evaluate_potential(
 
 
 def _pack_charges_for_inputs(charges: Charges, *, inputs: SCFInputs) -> Tensor:
-    return pack_charges(charges, inputs.charge_layout)
+    return charges.pack(inputs.charge_layout)
 
 
 def _pack_pot_for_inputs(
-    charges: Charges, *, inputs: SCFInputs, layout: PotentialLayout
+    charges: Charges, *, inputs: SCFInputs, layout: MultipoleLayout
 ) -> Tensor:
-    return pack_potential(potential_from_charges(charges, inputs), layout)
+    return potential_from_charges(charges, inputs).pack(layout)
 
 
 def _fock_for_inputs(charges: Charges, *, inputs: SCFInputs) -> Tensor:
@@ -626,7 +619,7 @@ def scf_map(
 ) -> SCFStep:
     """Evaluate one stateless SCF map step in packed charge space."""
     pot = potential_from_charges(
-        unpack_charges(x, inputs.charge_layout), inputs
+        Charges.unpack(x, inputs.charge_layout), inputs
     )
     return evaluate_hamiltonian(
         _h_from_pot(pot, inputs),
@@ -641,14 +634,14 @@ def scf_map(
 def potential_map(
     x: Tensor,
     inputs: SCFInputs,
-    layout: PotentialLayout,
+    layout: MultipoleLayout,
     *,
     primal: bool = False,
     include_fenergy: bool = True,
     include_fermi_state: bool = True,
 ) -> SCFStep:
     """Evaluate one stateless SCF map step in packed potential space."""
-    pot = unpack_potential(x, layout)
+    pot = Potential.unpack(x, layout)
     return evaluate_hamiltonian(
         _h_from_pot(pot, inputs),
         inputs,
@@ -702,38 +695,34 @@ def _eval_raw_pot_tensors(
     dip: Tensor | None,
     quad: Tensor | None,
     inputs: SCFInputs,
-) -> tuple[Tensor, Tensor | None, Tensor | None, tuple[str, ...]]:
+) -> tuple[Tensor, Tensor | None, Tensor | None]:
     plan = inputs.potential_plan
     if plan is not None:
-        vm, vd, vq = plan.eval_tensors(
+        return plan.eval_tensors(
             inputs.interactions, mono, dip, quad, inputs.index
         )
-        return vm, vd, vq, plan.labels_out
     pot = accumulate_interaction_potentials(
         inputs.interactions,
-        Charges(mono=mono, dipole=dip, quad=quad),
+        Charges(mono=mono, dipole=dip, quadrupole=quad),
         inputs.index,
     )
     assert pot.mono is not None
-    lbl = (pot.label,) if isinstance(pot.label, str) else tuple(pot.label or ())
-    return pot.mono, pot.dipole, pot.quad, lbl
+    return pot.mono, pot.dipole, pot.quadrupole
 
 
 def primal_map_raw(
     x: Tensor,
     inputs: SCFInputs,
     variable: str,
-    potential_layout_obj: PotentialLayout | None,
+    potential_layout_obj: MultipoleLayout | None,
 ) -> tuple[Tensor, tuple[Any, ...]]:
     """Evaluate one detached primal SCF step without ``Node`` allocations."""
     ints = inputs.integrals
     plan = inputs.potential_plan
     if variable == "potential":
         assert potential_layout_obj is not None
-        vm, vd, vq = unpack_raw_multipoles(
-            x, potential_layout_obj, kind="potential", mul_quad=True
-        )
-        drv: tuple[Any, ...] | None = (vm, vd, vq, ())
+        vm, vd, vq = potential_layout_obj.unpack_tensors(x, mul_quad=True)
+        drv: tuple[Any, ...] | None = (vm, vd, vq)
         h = _raw_potential_to_hamiltonian(
             ints.hcore,
             ints.overlap,
@@ -748,11 +737,9 @@ def primal_map_raw(
         need_d = True if plan is None else plan.needs_dipole
         need_q = True if plan is None else plan.needs_quad
     elif variable == "charge":
-        qm0, qd0, qq0 = unpack_raw_multipoles(
-            x, inputs.charge_layout, kind="charge", mul_quad=False
-        )
-        vm, vd, vq, lbls = _eval_raw_pot_tensors(qm0, qd0, qq0, inputs)
-        drv = (vm, vd, vq, lbls)
+        qm0, qd0, qq0 = inputs.charge_layout.unpack_tensors(x, mul_quad=False)
+        vm, vd, vq = _eval_raw_pot_tensors(qm0, qd0, qq0, inputs)
+        drv = (vm, vd, vq)
         h = _raw_potential_to_hamiltonian(
             ints.hcore,
             ints.overlap,
@@ -779,17 +766,13 @@ def primal_map_raw(
         d, inputs, need_dipole=need_d, need_quad=need_q, fast_1d=True
     )
     if variable == "charge":
-        mx = pack_raw_multipoles(
-            qm, qd, qq, inputs.charge_layout, mul_quad=True
-        )
+        mx = inputs.charge_layout.pack_tensors(qm, qd, qq, mul_quad=True)
     elif variable == "potential":
         assert potential_layout_obj is not None
-        vm_o, vd_o, vq_o, _ = _eval_raw_pot_tensors(qm, qd, qq, inputs)
-        mx = pack_raw_multipoles(
-            vm_o, vd_o, vq_o, potential_layout_obj, mul_quad=False
-        )
+        vm_o, vd_o, vq_o = _eval_raw_pot_tensors(qm, qd, qq, inputs)
+        mx = potential_layout_obj.pack_tensors(vm_o, vd_o, vq_o, mul_quad=False)
     else:
-        vm_o, vd_o, vq_o, _ = _eval_raw_pot_tensors(qm, qd, qq, inputs)
+        vm_o, vd_o, vq_o = _eval_raw_pot_tensors(qm, qd, qq, inputs)
         mx = _raw_potential_to_hamiltonian(
             ints.hcore,
             ints.overlap,
@@ -811,12 +794,7 @@ def materialize_primal_step(raw: tuple[Any, ...], inputs: SCFInputs) -> SCFStep:
     drv_pot = (
         None
         if drv is None
-        else Potential(
-            mono=drv[0],
-            dipole=drv[1],
-            quad=drv[2],
-            label=drv[3] if drv[3] else None,
-        )
+        else Potential(mono=drv[0], dipole=drv[1], quadrupole=drv[2])
     )
     return SCFStep(
         mapped_x=mx,
@@ -825,7 +803,7 @@ def materialize_primal_step(raw: tuple[Any, ...], inputs: SCFInputs) -> SCFStep:
         emo=emo,
         coefficients=coeffs,
         occupation=occ,
-        charges=Charges(mono=qm, dipole=qd, quad=qq),
+        charges=Charges(mono=qm, dipole=qd, quadrupole=qq),
         orbital_energy=inputs.n0,
         driving_potential=drv_pot,
         fermi_status=f_status,
@@ -836,11 +814,11 @@ def materialize_primal_step(raw: tuple[Any, ...], inputs: SCFInputs) -> SCFStep:
 
 def potential_initial_guess(
     charges: Charges, inputs: SCFInputs
-) -> tuple[Tensor, PotentialLayout]:
-    """Build an initial packed potential iterate and its ``PotentialLayout``."""
+) -> tuple[Tensor, MultipoleLayout]:
+    """Build an initial packed potential iterate and its ``MultipoleLayout``."""
     pot = potential_from_charges(charges, inputs)
-    lay = potential_layout(pot)
-    return pack_potential(pot, lay), lay
+    lay = pot.layout(nat=int(inputs.numbers.shape[-1]))
+    return pot.pack(lay), lay
 
 
 def interaction_energy_from_charges(

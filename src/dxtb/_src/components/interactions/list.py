@@ -270,12 +270,7 @@ class InteractionList(ComponentList[Interaction]):
         """
 
         # create empty potential
-        pot = Potential(
-            mono=torch.zeros_like(charges.mono),
-            dipole=None,
-            quad=None,
-            batch_mode=ihelp.batch_mode,
-        )
+        pot = Potential(mono=torch.zeros_like(charges.mono))
 
         # exit with empty potential if no interactions present
         if len(self.components) <= 0:

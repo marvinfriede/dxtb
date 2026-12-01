@@ -439,7 +439,7 @@ KNOWN_FAILURES: dict[tuple[str, str, str, str], tuple[str, bool]] = {
     ),
     ("unrolled", "LYS_xao", "hvp_pos", "q2"): (
         "unrolled derivative of a non-variational quantity is inexact (err 4.16e-03)",
-        True,
+        False,
     ),
     ("unrolled", "batch_H2_LYS", "pos", "q2"): (
         "unrolled derivative of a non-variational quantity is inexact (err 1.12e-08)",

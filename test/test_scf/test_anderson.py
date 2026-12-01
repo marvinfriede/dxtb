@@ -599,7 +599,7 @@ def test_anderson_gfn2_multipole_solver() -> None:
         x_atol_max=1.0e-30,
     )
     assert result.actual.charges.dipole is not None
-    assert result.actual.charges.quad is not None
+    assert result.actual.charges.quadrupole is not None
 
 
 def test_anderson_settings_rejects_broyden_and_resolves_damping() -> None:

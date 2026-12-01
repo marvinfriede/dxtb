@@ -74,13 +74,13 @@ def _fock_guess(case: SimpleNamespace) -> torch.Tensor:
         mono=case.initial_charges,
         dipole=(
             None
-            if layout.dipole_shape is None
-            else case.initial_charges.new_zeros(layout.dipole_shape)
+            if not layout.has_dipole
+            else case.initial_charges.new_zeros((layout.nat, 3))
         ),
-        quad=(
+        quadrupole=(
             None
-            if layout.quadrupole_shape is None
-            else case.initial_charges.new_zeros(layout.quadrupole_shape)
+            if not layout.has_quadrupole
+            else case.initial_charges.new_zeros((layout.nat, 6))
         ),
     )
     return fock_initial_guess(initial, case.inputs)
@@ -204,7 +204,7 @@ def test_fock_raw_map_invariants(
     )
     _assert_tensor_equal(actual_projector, actual.density)
     assert actual.driving_potential is None
-    for component in ("mono", "dipole", "quad"):
+    for component in ("mono", "dipole", "quadrupole"):
         got = getattr(actual.charges, component)
         if got is None:
             continue
@@ -458,9 +458,9 @@ def test_fock_gfn2_multipole_solver() -> None:
         method=GFN2_XTB,
     )
     assert result.charges.dipole is not None
-    assert result.charges.quad is not None
+    assert result.charges.quadrupole is not None
     assert result.potential.dipole is not None
-    assert result.potential.quad is not None
+    assert result.potential.quadrupole is not None
 
 
 def test_fock_position_derivatives_match_physical_fd() -> None:
@@ -605,7 +605,7 @@ def test_potential_to_hamiltonian_transform_ladder_is_consistent() -> None:
         GFN2_XTB, scf_options={**scf_options("anderson", "fock")}
     )
     point = case.integrals.hcore.new_zeros(
-        case.inputs.charge_layout.mono_shape
+        (case.inputs.charge_layout.nao,)
     ).requires_grad_()
 
     def scalar(mono: torch.Tensor) -> torch.Tensor:
@@ -773,5 +773,3 @@ def test_fock_path_has_no_value_based_padding_cleanup() -> None:
     """Single-System Fock source does not interpret matrix values as padding."""
     source = inspect.getsource(functional_map.fock_map)
     assert "PADNZ" not in source
-    assert "!= defaults.PADNZ" not in source
-    assert "== defaults.PADNZ" not in source

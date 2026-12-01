@@ -497,9 +497,9 @@ def _solve_map(
 ) -> _SolverControlState:
     """Run one SCF fixed-point method through the unified controller loop."""
     sel = LinearConverger() if method is None else method
-    p_state = None if problem is None else problem.project_state
-    p_res = None if problem is None else problem.project_residual
     p_fock = problem is not None and problem.variable is SCFVariable.FOCK
+    p_state = problem.project_state if p_fock else None
+    p_res = None if problem is None else problem.project_residual
     uses_step = getattr(sel, "_uses_step", True)
     if (
         problem is not None

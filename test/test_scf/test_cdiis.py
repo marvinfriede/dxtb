@@ -36,9 +36,9 @@ def _physical_fock_case(
 ) -> tuple[SCFProblem, torch.Tensor, SCFStep]:
     """Construct an independent H2O/GFN2 Fock observation."""
     case = _prepare_case(GFN2_XTB, sample_name="H2O", dtype=dtype)
-    from dxtb._src.scf import unpack_charges
+    from dxtb._src.scf import Charges
 
-    charges = unpack_charges(case.x, case.inputs.charge_layout)
+    charges = Charges.unpack(case.x, case.inputs.charge_layout)
     initial = fock_initial_guess(charges, case.inputs)
     problem = SCFProblem(case.inputs, SCFVariable.FOCK)
     x = problem.project_state(initial)
@@ -119,9 +119,9 @@ def test_cdiis_stores_fresh_mapped_fock_commutator() -> None:
 def test_cdiis_reaches_converged_fock_root() -> None:
     """Standalone Fock CDIIS converges using standard residual tolerances."""
     case = _prepare_case(GFN2_XTB, sample_name="H2O")
-    from dxtb._src.scf import fock_initial_guess, unpack_charges
+    from dxtb._src.scf import Charges, fock_initial_guess
 
-    charges = unpack_charges(case.x, case.inputs.charge_layout)
+    charges = Charges.unpack(case.x, case.inputs.charge_layout)
     initial = fock_initial_guess(charges, case.inputs)
     problem = SCFProblem(case.inputs, SCFVariable.FOCK)
     outcome = solve_scf_problem(
@@ -144,10 +144,10 @@ def test_cdiis_converged_root_attaches_potential_implicit_root() -> None:
     from dxtb._src.scf.implicit import attach_potential_root
 
     case = _prepare_case(GFN2_XTB, sample_name="H2O")
-    from dxtb._src.scf import fock_initial_guess, unpack_charges
+    from dxtb._src.scf import Charges, fock_initial_guess
 
     initial = fock_initial_guess(
-        unpack_charges(case.x, case.inputs.charge_layout), case.inputs
+        Charges.unpack(case.x, case.inputs.charge_layout), case.inputs
     )
     problem = SCFProblem(case.inputs, SCFVariable.FOCK)
     outcome = _solve_map(
@@ -545,9 +545,9 @@ def test_cdiis_state_history_is_fixed_size_and_tensor_only() -> None:
 def test_cdiis_fixed_trip_fock_controller_supports_vmap_and_jvp() -> None:
     """A short physical CDIIS trajectory is transform-compatible."""
     case = _prepare_case(GFN1_XTB, sample_name="H2")
-    from dxtb._src.scf import fock_initial_guess, unpack_charges
+    from dxtb._src.scf import Charges, fock_initial_guess
 
-    charges = unpack_charges(case.x, case.inputs.charge_layout)
+    charges = Charges.unpack(case.x, case.inputs.charge_layout)
     initial = fock_initial_guess(charges, case.inputs)
     problem = SCFProblem(case.inputs, SCFVariable.FOCK)
     settings = SCFSolverSettings(
@@ -588,10 +588,10 @@ def test_cdiis_fixed_trip_fock_controller_supports_vmap_and_jvp() -> None:
 def test_cdiis_trace_and_zero_budget_keep_shared_controller_contract() -> None:
     """Trace flattens CDIIS history and zero budget skips method transitions."""
     case = _prepare_case(GFN1_XTB, sample_name="H2")
-    from dxtb._src.scf import fock_initial_guess, unpack_charges
+    from dxtb._src.scf import Charges, fock_initial_guess
 
     initial = fock_initial_guess(
-        unpack_charges(case.x, case.inputs.charge_layout), case.inputs
+        Charges.unpack(case.x, case.inputs.charge_layout), case.inputs
     )
     problem = SCFProblem(case.inputs, SCFVariable.FOCK)
     zero_budget = _solve_map(

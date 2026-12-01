@@ -60,11 +60,8 @@ __all__ = [
     "delta_fock_batch",
     "entries_potential_flat",
     "multipole_dims",
-    "pack_multipoles",
     "solve_lu_cpscf",
     "solve_second_order_cpscf",
-    "unpack_multipoles_to_charges",
-    "unpack_multipoles_to_potential",
 ]
 
 SYM_PAIRS = ((0, 0), (1, 0), (1, 1), (2, 0), (2, 1), (2, 2))
@@ -89,56 +86,8 @@ class SecondOrderCPSCF:
 
 def multipole_dims(inputs: SCFInputs) -> tuple[int, int, bool, bool]:
     """Return ``(nao, nat, has_dip, has_quad)`` for ``inputs``."""
-    ints = inputs.integrals
-    return (
-        int(inputs.n0.shape[-1]),
-        int(inputs.numbers.shape[-1]),
-        ints.dipole is not None,
-        ints.quadrupole is not None,
-    )
-
-
-def pack_multipoles(
-    mono: Tensor, dip: Tensor | None, quad: Tensor | None, inputs: SCFInputs
-) -> Tensor:
-    """Pack raw unscaled ``(mono, dip, quad)`` multipoles into a 1D vector."""
-    nao, nat, has_dip, has_quad = multipole_dims(inputs)
-    parts = [mono.reshape(nao)]
-    if has_dip:
-        parts.append(
-            mono.new_zeros((3 * nat,)) if dip is None else dip.reshape(3 * nat)
-        )
-    if has_quad:
-        parts.append(
-            mono.new_zeros((6 * nat,))
-            if quad is None
-            else quad.reshape(6 * nat)
-        )
-    return torch.cat(parts, dim=0)
-
-
-def _split_multipoles(
-    flat: Tensor, inputs: SCFInputs
-) -> tuple[Tensor, Tensor | None, Tensor | None]:
-    nao, nat, has_dip, has_quad = multipole_dims(inputs)
-    dip = flat[nao : nao + 3 * nat].reshape(nat, 3) if has_dip else None
-    off = nao + (3 * nat if has_dip else 0)
-    quad = flat[off : off + 6 * nat].reshape(nat, 6) if has_quad else None
-    return flat[:nao], dip, quad
-
-
-def unpack_multipoles_to_charges(q_flat: Tensor, inputs: SCFInputs) -> Charges:
-    """Unpack a flat multipole charge vector into ``Charges``."""
-    mono, dip, quad = _split_multipoles(q_flat, inputs)
-    return Charges(mono=mono, dipole=dip, quad=quad)
-
-
-def unpack_multipoles_to_potential(
-    v_flat: Tensor, inputs: SCFInputs
-) -> Potential:
-    """Unpack a flat multipole potential vector into ``Potential``."""
-    mono, dip, quad = _split_multipoles(v_flat, inputs)
-    return Potential(mono=mono, dipole=dip, quad=quad)
+    lay = inputs.charge_layout
+    return lay.nao, lay.nat, lay.has_dipole, lay.has_quadrupole
 
 
 def delta_fock_batch(
@@ -171,10 +120,10 @@ def entries_potential_flat(
     inputs: SCFInputs,
 ) -> Tensor:
     """Evaluate and pack multipole potentials across ``entries`` at ``q_flat``."""
-    ch = unpack_multipoles_to_charges(q_flat, inputs)
+    lay = inputs.charge_layout
+    ch = Charges.unpack(q_flat, lay, weighted=False)
     pot = accumulate_interaction_potentials(entries, ch, inputs.index)
-    assert pot.mono is not None
-    return pack_multipoles(pot.mono, pot.dipole, pot.quad, inputs)
+    return pot.pack(lay, weighted=False, fill_missing=True)
 
 
 def _daleckii_krein_ch(

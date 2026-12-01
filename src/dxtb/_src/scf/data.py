@@ -14,16 +14,13 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Immutable ``Node`` containers, boundary validation, and multipole row packing for SCF."""
+"""Immutable ``Node`` containers and setup helpers for SCF."""
 
 from __future__ import annotations
 
-import math
-from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import torch
-from tad_mctc.tools.compile import is_compiling
 from tad_mctc.tree import Node, child, context
 from tad_mctc.units.energy import KELVIN2AU
 
@@ -31,6 +28,7 @@ from dxtb import IndexHelper
 from dxtb._src.components.interactions import (
     Charges,
     Interaction,
+    MultipoleLayout,
     Potential,
 )
 from dxtb._src.components.interactions.base import (
@@ -41,7 +39,6 @@ from dxtb._src.components.interactions.base import (
 from dxtb._src.constants import defaults
 from dxtb._src.integral.container import IntegralMatrices
 from dxtb._src.typing import Tensor
-from dxtb._src.utils.tensors import disable_functorch
 from dxtb._src.wavefunction.filling import FermiStatus, _FermiCoreState
 
 from .spectral import (
@@ -54,55 +51,17 @@ if TYPE_CHECKING:
     from dxtb.config import ConfigSCF
 
 __all__ = [
-    "ChargeLayout",
     "Charges",
     "FermiSettings",
     "InteractionEntry",
+    "MultipoleLayout",
     "Potential",
-    "PotentialLayout",
     "SCFInputs",
     "SCFResult",
     "SCFStep",
-    "mask_packed_rows",
-    "pack_charges",
-    "pack_potential",
-    "potential_layout",
-    "restore_layout_padding",
+    "mask_multipole_vector",
     "setup_scf_inputs",
-    "unpack_charges",
-    "unpack_potential",
 ]
-
-_SQRT2 = math.sqrt(2.0)
-_QUAD_WEIGHTS = (1.0, _SQRT2, 1.0, _SQRT2, _SQRT2, 1.0)
-
-
-@dataclass(frozen=True)
-class _PackedLayout:
-    mono_shape: tuple[int, ...]
-    dipole_shape: tuple[int, ...] | None = None
-    quadrupole_shape: tuple[int, ...] | None = None
-
-    @property
-    def shapes(self) -> tuple[tuple[int, ...], ...]:
-        pts = (self.mono_shape, self.dipole_shape, self.quadrupole_shape)
-        return tuple(s for s in pts if s is not None)
-
-
-@dataclass(frozen=True)
-class ChargeLayout(_PackedLayout):
-    """Static layout for packing and unpacking ``Charges``."""
-
-
-@dataclass(frozen=True)
-class PotentialLayout(_PackedLayout):
-    """Static layout for packing and unpacking ``Potential``."""
-
-    def __post_init__(self) -> None:
-        if self.quadrupole_shape is not None and self.dipole_shape is None:
-            raise ValueError(
-                "Quadrupole potential requires a dipole potential."
-            )
 
 
 class FermiSettings(Node):
@@ -133,7 +92,7 @@ class SCFInputs(Node):
     nel: Tensor = child()
     occupation: Tensor = child()
     interactions: tuple[InteractionEntry, ...] = child(keep_dtype=True)
-    charge_layout: ChargeLayout = context()
+    charge_layout: MultipoleLayout = context()
     inverse_cholesky: Tensor = child()
     orbital_mask: Tensor = child(keep_dtype=True)
     fermi_settings: FermiSettings | None = child(default=None)
@@ -190,7 +149,7 @@ def setup_scf_inputs(
     """Compute ``S^{-1/2}`` and build ``SCFInputs`` from validated inputs."""
     assert integrals.hcore is not None and integrals.overlap is not None
     fdt = integrals.hcore.dtype
-    b, nat, nao = tuple(numbers.shape[:-1]), numbers.shape[-1], n0.shape[-1]
+    nat, nao = int(numbers.shape[-1]), int(n0.shape[-1])
 
     omask = ihelp.spread_shell_to_orbital(ihelp.orbitals_per_shell).to(
         torch.bool
@@ -233,17 +192,12 @@ def setup_scf_inputs(
             partition=config.fermi.partition,
         )
 
-    ds = (
-        None
-        if integrals.dipole is None
-        else (*b, nat, integrals.dipole.shape[-3])
+    lay = MultipoleLayout(
+        nao=nao,
+        nat=nat,
+        has_dipole=integrals.dipole is not None,
+        has_quadrupole=integrals.quadrupole is not None,
     )
-    qs = (
-        None
-        if integrals.quadrupole is None
-        else (*b, nat, integrals.quadrupole.shape[-3])
-    )
-    lay = ChargeLayout((*b, nao), ds, qs)
     pot_plan = build_interaction_potential_plan(entries)
     return SCFInputs(
         numbers=numbers,
@@ -264,223 +218,32 @@ def setup_scf_inputs(
     )
 
 
-def _row_lengths(
-    x: Tensor, shapes: tuple[tuple[int, ...], ...], kind: str
-) -> tuple[tuple[int, ...], int]:
-    lbl = "charge layout" if kind == "charge" else "layout"
-    if x.ndim != 2 or x.shape[0] != len(shapes):
-        raise ValueError(
-            f"Packed {kind} iterate does not match the configured {lbl}."
-        )
-    lens = tuple(math.prod(s) for s in shapes)
-    w = max(lens)
-    if x.shape[-1] != w:
-        raise ValueError(
-            f"Packed {kind} width {x.shape[-1]} does not match {w}."
-        )
-    return lens, w
-
-
-def _pad_rows(vals: list[Tensor]) -> Tensor:
-    w = max(v.shape[-1] for v in vals)
-    return torch.stack(
-        [
-            torch.cat((v, v.new_full((w - v.shape[-1],), defaults.PADNZ)))
-            for v in vals
-        ]
-    )
-
-
-def _unpack_rows(
-    x: Tensor, shapes: tuple[tuple[int, ...], ...], kind: str
-) -> list[Tensor]:
-    lens, _ = _row_lengths(x, shapes, kind)
-    return [x[i, :ln].reshape(s) for i, (ln, s) in enumerate(zip(lens, shapes))]
-
-
-_ROW_MASK_CACHE: dict[tuple[tuple[int, ...], int, torch.device], Tensor] = {}
-
-
-def _cached_row_mask(
-    lens: tuple[int, ...], w: int, device: torch.device
-) -> Tensor:
-    if is_compiling():
-        col_idx = torch.arange(w, device=device)
-        row_lens = torch.tensor(lens, device=device).unsqueeze(-1)
-        return col_idx < row_lens
-    key = (lens, w, device)
-    mask = _ROW_MASK_CACHE.get(key)
-    if mask is None:
-        with disable_functorch():
-            col_idx = torch.arange(w, device=device)
-            row_lens = torch.tensor(lens, device=device).unsqueeze(-1)
-            mask = col_idx < row_lens
-        _ROW_MASK_CACHE[key] = mask
-    return mask
-
-
-def restore_layout_padding(
-    val: Tensor, shapes: tuple[tuple[int, ...], ...], kind: str
-) -> Tensor:
-    lens, w = _row_lengths(val, shapes, kind)
-    if len(shapes) == 1:
-        return val
-    return torch.where(
-        _cached_row_mask(lens, w, val.device), val, defaults.PADNZ
-    )
-
-
-def mask_packed_rows(
-    delta: Tensor,
-    shapes: tuple[tuple[int, ...], ...],
+def mask_multipole_vector(
+    vec: Tensor,
+    layout: MultipoleLayout,
     *,
     orbital_mask: Tensor,
-    atom_mask: Tensor | None = None,
-    kind: str,
-    pad_value: float = 0.0,
-    all_active: bool | None = None,
+    atom_mask: Tensor,
 ) -> Tensor:
-    lens, w = _row_lengths(delta, shapes, kind)
-    is_all_active = (
-        all_active
-        if all_active is not None
-        else (_all_true_host(orbital_mask) and _all_true_host(atom_mask))
-    )
-    if pad_value == 0.0 and is_all_active:
-        if len(shapes) == 1:
-            return delta
-        return torch.where(_cached_row_mask(lens, w, delta.device), delta, 0.0)
-    assert atom_mask is not None
-    rows: list[Tensor] = []
-    for idx, (ln, shp) in enumerate(zip(lens, shapes)):
-        act = delta[idx, :ln].reshape(shp)
-        am = atom_mask.reshape(
-            *atom_mask.shape, *((1,) * (act.ndim - atom_mask.ndim))
+    """Zero inactive orbital/atom entries in a packed 1D multipole vector."""
+    if vec.ndim < 1 or vec.shape[-1] != layout.size:
+        raise ValueError(
+            f"Packed multipole shape {tuple(vec.shape)} does not match "
+            f"layout size {layout.size}."
         )
-        m = torch.where(orbital_mask if idx == 0 else am, act, 0.0)
-        rows.append(
-            torch.cat((m.reshape(-1), delta.new_full((w - ln,), pad_value)))
-        )
-    return torch.stack(rows)
+    mono = torch.where(orbital_mask, vec[..., : layout.nao], 0.0)
+    if not layout.has_dipole and not layout.has_quadrupole:
+        return mono
 
-
-_QUAD_TENSOR_CACHE: dict[
-    tuple[tuple[float, ...], torch.dtype, torch.device], Tensor
-] = {}
-
-
-def _scale_quad(val: Tensor, *, mul: bool) -> Tensor:
-    if is_compiling():
-        fac = val.new_tensor(_QUAD_WEIGHTS)
-        return val * fac if mul else val / fac
-    key = (_QUAD_WEIGHTS, val.dtype, val.device)
-    fac = _QUAD_TENSOR_CACHE.get(key)
-    if fac is None:
-        with disable_functorch():
-            fac = torch.tensor(
-                _QUAD_WEIGHTS, dtype=val.dtype, device=val.device
-            )
-        _QUAD_TENSOR_CACHE[key] = fac
-    return val * fac if mul else val / fac
-
-
-def pack_raw_multipoles(
-    mono: Tensor,
-    dipole: Tensor | None,
-    quad: Tensor | None,
-    layout: _PackedLayout,
-    *,
-    mul_quad: bool,
-) -> Tensor:
-    """Pack raw ``(mono, dipole, quad)`` tensors without ``Node`` allocation."""
-    if layout.dipole_shape is None and layout.quadrupole_shape is None:
-        return mono.reshape(1, -1)
-    m_f = mono.reshape(-1)
-    rows = [m_f]
-    if layout.dipole_shape is not None:
-        assert dipole is not None
-        rows.append(dipole.reshape(-1))
-    if layout.quadrupole_shape is not None:
-        assert quad is not None
-        rows.append(_scale_quad(quad, mul=mul_quad).reshape(-1))
-    w = max(r.shape[0] for r in rows)
-    out = mono.new_full((len(rows), w), defaults.PADNZ)
-    for idx, r in enumerate(rows):
-        out[idx, : r.shape[0]] = r
-    return out
-
-
-def unpack_raw_multipoles(
-    x: Tensor, layout: _PackedLayout, *, kind: str, mul_quad: bool
-) -> tuple[Tensor, Tensor | None, Tensor | None]:
-    """Unpack a 2D iterate into raw ``(mono, dipole, quad)`` tensors."""
-    v = _unpack_rows(x, layout.shapes, kind)
-    dip = v[1] if layout.dipole_shape is not None else None
-    quad = (
-        None
-        if layout.quadrupole_shape is None
-        else _scale_quad(v[-1], mul=mul_quad)
-    )
-    return v[0], dip, quad
-
-
-def pack_charges(charges: Charges, layout: ChargeLayout) -> Tensor:
-    vals: list[Tensor] = []
-    specs = (
-        ("Monopole", charges.mono, layout.mono_shape),
-        ("Dipole", charges.dipole, layout.dipole_shape),
-        ("Quadrupole", charges.quad, layout.quadrupole_shape),
-    )
-    for lbl, val, shp in specs:
-        if shp is None:
-            continue
-        if val is None:
-            raise ValueError(f"{lbl} charge is required by this layout.")
-        vals.append(
-            (
-                _scale_quad(val, mul=True) if lbl == "Quadrupole" else val
-            ).reshape(-1)
-        )
-    return _pad_rows(vals)
-
-
-def unpack_charges(x: Tensor, layout: ChargeLayout) -> Charges:
-    m, d, q = unpack_raw_multipoles(x, layout, kind="charge", mul_quad=False)
-    return Charges(mono=m, dipole=d, quad=q)
-
-
-def potential_layout(pot: Potential) -> PotentialLayout:
-    if pot.mono is None:
-        raise ValueError("A potential requires a monopole row.")
-    ds = None if pot.dipole is None else tuple(pot.dipole.shape)
-    qs = None if pot.quad is None else tuple(pot.quad.shape)
-    return PotentialLayout(tuple(pot.mono.shape), ds, qs)
-
-
-def pack_potential(pot: Potential, layout: PotentialLayout) -> Tensor:
-    vals: list[Tensor] = []
-    specs = (
-        ("mono", pot.mono, layout.mono_shape),
-        ("dipole", pot.dipole, layout.dipole_shape),
-        ("quad", pot.quad, layout.quadrupole_shape),
-    )
-    for name, val, shp in specs:
-        if shp is None:
-            if val is not None:
-                raise ValueError(f"Unexpected {name} potential component.")
-            continue
-        if val is None:
-            raise ValueError(f"{name.capitalize()} potential is required.")
-        if tuple(val.shape) != shp:
-            raise ValueError(
-                f"{name.capitalize()} potential shape {tuple(val.shape)} != {shp}."
-            )
-        vals.append(
-            (_scale_quad(val, mul=False) if name == "quad" else val).reshape(-1)
-        )
-    return _pad_rows(vals)
-
-
-def unpack_potential(x: Tensor, layout: PotentialLayout) -> Potential:
-    m, d, q = unpack_raw_multipoles(x, layout, kind="potential", mul_quad=True)
-    return Potential(mono=m, dipole=d, quad=q)
+    lead = vec.shape[:-1]
+    parts = [mono]
+    off = layout.nao
+    am = atom_mask.unsqueeze(-1)
+    if layout.has_dipole:
+        d = vec[..., off : off + 3 * layout.nat].reshape(*lead, layout.nat, 3)
+        parts.append(torch.where(am, d, 0.0).reshape(*lead, 3 * layout.nat))
+        off += 3 * layout.nat
+    if layout.has_quadrupole:
+        q = vec[..., off : off + 6 * layout.nat].reshape(*lead, layout.nat, 6)
+        parts.append(torch.where(am, q, 0.0).reshape(*lead, 6 * layout.nat))
+    return torch.cat(parts, dim=-1)

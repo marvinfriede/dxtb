@@ -71,7 +71,7 @@ def _charges(ihelp: IndexHelper, numbers: Tensor) -> Charges:
             [[0.2, -0.1, 0.3], [-0.1, 0.4, 0.2], [0.3, 0.2, -0.2]],
             **DD,
         )[:nat],
-        quad=torch.arange(1, nat * 6 + 1, **DD).reshape(nat, 6) * 0.03,
+        quadrupole=torch.arange(1, nat * 6 + 1, **DD).reshape(nat, 6) * 0.03,
     )
 
 
@@ -198,14 +198,8 @@ def test_aes2_potential_transforms_include_interaction_list() -> None:
         value = interactions.get_potential(call_data, charges, ihelp)
         assert value.mono is not None
         assert value.dipole is not None
-        assert value.quad is not None
-        return torch.cat(
-            (
-                value.mono.reshape(-1),
-                value.dipole.reshape(-1),
-                value.quad.reshape(-1),
-            )
-        ).sum()
+        assert value.quadrupole is not None
+        return value.pack(value.layout(), weighted=False).sum()
 
     leaf = positions.clone().requires_grad_(True)
     (reverse,) = torch.autograd.grad(potential(leaf), leaf)

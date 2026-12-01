@@ -1223,16 +1223,18 @@ def test_nonlinear_multipole_interaction_variational_and_second_derivatives() ->
         numbers=numbers, positions=pos_a, ihelp=ihelp
     )
     ilist = InteractionList(base_inter)
-    charges = Charges(mono=q_mono, dipole=q_dip, quad=q_quad)
+    charges = Charges(mono=q_mono, dipole=q_dip, quadrupole=q_quad)
     pot = ilist.get_potential(idata, charges, ihelp)
     e_int = ilist.get_energy(charges, idata, ihelp).sum()
     d_mono, d_dip, d_quad = torch.autograd.grad(e_int, (q_mono, q_dip, q_quad))
     assert (
-        pot.mono is not None and pot.dipole is not None and pot.quad is not None
+        pot.mono is not None
+        and pot.dipole is not None
+        and pot.quadrupole is not None
     )
     torch.testing.assert_close(pot.mono, d_mono, rtol=1e-12, atol=1e-12)
     torch.testing.assert_close(pot.dipole, d_dip, rtol=1e-12, atol=1e-12)
-    torch.testing.assert_close(pot.quad, d_quad, rtol=1e-12, atol=1e-12)
+    torch.testing.assert_close(pot.quadrupole, d_quad, rtol=1e-12, atol=1e-12)
 
     # 2. Unrolled vs implicit 1st and 2nd derivatives + single-system vs batched implicit
     def run_scf_mode(

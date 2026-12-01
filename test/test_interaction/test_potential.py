@@ -14,165 +14,135 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""
-Test InteractionList.
-"""
+"""Tests for ``Charges``, ``Potential``, and ``MultipoleLayout``."""
 
 from __future__ import annotations
 
+import math
+
 import pytest
 import torch
-from tad_mctc.batch import pack
 
-from dxtb._src.components.interactions import Potential
-from dxtb._src.constants import defaults
-from dxtb._src.typing import ContainerData
+from dxtb._src.components.interactions import (
+    Charges,
+    MultipoleLayout,
+    Potential,
+)
 
 from ..conftest import DEVICE
 
-nbatch = 10
 
-# monopolar potential is orbital-resolved
-vmono = torch.randn(6, device=DEVICE)
-vmonob = torch.randn((nbatch, 6), device=DEVICE)
-
-# multipolar potentials are atom-resolved
-vdipole = torch.randn(2, device=DEVICE)
-vdipoleb = torch.randn((nbatch, 2), device=DEVICE)
-vquad = torch.randn(2, device=DEVICE)
-vquadb = torch.randn((nbatch, 2), device=DEVICE)
-
-data: ContainerData = {
-    "mono": vmono.shape,
-    "dipole": vdipole.shape,
-    "quad": vquad.shape,
-    "label": None,
-}
-
-datab: ContainerData = {
-    "mono": vmonob.shape,
-    "dipole": vdipoleb.shape,
-    "quad": vquadb.shape,
-    "label": None,
-}
-
-PAD = -9999
-AXIS = 0
-AXISB = 1
-
-
-def test_astensor_empty() -> None:
+def test_pack_empty_raises() -> None:
+    """Packing an empty container without a monopole raises ValueError."""
     pot = Potential()
+    with pytest.raises(ValueError, match="monopole"):
+        pot.layout()
+    with pytest.raises(ValueError, match="monopole"):
+        pot.pack(MultipoleLayout(nao=6))
 
-    with pytest.raises(RuntimeError):
-        pot.as_tensor()
 
-
-def test_astensor_mono() -> None:
+def test_pack_unpack_monopole_only() -> None:
+    """Monopole-only containers pack/unpack as a 1D vector without padding."""
+    vmono = torch.randn(6, device=DEVICE, dtype=torch.float64)
     pot = Potential(mono=vmono)
-    tensor = pot.as_tensor()
+    layout = pot.layout()
+    assert layout == MultipoleLayout(
+        nao=6, nat=0, has_dipole=False, has_quadrupole=False
+    )
 
-    # multipole dimension is always present after `as_tensor`
-    _vmono = vmono.unsqueeze(-2)
-
-    assert _vmono.shape == tensor.shape
-    assert (_vmono == tensor).all()
-
-
-def test_astensor_mono_dipole() -> None:
-    pot = Potential(mono=vmono, dipole=vdipole)
-    tensor = pot.as_tensor()
-
-    ref = pack([vmono, vdipole], value=defaults.PADNZ, axis=AXIS)
-    assert ref.shape == tensor.shape
-    assert (ref == tensor).all()
+    vec = pot.pack(layout)
+    assert vec is vmono
+    restored = Potential.unpack(vec, layout)
+    assert restored.mono is vec
+    assert restored.dipole is None
+    assert restored.quadrupole is None
 
 
-def test_astensor_all() -> None:
-    pot = Potential(mono=vmono, dipole=vdipole, quad=vquad)
-    tensor = pot.as_tensor()
+def test_pack_unpack_monopole_and_dipole() -> None:
+    """Monopole + dipole packs into a contiguous 1D vector of size nao + 3*nat."""
+    vmono = torch.randn(6, device=DEVICE, dtype=torch.float64)
+    vdip = torch.randn((2, 3), device=DEVICE, dtype=torch.float64)
+    pot = Potential(mono=vmono, dipole=vdip)
+    layout = pot.layout()
+    assert layout == MultipoleLayout(
+        nao=6, nat=2, has_dipole=True, has_quadrupole=False
+    )
+    assert layout.size == 12
 
-    ref = pack([vmono, vdipole, vquad], value=defaults.PADNZ, axis=AXIS)
-    assert ref.shape == tensor.shape
-    assert (ref == tensor).all()
+    vec = pot.pack(layout)
+    assert vec.shape == (12,)
+    torch.testing.assert_close(vec[:6], vmono)
+    torch.testing.assert_close(vec[6:], vdip.reshape(-1))
 
-
-# from tensor: single
-
-
-def test_fromtensor_mono() -> None:
-    pot = Potential.from_tensor(vmono, data)
-
-    assert (pot.mono == vmono).all()
-    assert pot.dipole is None
-    assert pot.quad is None
-
-
-def test_fromtensor_mono_withpack() -> None:
-    tensor = pack([vmono], value=defaults.PADNZ, axis=AXIS)
-    pot = Potential.from_tensor(tensor, data, batch_mode=2)
-
-    assert (pot.mono == tensor).all()
-    assert pot.dipole is None
-    assert pot.quad is None
+    restored = Potential.unpack(vec, layout)
+    torch.testing.assert_close(restored.mono, vmono)
+    assert restored.dipole is not None
+    torch.testing.assert_close(restored.dipole, vdip)
+    assert restored.quadrupole is None
 
 
-def test_fromtensor_mono_dipole() -> None:
-    tensor = pack([vmono, vdipole], value=defaults.PADNZ, axis=AXIS)
-    pot = Potential.from_tensor(tensor, data)
+def test_pack_unpack_full_multipoles_and_batched() -> None:
+    """Full multipoles round-trip in 1D and batched shapes with Frobenius scaling."""
+    nbatch = 4
+    mono = torch.randn((nbatch, 6), device=DEVICE, dtype=torch.float64)
+    dip = torch.randn((nbatch, 2, 3), device=DEVICE, dtype=torch.float64)
+    quad = torch.randn((nbatch, 2, 6), device=DEVICE, dtype=torch.float64)
 
-    assert (pot.mono == vmono).all()
-    assert (pot.dipole == vdipole).all()
-    assert pot.quad is None
+    ch = Charges(mono=mono, dipole=dip, quadrupole=quad)
+    pot = Potential(mono=mono, dipole=dip, quadrupole=quad)
+    layout = pot.layout()
+    assert layout == MultipoleLayout(
+        nao=6, nat=2, has_dipole=True, has_quadrupole=True
+    )
+    assert layout.size == 24
+
+    c_vec = ch.pack(layout)
+    p_vec = pot.pack(layout)
+    assert c_vec.shape == (nbatch, 24)
+    assert p_vec.shape == (nbatch, 24)
+
+    # Reciprocal sqrt(2) / (1/sqrt(2)) scaling preserves the dual pairing.
+    raw_pair = (
+        (mono * mono).sum(-1)
+        + (dip * dip).sum((-2, -1))
+        + (quad * quad).sum((-2, -1))
+    )
+    packed_pair = (c_vec * p_vec).sum(-1)
+    torch.testing.assert_close(packed_pair, raw_pair, rtol=1e-14, atol=1e-14)
+
+    # Check exact off-diagonal factor on unit quadrupole.
+    unit_q = torch.ones((1, 6), device=DEVICE, dtype=torch.float64)
+    u_lay = MultipoleLayout(nao=1, nat=1, has_dipole=False, has_quadrupole=True)
+    u_vec = Charges(
+        mono=torch.zeros(1, device=DEVICE, dtype=torch.float64),
+        quadrupole=unit_q,
+    ).pack(u_lay)
+    s2 = math.sqrt(2.0)
+    torch.testing.assert_close(
+        u_vec[1:],
+        torch.tensor(
+            [1.0, s2, 1.0, s2, s2, 1.0], device=DEVICE, dtype=torch.float64
+        ),
+    )
+
+    ch_rt = Charges.unpack(c_vec, layout)
+    pot_rt = Potential.unpack(p_vec, layout)
+    assert ch_rt.quadrupole is not None and pot_rt.quadrupole is not None
+    torch.testing.assert_close(ch_rt.quadrupole, quad, rtol=1e-14, atol=1e-14)
+    torch.testing.assert_close(pot_rt.quadrupole, quad, rtol=1e-14, atol=1e-14)
 
 
-def test_fromtensor_all() -> None:
-    tensor = pack([vmono, vdipole, vquad], value=defaults.PADNZ, axis=AXIS)
-    pot = Potential.from_tensor(tensor, data, pad=defaults.PADNZ)
+def test_container_addition_is_vector_space() -> None:
+    """Adding two Potentials or Charges sums present components out of place."""
+    m = torch.ones(4, device=DEVICE, dtype=torch.float64)
+    d = torch.full((2, 3), 2.0, device=DEVICE, dtype=torch.float64)
+    p1 = Potential(mono=m)
+    p2 = Potential(mono=m, dipole=d)
+    total = p1 + p2 + p1
+    assert total.mono is not None and total.dipole is not None
+    torch.testing.assert_close(total.mono, 3.0 * m)
+    torch.testing.assert_close(total.dipole, d)
+    assert total.quadrupole is None
 
-    assert (pot.mono == vmono).all()
-    assert (pot.dipole == vdipole).all()
-    assert (pot.quad == vquad).all()
-
-
-# from tensor: batched
-
-
-def test_fromtensor_mono_batch() -> None:
-    pot = Potential.from_tensor(vmonob, datab, batch_mode=1)
-
-    assert (pot.mono == vmonob).all()
-    assert pot.dipole is None
-    assert pot.quad is None
-
-
-def test_fromtensor_mono_batch_withpack() -> None:
-    tensor = pack([vmonob], value=defaults.PADNZ, axis=AXISB)
-
-    # packing adds a dimension, so we must update the shape info
-    localdata = datab.copy()
-    localdata["mono"] = tensor.shape
-
-    pot = Potential.from_tensor(tensor, localdata, batch_mode=1)
-
-    assert (pot.mono == tensor).all()
-    assert pot.dipole is None
-    assert pot.quad is None
-
-
-def test_fromtensor_mono_dipole_batch() -> None:
-    tensor = pack([vmonob, vdipoleb], value=PAD, axis=AXISB)
-    pot = Potential.from_tensor(tensor, datab, batch_mode=1, pad=PAD)
-
-    assert (pot.mono == vmonob).all()
-    assert (pot.dipole == vdipoleb).all()
-    assert pot.quad is None
-
-
-def test_fromtensor_all_batch() -> None:
-    tensor = pack([vmonob, vdipoleb, vquadb], value=PAD, axis=AXISB)
-    pot = Potential.from_tensor(tensor, datab, batch_mode=1, pad=PAD)
-
-    assert (pot.mono == vmonob).all()
-    assert (pot.dipole == vdipoleb).all()
-    assert (pot.quad == vquadb).all()
+    with pytest.raises(TypeError):
+        _ = p1 + Charges(mono=m)  # type: ignore[operator]

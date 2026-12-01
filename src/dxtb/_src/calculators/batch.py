@@ -30,7 +30,7 @@ from torch.utils import _pytree as pytree
 
 from dxtb import OutputHandler, labels
 from dxtb._src.calculators.model import Model, System
-from dxtb._src.calculators.result import ChargeResult, PotentialResult, Result
+from dxtb._src.calculators.result import Charges, Potential, Result
 from dxtb._src.calculators.singlepoint import (
     Scalar,
     _singlepoint_core,
@@ -821,10 +821,8 @@ def pack_lane_results(
         n: _pad_to([getattr(r, n) for r in results], tl, ref) for n, tl in tails
     }
     iters = torch.stack([r.iterations.reshape(()) for r in results])
-    ch = _pack_box(ChargeResult, [r.charges for r in results], mao, mat, ref)
-    pt = _pack_box(
-        PotentialResult, [r.potential for r in results], mao, mat, ref
-    )
+    ch = _pack_box(Charges, [r.charges for r in results], mao, mat, ref)
+    pt = _pack_box(Potential, [r.potential for r in results], mao, mat, ref)
     return Result(classical=cls_p, iterations=iters, charges=ch, potential=pt, converged=conv, residual=resid, **pad)  # type: ignore[arg-type]
 
 

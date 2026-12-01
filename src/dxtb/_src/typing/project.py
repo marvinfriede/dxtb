@@ -23,16 +23,10 @@ Project-specific type annotations.
 
 from __future__ import annotations
 
-import torch
-from tad_mctc.typing import Tensor
-
 from .builtin import TypedDict
 from .compat import Slicer
 
-__all__ = [
-    "ContainerData",
-    "Slicers",
-]
+__all__ = ["Slicers"]
 
 
 class Slicers(TypedDict):
@@ -44,19 +38,3 @@ class Slicers(TypedDict):
     """Slicer for shell-resolved variables."""
     atom: Slicer
     """Slicer for atom-resolved variables."""
-
-
-class ContainerData(TypedDict):
-    """Shape and label information of Potentials."""
-
-    mono: torch.Size | None
-    """Shape of the monopolar potential."""
-
-    dipole: torch.Size | None
-    """Shape of the dipolar potential."""
-
-    quad: torch.Size | None
-    """Shape of the quadrupolar potential."""
-
-    label: list[str] | str | None
-    """Labels for the interactions contributing to the potential."""

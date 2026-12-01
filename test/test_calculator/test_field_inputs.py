@@ -116,8 +116,8 @@ def test_field_call_data_vmap_matches_loop() -> None:
     atom_quad = torch.arange(18, dtype=torch.double).reshape(3, 6) / 100
     charges = Charges(
         mono=qorb,
-        dipole=ihelp.spread_atom_to_orbital(atom_dipole, dim=-2, extra=True),
-        quad=ihelp.spread_atom_to_orbital(atom_quad, dim=-2, extra=True),
+        dipole=atom_dipole,
+        quadrupole=atom_quad,
     )
     efield = new_efield(torch.zeros(3, dtype=torch.double))
     efield_grad = new_efield_grad(torch.zeros((3, 3), dtype=torch.double))
@@ -154,7 +154,8 @@ def test_field_call_data_vmap_matches_loop() -> None:
         call_data[efield_grad.label] = build_electric_field_grad_cache(
             positions, g
         )
-        return interactions.get_potential(call_data, charges, ihelp).as_tensor()
+        pot = interactions.get_potential(call_data, charges, ihelp)
+        return pot.pack(pot.layout())
 
     mapped_potential = torch.func.vmap(potential)(fields, grads)
     loop_potential = torch.stack(

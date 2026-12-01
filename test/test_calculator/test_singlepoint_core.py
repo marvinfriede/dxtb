@@ -37,7 +37,7 @@ from dxtb import (
 )
 from dxtb._src.calculators.config import Config
 from dxtb._src.calculators.model import Model, System
-from dxtb._src.calculators.result import ChargeResult, PotentialResult, Result
+from dxtb._src.calculators.result import Result
 from dxtb._src.calculators.singlepoint import singlepoint
 from dxtb._src.components.interactions.container import Charges, Potential
 
@@ -214,8 +214,8 @@ def test_core_singlepoint_without_calculator_is_history_independent() -> None:
         "residual",
     }
     assert not hasattr(first, "status")
-    assert not isinstance(first.charges, Charges)
-    assert not isinstance(first.potential, Potential)
+    assert isinstance(first.charges, Charges)
+    assert isinstance(first.potential, Potential)
     for value in (first.charges, first.potential):
         assert value is not None
         assert not hasattr(value, "batch_mode")
@@ -261,12 +261,14 @@ def test_default_full_singlepoint_uses_functional_route(
     assert isinstance(functional, SCFResult)
     assert result.charges is not None
     assert result.potential is not None
+    assert result.charges is functional.charges
+    assert result.potential is functional.potential
     assert result.charges.mono is functional.charges.mono
     assert result.charges.dipole is functional.charges.dipole
-    assert result.charges.quadrupole is functional.charges.quad
+    assert result.charges.quadrupole is functional.charges.quadrupole
     assert result.potential.mono is functional.potential.mono
     assert result.potential.dipole is functional.potential.dipole
-    assert result.potential.quadrupole is functional.potential.quad
+    assert result.potential.quadrupole is functional.potential.quadrupole
     assert result.iterations is functional.iterations
     assert result.converged is functional.converged
     assert result.residual is functional.residual
@@ -430,15 +432,11 @@ def test_production_singlepoint_matches_legacy_full(
     torch.testing.assert_close(actual.scf, expected.energy)
     torch.testing.assert_close(actual.fenergy, expected.fenergy)
     assert actual.charges is not None and actual.potential is not None
-    for legacy_name, result_name in (
-        ("mono", "mono"),
-        ("dipole", "dipole"),
-        ("quad", "quadrupole"),
-    ):
-        expected_charge = getattr(expected.charges, legacy_name, None)
-        expected_potential = getattr(expected.potential, legacy_name, None)
-        actual_charge = getattr(actual.charges, result_name)
-        actual_potential = getattr(actual.potential, result_name)
+    for field_name in ("mono", "dipole", "quadrupole"):
+        expected_charge = getattr(expected.charges, field_name)
+        expected_potential = getattr(expected.potential, field_name)
+        actual_charge = getattr(actual.charges, field_name)
+        actual_potential = getattr(actual.potential, field_name)
         if expected_charge is None:
             assert actual_charge is None
         else:
@@ -1008,8 +1006,8 @@ def test_result_charge_and_potential_are_plain_values() -> None:
     """Result payloads use narrow immutable values without SCF container API."""
     system, positions = _system()
     result = singlepoint(system, positions)
-    assert isinstance(result.charges, ChargeResult)
-    assert isinstance(result.potential, PotentialResult)
+    assert isinstance(result.charges, Charges)
+    assert isinstance(result.potential, Potential)
     assert result.charges.mono.numel() > 0
     assert result.potential.mono is not None
     assert result.potential.mono.numel() > 0

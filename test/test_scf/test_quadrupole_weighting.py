@@ -18,10 +18,10 @@
 WP1 tests for GFN2-xTB quadrupole metric weighting (upstream tblite #406 / 28ce7a7).
 
 Covers:
-- 1.6 A: Coordinate transformation (weighted packing/unpacking for charges and
-  potentials, exact component factors, Frobenius norm equivalence and SO(3)
+- 1.6 A: Coordinate transformation (weighted 1D packing/unpacking for charges
+  and potentials, exact component factors, Frobenius norm equivalence and SO(3)
   invariance, energy pairing preservation, GFN1/zero-quadrupole handling,
-  PADNZ padding projection without 1-ULP drift, and AD transforms).
+  inactive orbital/atom residual masking, and AD transforms).
 - 1.6 B: Rotational invariance on non-linear molecules (H2O, glycine, PbH4-BiH3)
   across Broyden and Anderson convergers and potential and charge SCF variables.
 - 1.5: Reproducible isolation of the charge-mode orbital-anisotropy effect at
@@ -41,20 +41,14 @@ from torch.func import grad, jacfwd, jacrev, vmap
 from dxtb import GFN1_XTB, GFN2_XTB, Calculator
 from dxtb._src.calculators.config.main import Config
 from dxtb._src.calculators.model import Model
-from dxtb._src.constants import defaults, labels
+from dxtb._src.constants import labels
 from dxtb._src.param.module import ParamModule
 from dxtb._src.scf import (
-    ChargeLayout,
     Charges,
+    MultipoleLayout,
     Potential,
-    PotentialLayout,
     SCFConvergence,
-    mask_packed_rows,
-    pack_charges,
-    pack_potential,
-    restore_layout_padding,
-    unpack_charges,
-    unpack_potential,
+    mask_multipole_vector,
 )
 from dxtb._src.scf.problem import SCFProblem, SCFVariable
 from dxtb._src.scf.solver import _solve_map, setup_solver_settings
@@ -131,12 +125,7 @@ def _compute_torque(
 
 def test_quadrupole_packing_exact_component_factors() -> None:
     """Verify exact sqrt(2) and 1/sqrt(2) factors for all 6 quadrupole components."""
-    c_layout = ChargeLayout(
-        mono_shape=(7,), dipole_shape=(1, 3), quadrupole_shape=(1, 6)
-    )
-    p_layout = PotentialLayout(
-        mono_shape=(7,), dipole_shape=(1, 3), quadrupole_shape=(1, 6)
-    )
+    layout = MultipoleLayout(nao=7, nat=1, has_dipole=True, has_quadrupole=True)
 
     mono = torch.zeros(7, dtype=DTYPE, device=DEVICE)
     dipole = torch.zeros((1, 3), dtype=DTYPE, device=DEVICE)
@@ -153,44 +142,39 @@ def test_quadrupole_packing_exact_component_factors() -> None:
         device=DEVICE,
     )
 
-    packed_c = pack_charges(
-        Charges(mono=mono, dipole=dipole, quad=unit_quad), c_layout
+    packed_c = Charges(mono=mono, dipole=dipole, quadrupole=unit_quad).pack(
+        layout
     )
+    assert packed_c.shape == (16,)
     torch.testing.assert_close(
-        packed_c[2, :6], expected_charge_weights, atol=0.0, rtol=0.0
+        packed_c[10:], expected_charge_weights, atol=0.0, rtol=0.0
     )
-    assert float(packed_c[2, 6].item()) == float(defaults.PADNZ)
 
-    packed_p = pack_potential(
-        Potential(mono=mono, dipole=dipole, quad=unit_quad), p_layout
+    packed_p = Potential(mono=mono, dipole=dipole, quadrupole=unit_quad).pack(
+        layout
     )
+    assert packed_p.shape == (16,)
     torch.testing.assert_close(
-        packed_p[2, :6], expected_potential_weights, atol=0.0, rtol=0.0
+        packed_p[10:], expected_potential_weights, atol=0.0, rtol=0.0
     )
-    assert float(packed_p[2, 6].item()) == float(defaults.PADNZ)
 
     # Inverse unpacking recovers original physical values.
-    unpacked_c = unpack_charges(packed_c, c_layout)
-    assert unpacked_c.quad is not None
+    unpacked_c = Charges.unpack(packed_c, layout)
+    assert unpacked_c.quadrupole is not None
     torch.testing.assert_close(
-        unpacked_c.quad, unit_quad, atol=1.0e-15, rtol=1.0e-15
+        unpacked_c.quadrupole, unit_quad, atol=1.0e-15, rtol=1.0e-15
     )
 
-    unpacked_p = unpack_potential(packed_p, p_layout)
-    assert unpacked_p.quad is not None
+    unpacked_p = Potential.unpack(packed_p, layout)
+    assert unpacked_p.quadrupole is not None
     torch.testing.assert_close(
-        unpacked_p.quad, unit_quad, atol=1.0e-15, rtol=1.0e-15
+        unpacked_p.quadrupole, unit_quad, atol=1.0e-15, rtol=1.0e-15
     )
 
 
 def test_packed_quadrupole_frobenius_norm_and_so3_invariance() -> None:
     """Packed quadrupole L2 norm equals full 3x3 Frobenius norm and is SO(3)-invariant."""
-    c_layout = ChargeLayout(
-        mono_shape=(4,), dipole_shape=(3, 3), quadrupole_shape=(3, 6)
-    )
-    p_layout = PotentialLayout(
-        mono_shape=(4,), dipole_shape=(3, 3), quadrupole_shape=(3, 6)
-    )
+    layout = MultipoleLayout(nao=4, nat=3, has_dipole=True, has_quadrupole=True)
 
     # Three distinct traceless symmetric 3x3 quadrupole tensors.
     q_packed = torch.tensor(
@@ -217,10 +201,10 @@ def test_packed_quadrupole_frobenius_norm_and_so3_invariance() -> None:
 
     mono = torch.zeros(4, dtype=DTYPE, device=DEVICE)
     dip = torch.zeros((3, 3), dtype=DTYPE, device=DEVICE)
-    packed_state = pack_charges(
-        Charges(mono=mono, dipole=dip, quad=q_packed), c_layout
+    packed_state = Charges(mono=mono, dipole=dip, quadrupole=q_packed).pack(
+        layout
     )
-    packed_quad_norm = torch.linalg.vector_norm(packed_state[2, :18])
+    packed_quad_norm = torch.linalg.vector_norm(packed_state[13:])
     torch.testing.assert_close(
         packed_quad_norm, frob_norm, atol=1.0e-15, rtol=1.0e-15
     )
@@ -229,107 +213,78 @@ def test_packed_quadrupole_frobenius_norm_and_so3_invariance() -> None:
     rot = _rotation_matrix()
     q_rot_full = torch.einsum("ab,...bc,dc->...ad", rot, q_full, rot)
     q_rot_packed = _full_3x3_to_packed_quad(q_rot_full)
-    packed_rot_state = pack_charges(
-        Charges(mono=mono, dipole=dip, quad=q_rot_packed), c_layout
-    )
-    packed_rot_norm = torch.linalg.vector_norm(packed_rot_state[2, :18])
+    packed_rot_state = Charges(
+        mono=mono, dipole=dip, quadrupole=q_rot_packed
+    ).pack(layout)
+    packed_rot_norm = torch.linalg.vector_norm(packed_rot_state[13:])
     torch.testing.assert_close(
         packed_rot_norm, frob_norm, atol=1.0e-15, rtol=1.0e-15
     )
 
     # Dual pairing <v_packed, q_packed> is preserved by reciprocal scaling.
-    packed_pot = pack_potential(
-        Potential(mono=mono, dipole=dip, quad=v_packed), p_layout
+    packed_pot = Potential(mono=mono, dipole=dip, quadrupole=v_packed).pack(
+        layout
     )
     raw_pairing = (v_packed * q_packed).sum()
-    packed_pairing = (packed_pot[2, :18] * packed_state[2, :18]).sum()
+    packed_pairing = torch.dot(packed_pot, packed_state)
     torch.testing.assert_close(
         packed_pairing, raw_pairing, atol=1.0e-15, rtol=1.0e-15
     )
 
 
-def test_quadrupole_absent_zero_and_padding_projection_no_ulp_drift() -> None:
-    """Verify GFN1 (None), zero quadrupoles, and bitwise-exact padding projections."""
+def test_quadrupole_absent_zero_and_masking_no_ulp_drift() -> None:
+    """Verify GFN1 (None), zero quadrupoles, and bitwise-exact active masking."""
     # 1. Absent quadrupoles (GFN1 layout).
-    gfn1_c_layout = ChargeLayout(mono_shape=(5,))
-    gfn1_p_layout = PotentialLayout(mono_shape=(5,))
+    gfn1_layout = MultipoleLayout(nao=5)
     mono = torch.linspace(-0.3, 0.4, 5, dtype=DTYPE, device=DEVICE)
-    pc1 = pack_charges(Charges(mono=mono), gfn1_c_layout)
-    uc1 = unpack_charges(pc1, gfn1_c_layout)
-    assert uc1.dipole is None and uc1.quad is None
+    pc1 = Charges(mono=mono).pack(gfn1_layout)
+    assert pc1 is mono
+    uc1 = Charges.unpack(pc1, gfn1_layout)
+    assert uc1.dipole is None and uc1.quadrupole is None
     torch.testing.assert_close(uc1.mono, mono, atol=0.0, rtol=0.0)
 
-    pp1 = pack_potential(Potential(mono=mono), gfn1_p_layout)
-    up1 = unpack_potential(pp1, gfn1_p_layout)
-    assert up1.dipole is None and up1.quad is None
+    pp1 = Potential(mono=mono).pack(gfn1_layout)
+    assert pp1 is mono
+    up1 = Potential.unpack(pp1, gfn1_layout)
+    assert up1.dipole is None and up1.quadrupole is None
     torch.testing.assert_close(up1.mono, mono, atol=0.0, rtol=0.0)
 
     # 2. Zero quadrupoles.
-    c_layout = ChargeLayout((8,), (2, 3), (2, 6))
-    p_layout = PotentialLayout((8,), (2, 3), (2, 6))
+    layout = MultipoleLayout(nao=8, nat=2, has_dipole=True, has_quadrupole=True)
     z_mono = torch.zeros(8, dtype=DTYPE, device=DEVICE)
     z_dip = torch.zeros((2, 3), dtype=DTYPE, device=DEVICE)
     z_quad = torch.zeros((2, 6), dtype=DTYPE, device=DEVICE)
-    pc_zero = pack_charges(
-        Charges(mono=z_mono, dipole=z_dip, quad=z_quad), c_layout
+    pc_zero = Charges(mono=z_mono, dipole=z_dip, quadrupole=z_quad).pack(layout)
+    assert bool((pc_zero == 0.0).all())
+    pp_zero = Potential(mono=z_mono, dipole=z_dip, quadrupole=z_quad).pack(
+        layout
     )
-    assert bool((pc_zero[2, :12] == 0.0).all())
-    pp_zero = pack_potential(
-        Potential(mono=z_mono, dipole=z_dip, quad=z_quad), p_layout
-    )
-    assert bool((pp_zero[2, :12] == 0.0).all())
+    assert bool((pp_zero == 0.0).all())
 
-    # 3. Padding projections preserve active entries bitwise (zero 1-ULP drift).
-    # Note: 7.0 * sqrt(2) / sqrt(2) != 7.0 in IEEE-754 float64, so a projection
-    # that round-tripped through unpack/pack would alter active entries by 1 ULP.
-    wide_c_layout = ChargeLayout((15,), (2, 3), (2, 6))
-    wide_p_layout = PotentialLayout((15,), (2, 3), (2, 6))
+    # 3. mask_multipole_vector preserves active entries bitwise (zero 1-ULP drift).
+    wide_layout = MultipoleLayout(
+        nao=15, nat=2, has_dipole=True, has_quadrupole=True
+    )
     active_mono = torch.arange(1, 16, dtype=DTYPE, device=DEVICE)
     active_dip = torch.arange(1, 7, dtype=DTYPE, device=DEVICE).reshape(2, 3)
     active_quad = torch.full((2, 6), 7.0, dtype=DTYPE, device=DEVICE)
-
-    packed_c = pack_charges(
-        Charges(mono=active_mono, dipole=active_dip, quad=active_quad),
-        wide_c_layout,
-    )
-    corrupted_c = packed_c.clone()
-    corrupted_c[1, 6:] = 123.0
-    corrupted_c[2, 12:] = 456.0
-    projected_c = restore_layout_padding(
-        corrupted_c, wide_c_layout.shapes, "charge"
-    )
-    assert torch.equal(projected_c, packed_c)
-
-    packed_p = pack_potential(
-        Potential(mono=active_mono, dipole=active_dip, quad=active_quad),
-        wide_p_layout,
-    )
-    corrupted_p = packed_p.clone()
-    corrupted_p[1, 6:] = -321.0
-    corrupted_p[2, 12:] = -654.0
-    projected_p = restore_layout_padding(
-        corrupted_p, wide_p_layout.shapes, "potential"
-    )
-    assert torch.equal(projected_p, packed_p)
-
-    # mask_packed_rows also preserves active entries bitwise.
+    packed_c = Charges(
+        mono=active_mono, dipole=active_dip, quadrupole=active_quad
+    ).pack(wide_layout)
     orbital_mask = torch.ones(15, dtype=torch.bool, device=DEVICE)
     atom_mask = torch.ones(2, dtype=torch.bool, device=DEVICE)
-    masked_c = mask_packed_rows(
-        corrupted_c,
-        wide_c_layout.shapes,
+    masked_c = mask_multipole_vector(
+        packed_c,
+        wide_layout,
         orbital_mask=orbital_mask,
         atom_mask=atom_mask,
-        kind="charge",
-        pad_value=float(defaults.PADNZ),
     )
     assert torch.equal(masked_c, packed_c)
 
 
 def test_quadrupole_packing_gradients_and_transforms() -> None:
     """Verify autograd.grad, jacrev, jacfwd, and vmap through pack/unpack."""
-    c_layout = ChargeLayout((4,), (2, 3), (2, 6))
-    p_layout = PotentialLayout((4,), (2, 3), (2, 6))
+    layout = MultipoleLayout(nao=4, nat=2, has_dipole=True, has_quadrupole=True)
     mono = torch.linspace(0.1, 0.4, 4, dtype=DTYPE, device=DEVICE)
     dip = torch.linspace(-0.2, 0.3, 6, dtype=DTYPE, device=DEVICE).reshape(2, 3)
     quad = torch.linspace(
@@ -337,14 +292,10 @@ def test_quadrupole_packing_gradients_and_transforms() -> None:
     ).reshape(2, 6)
 
     def pack_c_quad(q: torch.Tensor) -> torch.Tensor:
-        return pack_charges(Charges(mono=mono, dipole=dip, quad=q), c_layout)[
-            2, :12
-        ]
+        return Charges(mono=mono, dipole=dip, quadrupole=q).pack(layout)[10:]
 
     def pack_p_quad(q: torch.Tensor) -> torch.Tensor:
-        return pack_potential(
-            Potential(mono=mono, dipole=dip, quad=q), p_layout
-        )[2, :12]
+        return Potential(mono=mono, dipole=dip, quadrupole=q).pack(layout)[10:]
 
     loss = (pack_c_quad(quad) ** 2).sum()
     (g_quad,) = torch.autograd.grad(loss, quad)
@@ -375,12 +326,7 @@ def test_quadrupole_packing_gradients_and_transforms() -> None:
 
 def test_quadrupole_dual_pairing_and_derivatives() -> None:
     """Verify dual pairing <V_packed, q_packed> = <V_phys, q_phys> and its derivatives."""
-    c_layout = ChargeLayout(
-        mono_shape=(5,), dipole_shape=(3, 3), quadrupole_shape=(3, 6)
-    )
-    p_layout = PotentialLayout(
-        mono_shape=(5,), dipole_shape=(3, 3), quadrupole_shape=(3, 6)
-    )
+    layout = MultipoleLayout(nao=5, nat=3, has_dipole=True, has_quadrupole=True)
 
     q_mono = torch.tensor(
         [0.18, -0.31, 0.09, -0.14, 0.22],
@@ -443,14 +389,9 @@ def test_quadrupole_dual_pairing_and_derivatives() -> None:
         vd: torch.Tensor,
         vq: torch.Tensor,
     ) -> torch.Tensor:
-        pc = pack_charges(Charges(mono=qm, dipole=qd, quad=qq), c_layout)
-        pv = pack_potential(Potential(mono=vm, dipole=vd, quad=vq), p_layout)
-        # Sum over active columns of each row (excluding PADNZ tails).
-        return (
-            (pc[0, :5] * pv[0, :5]).sum()
-            + (pc[1, :9] * pv[1, :9]).sum()
-            + (pc[2, :18] * pv[2, :18]).sum()
-        )
+        pc = Charges(mono=qm, dipole=qd, quadrupole=qq).pack(layout)
+        pv = Potential(mono=vm, dipole=vd, quadrupole=vq).pack(layout)
+        return torch.dot(pc, pv)
 
     def physical_pairing(
         qm: torch.Tensor,
@@ -504,12 +445,7 @@ def test_quadrupole_dual_pairing_and_derivatives() -> None:
 
 def test_quadrupole_45deg_z_rotation_l2_vs_max_abs() -> None:
     """Demonstrate that 45-deg z-rotation preserves Frobenius L2 but changes max_abs from 1 to sqrt(2)."""
-    c_layout = ChargeLayout(
-        mono_shape=(1,), dipole_shape=(1, 3), quadrupole_shape=(1, 6)
-    )
-    p_layout = PotentialLayout(
-        mono_shape=(1,), dipole_shape=(1, 3), quadrupole_shape=(1, 6)
-    )
+    layout = MultipoleLayout(nao=1, nat=1, has_dipole=True, has_quadrupole=True)
     mono = torch.zeros(1, dtype=DTYPE, device=DEVICE)
     zero_dip = torch.zeros((1, 3), dtype=DTYPE, device=DEVICE)
 
@@ -540,12 +476,12 @@ def test_quadrupole_45deg_z_rotation_l2_vs_max_abs() -> None:
         rtol=1.0e-15,
     )
 
-    packed_c_0 = pack_charges(
-        Charges(mono=mono, dipole=zero_dip, quad=q_0), c_layout
-    )[2, :6]
-    packed_c_45 = pack_charges(
-        Charges(mono=mono, dipole=zero_dip, quad=q_45), c_layout
-    )[2, :6]
+    packed_c_0 = Charges(mono=mono, dipole=zero_dip, quadrupole=q_0).pack(
+        layout
+    )[4:]
+    packed_c_45 = Charges(mono=mono, dipole=zero_dip, quadrupole=q_45).pack(
+        layout
+    )[4:]
 
     sqrt2 = math.sqrt(2.0)
     # Euclidean (Frobenius) norm is sqrt(2) in both orientations.
@@ -583,12 +519,12 @@ def test_quadrupole_45deg_z_rotation_l2_vs_max_abs() -> None:
     v_45 = torch.tensor(
         [[0.0, 2.0, 0.0, 0.0, 0.0, 0.0]], dtype=DTYPE, device=DEVICE
     )
-    packed_p_0 = pack_potential(
-        Potential(mono=mono, dipole=zero_dip, quad=v_0), p_layout
-    )[2, :6]
-    packed_p_45 = pack_potential(
-        Potential(mono=mono, dipole=zero_dip, quad=v_45), p_layout
-    )[2, :6]
+    packed_p_0 = Potential(mono=mono, dipole=zero_dip, quadrupole=v_0).pack(
+        layout
+    )[4:]
+    packed_p_45 = Potential(mono=mono, dipole=zero_dip, quadrupole=v_45).pack(
+        layout
+    )[4:]
     torch.testing.assert_close(
         torch.linalg.vector_norm(packed_p_0),
         torch.tensor(sqrt2, dtype=DTYPE, device=DEVICE),
@@ -617,7 +553,7 @@ def test_quadrupole_45deg_z_rotation_l2_vs_max_abs() -> None:
 
 def test_dipole_rotation_l2_vs_max_abs() -> None:
     """Demonstrate that dipole rotation preserves L2 norm but changes max_abs by up to sqrt(2) (2D) or sqrt(3) (3D)."""
-    c_layout = ChargeLayout(mono_shape=(1,), dipole_shape=(1, 3))
+    c_layout = MultipoleLayout(nao=1, nat=1, has_dipole=True)
     mono = torch.zeros(1, dtype=DTYPE, device=DEVICE)
 
     # 2D rotation by -45 deg around z: mu = (1, 1, 0) -> (sqrt(2), 0, 0)
@@ -631,8 +567,8 @@ def test_dipole_rotation_l2_vs_max_abs() -> None:
     )
     dip_45 = dip_0 @ rot_z.T
 
-    packed_0 = pack_charges(Charges(mono=mono, dipole=dip_0), c_layout)[1, :3]
-    packed_45 = pack_charges(Charges(mono=mono, dipole=dip_45), c_layout)[1, :3]
+    packed_0 = Charges(mono=mono, dipole=dip_0).pack(c_layout)[1:]
+    packed_45 = Charges(mono=mono, dipole=dip_45).pack(c_layout)[1:]
     sqrt2 = math.sqrt(2.0)
     torch.testing.assert_close(
         torch.linalg.vector_norm(packed_0),
@@ -663,8 +599,8 @@ def test_dipole_rotation_l2_vs_max_abs() -> None:
 def test_scf_convergence_stopping_predicate_near_max_abs_boundary() -> None:
     """Exercise SCFConvergence stopping predicate and H2O SCF trajectory near the x_atol_max boundary."""
     # 1. Direct stopping-predicate boundary test for quadrupole and dipole residuals.
-    c_layout = ChargeLayout(
-        mono_shape=(1,), dipole_shape=(1, 3), quadrupole_shape=(1, 6)
+    c_layout = MultipoleLayout(
+        nao=1, nat=1, has_dipole=True, has_quadrupole=True
     )
     mono = torch.zeros(1, dtype=DTYPE, device=DEVICE)
     zero_dip = torch.zeros((1, 3), dtype=DTYPE, device=DEVICE)
@@ -675,18 +611,9 @@ def test_scf_convergence_stopping_predicate_near_max_abs_boundary() -> None:
     q_45 = torch.tensor(
         [[0.0, 1.0e-5, 0.0, 0.0, 0.0, 0.0]], dtype=DTYPE, device=DEVICE
     )
-    delta_0 = pack_charges(
-        Charges(mono=mono, dipole=zero_dip, quad=q_0), c_layout
-    )
-    delta_45 = pack_charges(
-        Charges(mono=mono, dipole=zero_dip, quad=q_45), c_layout
-    )
-    # Zero out PADNZ tails as project_residual does.
-    delta_0[:, 1:] = torch.where(
-        delta_0[:, 1:] == defaults.PADNZ, 0.0, delta_0[:, 1:]
-    )
-    delta_45[:, 1:] = torch.where(
-        delta_45[:, 1:] == defaults.PADNZ, 0.0, delta_45[:, 1:]
+    delta_0 = Charges(mono=mono, dipole=zero_dip, quadrupole=q_0).pack(c_layout)
+    delta_45 = Charges(mono=mono, dipole=zero_dip, quadrupole=q_45).pack(
+        c_layout
     )
 
     res_0 = SCFConvergence.residual(delta_0)
@@ -933,12 +860,11 @@ def test_charge_mode_residual_orientation_sensitivity_is_orbital_anisotropy() ->
             )
             # Weight by sqrt(N_s) so sum_{mu in s} (mean_orb_q * sqrt(N_s))^2 = q_shell^2.
             iso_mono = mean_orb_q * sqrt_n_orb
-            return pack_charges(
-                Charges(
-                    mono=iso_mono, dipole=charges.dipole, quad=charges.quad
-                ),
-                inputs.charge_layout,
-            )
+            return Charges(
+                mono=iso_mono,
+                dipole=charges.dipole,
+                quadrupole=charges.quadrupole,
+            ).pack(inputs.charge_layout)
 
         def _iso_map(x: torch.Tensor):
             res = problem.map(x)
@@ -946,10 +872,11 @@ def test_charge_mode_residual_orientation_sensitivity_is_orbital_anisotropy() ->
 
             return replace(res, mapped_x=_iso_pack(res.charges))
 
+        lay = inputs.charge_layout
         init_charges = Charges(
             mono=guess,
-            dipole=guess.new_zeros(inputs.charge_layout.dipole_shape),
-            quad=guess.new_zeros(inputs.charge_layout.quadrupole_shape),
+            dipole=guess.new_zeros((lay.nat, 3)),
+            quadrupole=guess.new_zeros((lay.nat, 6)),
         )
         x0 = _iso_pack(init_charges)
         outcome = _solve_map(
@@ -972,7 +899,7 @@ def test_charge_mode_quadrupole_weighting_strictly_improves_invariance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Confirm sqrt(2) quadrupole weighting improves charge-mode invariance and never worsens the orbital-anisotropy baseline."""
-    import dxtb._src.scf.data as scf_data
+    import dxtb._src.components.interactions.container as container_mod
 
     def _measure_rot_and_torque(name: str) -> tuple[float, float, float]:
         sys = SYSTEMS[name]
@@ -1024,7 +951,7 @@ def test_charge_mode_quadrupole_weighting_strictly_improves_invariance(
 
     # Temporarily disable off-diagonal sqrt(2) weighting to measure pre-WP1 behavior.
     monkeypatch.setattr(
-        scf_data, "_QUAD_WEIGHTS", (1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
+        container_mod, "_QUAD_WEIGHTS", (1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
     )
     _, _, u_gly_tau = _measure_rot_and_torque("glycine")
     u_pb_de, u_pb_g, u_pb_tau = _measure_rot_and_torque("PbH4-BiH3")

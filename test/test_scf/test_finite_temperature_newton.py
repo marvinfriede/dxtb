@@ -22,9 +22,8 @@ import torch
 from torch.func import jvp
 
 from dxtb import GFN1_XTB, GFN2_XTB
-from dxtb._src.scf import SCFProblem, SCFVariable
+from dxtb._src.scf import Charges, SCFProblem, SCFVariable
 from dxtb._src.scf.broyden import BroydenConverger
-from dxtb._src.scf.data import unpack_charges
 from dxtb._src.scf.map import fock_initial_guess, potential_initial_guess
 from dxtb._src.scf.solver import SCFSolverSettings, _solve_map
 from dxtb._src.scf.spectral import fermi_density_matrix
@@ -50,7 +49,7 @@ def _small_active_case(
         case.inputs.fermi_settings is not None
         and case.inputs.fermi_settings.smear
     )
-    charges = unpack_charges(case.x, case.inputs.charge_layout)
+    charges = Charges.unpack(case.x, case.inputs.charge_layout)
     if variable is SCFVariable.CHARGE:
         return SCFProblem(case.inputs, variable), case.x
     if variable is SCFVariable.POTENTIAL:
@@ -152,7 +151,7 @@ def test_no2_active_smearing_broyden_converges() -> None:
         case.inputs.fermi_settings is not None
         and case.inputs.fermi_settings.smear
     )
-    charges = unpack_charges(case.x, case.inputs.charge_layout)
+    charges = Charges.unpack(case.x, case.inputs.charge_layout)
     guess, layout = potential_initial_guess(charges, case.inputs)
     problem = SCFProblem(
         case.inputs, SCFVariable.POTENTIAL, layout, primal=True

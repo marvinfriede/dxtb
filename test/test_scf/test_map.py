@@ -53,24 +53,18 @@ from dxtb._src.components.interactions.solvation.alpb import GeneralizedBorn
 from dxtb._src.constants import defaults
 from dxtb._src.param import ParamModule
 from dxtb._src.scf import (
-    ChargeLayout,
     Charges,
+    MultipoleLayout,
     Potential,
-    PotentialLayout,
     fock_initial_guess,
     fock_map,
     free_energy_from_spectral,
     interaction_energy_from_charges,
-    pack_charges,
-    pack_potential,
     potential_from_charges,
     potential_initial_guess,
-    potential_layout,
     potential_map,
     scf_map,
     setup_scf_inputs,
-    unpack_charges,
-    unpack_potential,
 )
 from dxtb._src.scf.converger import LinearConverger
 from dxtb._src.scf.data import InteractionEntry
@@ -194,22 +188,21 @@ def _prepare_case(
             system.config.scf,
         )
     if inputs is not None:
+        lay = inputs.charge_layout
         initial_charges = Charges(
             mono=guess,
             dipole=(
-                None
-                if inputs.charge_layout.dipole_shape is None
-                else guess.new_zeros(inputs.charge_layout.dipole_shape)
+                None if not lay.has_dipole else guess.new_zeros((lay.nat, 3))
             ),
-            quad=(
+            quadrupole=(
                 None
-                if inputs.charge_layout.quadrupole_shape is None
-                else guess.new_zeros(inputs.charge_layout.quadrupole_shape)
+                if not lay.has_quadrupole
+                else guess.new_zeros((lay.nat, 6))
             ),
         )
         rep = system.config.scf.variable
         if rep == SCFVariable.CHARGE:
-            x = pack_charges(initial_charges, inputs.charge_layout)
+            x = initial_charges.pack(lay)
         elif rep == SCFVariable.POTENTIAL:
             x, _ = potential_initial_guess(initial_charges, inputs)
         elif rep == SCFVariable.FOCK:
@@ -217,7 +210,7 @@ def _prepare_case(
         else:
             raise ValueError(f"Unknown variable {rep!r}.")
     else:
-        x = guess.unsqueeze(0)
+        x = guess
     return SimpleNamespace(
         method=method,
         sample_name=sample_name,
@@ -407,12 +400,12 @@ def _tensor_leaves(
     "layout,charges",
     [
         pytest.param(
-            ChargeLayout((5,)),
+            MultipoleLayout(nao=5),
             Charges(mono=torch.arange(5, dtype=torch.double)),
             id="monopole",
         ),
         pytest.param(
-            ChargeLayout((5,), (2, 3)),
+            MultipoleLayout(nao=5, nat=2, has_dipole=True),
             Charges(
                 mono=torch.arange(5, dtype=torch.double),
                 dipole=torch.arange(6, dtype=torch.double).reshape(2, 3),
@@ -420,36 +413,30 @@ def _tensor_leaves(
             id="dipole",
         ),
         pytest.param(
-            ChargeLayout((5,), (2, 3), (2, 6)),
+            MultipoleLayout(nao=5, nat=2, has_dipole=True, has_quadrupole=True),
             Charges(
                 mono=torch.arange(5, dtype=torch.double),
                 dipole=torch.arange(6, dtype=torch.double).reshape(2, 3),
-                quad=torch.arange(12, dtype=torch.double).reshape(2, 6),
+                quadrupole=torch.arange(12, dtype=torch.double).reshape(2, 6),
             ),
             id="quadrupole",
         ),
     ],
 )
 def test_charge_layout_round_trip(
-    layout: ChargeLayout, charges: Charges
+    layout: MultipoleLayout, charges: Charges
 ) -> None:
-    packed = pack_charges(charges, layout)
-    unpacked = unpack_charges(packed, layout)
-    _assert_tensor_equal(packed, pack_charges(unpacked, layout))
+    packed = charges.pack(layout)
+    assert packed.shape == (layout.size,)
+    unpacked = Charges.unpack(packed, layout)
+    _assert_tensor_equal(packed, unpacked.pack(layout))
     _assert_tensor_equal(unpacked.mono, charges.mono)
     if charges.dipole is not None:
         assert unpacked.dipole is not None
         _assert_tensor_equal(unpacked.dipole, charges.dipole)
-    if charges.quad is not None:
-        assert unpacked.quad is not None
-        _assert_tensor_equal(unpacked.quad, charges.quad)
-    if packed.shape[0] > 1:
-        for row, shape in enumerate(layout.shapes):
-            length = shape[0]
-            for size in shape[1:]:
-                length *= size
-            if length < packed.shape[-1]:
-                assert torch.all(packed[row, length:] == defaults.PADNZ)
+    if charges.quadrupole is not None:
+        assert unpacked.quadrupole is not None
+        _assert_tensor_equal(unpacked.quadrupole, charges.quadrupole)
 
 
 def _check_raw_map_invariants(case: SimpleNamespace, x: torch.Tensor) -> None:
@@ -460,16 +447,16 @@ def _check_raw_map_invariants(case: SimpleNamespace, x: torch.Tensor) -> None:
         assert bool(actual.fermi_status.converged.all())
         assert bool(actual.fermi_status.electron_count_ok.all())
 
-    unpacked = unpack_charges(actual.mapped_x, case.inputs.charge_layout)
+    unpacked = Charges.unpack(actual.mapped_x, case.inputs.charge_layout)
     _assert_tensor_equal(actual.charges.mono, unpacked.mono)
     if unpacked.dipole is not None:
         assert actual.charges.dipole is not None
         _assert_tensor_equal(actual.charges.dipole, unpacked.dipole)
-    if unpacked.quad is not None:
-        assert actual.charges.quad is not None
-        _assert_tensor_equal(actual.charges.quad, unpacked.quad)
+    if unpacked.quadrupole is not None:
+        assert actual.charges.quadrupole is not None
+        _assert_tensor_equal(actual.charges.quadrupole, unpacked.quadrupole)
 
-    input_charges = unpack_charges(x, case.inputs.charge_layout)
+    input_charges = Charges.unpack(x, case.inputs.charge_layout)
     expected_potential = potential_from_charges(input_charges, case.inputs)
     _assert_tensor_equal(actual.driving_potential.mono, expected_potential.mono)
     if expected_potential.dipole is not None:
@@ -477,10 +464,10 @@ def _check_raw_map_invariants(case: SimpleNamespace, x: torch.Tensor) -> None:
         _assert_tensor_equal(
             actual.driving_potential.dipole, expected_potential.dipole
         )
-    if expected_potential.quad is not None:
-        assert actual.driving_potential.quad is not None
+    if expected_potential.quadrupole is not None:
+        assert actual.driving_potential.quadrupole is not None
         _assert_tensor_equal(
-            actual.driving_potential.quad, expected_potential.quad
+            actual.driving_potential.quadrupole, expected_potential.quadrupole
         )
 
     # Coefficients are compared through their occupation-weighted
@@ -500,21 +487,21 @@ def test_gfn1_h2o_raw_map_initial_and_perturbed() -> None:
 
     perturbed = _prepare_case(GFN1_XTB)
     x = perturbed.x.clone()
-    x[0, 0] += 0.025
+    x[0] += 0.025
     _check_raw_map_invariants(perturbed, x)
 
 
 def test_monopole_only_raw_map() -> None:
     case = _prepare_case(GFN1_XTB, int_level=labels.INTLEVEL_HCORE)
-    assert case.inputs.charge_layout.dipole_shape is None
-    assert case.inputs.charge_layout.quadrupole_shape is None
+    assert not case.inputs.charge_layout.has_dipole
+    assert not case.inputs.charge_layout.has_quadrupole
     _check_raw_map_invariants(case, case.x)
 
 
 def test_gfn2_h2o_multipole_raw_map() -> None:
     case = _prepare_case(GFN2_XTB)
-    assert case.inputs.charge_layout.dipole_shape is not None
-    assert case.inputs.charge_layout.quadrupole_shape is not None
+    assert case.inputs.charge_layout.has_dipole
+    assert case.inputs.charge_layout.has_quadrupole
     _check_raw_map_invariants(case, case.x)
 
 
@@ -880,7 +867,7 @@ def test_map_uses_input_potential_and_output_charge_potential_is_distinct() -> (
 ):
     case = _prepare_case(GFN1_XTB)
     x = case.x.clone()
-    x[0, 0] += 0.4
+    x[0] += 0.4
     result = scf_map(x, case.inputs)
     output_potential = potential_from_charges(result.charges, case.inputs)
 
@@ -903,7 +890,7 @@ def test_full_finalization_recomputes_potential_from_returned_charges() -> None:
         },
     )
     guess = case.x.clone()
-    guess[0, 0] += 0.4
+    guess[0] += 0.4
     settings = SCFSolverSettings(
         maxiter=1,
         mix_guess=False,
@@ -978,19 +965,19 @@ def test_static_scf_configuration_is_captured_at_setup() -> None:
 
 def _initial_potential_guess(
     case: SimpleNamespace,
-) -> tuple[torch.Tensor, PotentialLayout]:
+) -> tuple[torch.Tensor, MultipoleLayout]:
     layout = case.inputs.charge_layout
     charges = Charges(
         mono=case.initial_charges,
         dipole=(
             None
-            if layout.dipole_shape is None
-            else case.initial_charges.new_zeros(layout.dipole_shape)
+            if not layout.has_dipole
+            else case.initial_charges.new_zeros((layout.nat, 3))
         ),
-        quad=(
+        quadrupole=(
             None
-            if layout.quadrupole_shape is None
-            else case.initial_charges.new_zeros(layout.quadrupole_shape)
+            if not layout.has_quadrupole
+            else case.initial_charges.new_zeros((layout.nat, 6))
         ),
     )
     return potential_initial_guess(charges, case.inputs)
@@ -1000,59 +987,52 @@ def _initial_potential_guess(
     "layout,potential",
     [
         (
-            PotentialLayout((5,)),
+            MultipoleLayout(nao=5),
             Potential(mono=torch.arange(5, dtype=torch.double)),
         ),
         (
-            PotentialLayout((5,), (2, 3)),
+            MultipoleLayout(nao=5, nat=2, has_dipole=True),
             Potential(
                 mono=torch.arange(5, dtype=torch.double),
                 dipole=torch.arange(6, dtype=torch.double).reshape(2, 3),
             ),
         ),
         (
-            PotentialLayout((5,), (2, 3), (2, 6)),
+            MultipoleLayout(nao=5, nat=2, has_dipole=True, has_quadrupole=True),
             Potential(
                 mono=torch.arange(5, dtype=torch.double),
                 dipole=torch.arange(6, dtype=torch.double).reshape(2, 3),
-                quad=torch.arange(12, dtype=torch.double).reshape(2, 6),
+                quadrupole=torch.arange(12, dtype=torch.double).reshape(2, 6),
             ),
         ),
     ],
 )
 def test_potential_layout_round_trip_and_transforms(
-    layout: PotentialLayout, potential: Potential
+    layout: MultipoleLayout, potential: Potential
 ) -> None:
-    """Potential packing is fixed-shape and composes with AD transforms."""
-    packed = pack_potential(potential, layout)
-    unpacked = unpack_potential(packed, layout)
-    _assert_tensor_equal(pack_potential(unpacked, layout), packed)
+    """Potential packing is 1D, padding-free, and composes with AD transforms."""
+    packed = potential.pack(layout)
+    assert packed.shape == (layout.size,)
+    unpacked = Potential.unpack(packed, layout)
+    _assert_tensor_equal(unpacked.pack(layout), packed)
     _assert_tensor_equal(unpacked.mono, potential.mono)
     if potential.dipole is not None:
         assert unpacked.dipole is not None
         _assert_tensor_equal(unpacked.dipole, potential.dipole)
-    if potential.quad is not None:
-        assert unpacked.quad is not None
-        _assert_tensor_equal(unpacked.quad, potential.quad)
+    if potential.quadrupole is not None:
+        assert unpacked.quadrupole is not None
+        _assert_tensor_equal(unpacked.quadrupole, potential.quadrupole)
 
     def roundtrip(value: torch.Tensor) -> torch.Tensor:
-        return pack_potential(unpack_potential(value, layout), layout)
+        return Potential.unpack(value, layout).pack(layout)
 
-    physical = torch.zeros(packed.numel(), dtype=torch.bool)
-    width = packed.shape[-1]
-    for row, shape in enumerate(layout.shapes):
-        physical[
-            row * width : row * width + int(torch.tensor(shape).prod())
-        ] = True
-    expected_jacobian = torch.diag(physical.to(packed.dtype))
-    jacobian = jacrev(roundtrip)(packed).reshape(packed.numel(), packed.numel())
+    expected_jacobian = torch.eye(packed.numel(), dtype=packed.dtype)
+    jacobian = jacrev(roundtrip)(packed)
     torch.testing.assert_close(jacobian, expected_jacobian)
     tangent = torch.randn_like(packed)
     primal, tangent_out = jvp(roundtrip, (packed,), (tangent,))
     _assert_tensor_equal(primal, packed)
-    _assert_tensor_equal(
-        tangent_out, (tangent.reshape(-1) * physical).reshape_as(tangent)
-    )
+    _assert_tensor_equal(tangent_out, tangent)
     _assert_tensor_equal(jacfwd(roundtrip)(packed), jacrev(roundtrip)(packed))
     batch = torch.stack((packed, packed + 0.25, packed - 0.5))
     _assert_tensor_equal(
@@ -1061,32 +1041,29 @@ def test_potential_layout_round_trip_and_transforms(
 
 
 def test_potential_layout_rejects_incompatible_components() -> None:
-    """Potential packing rejects static row and component mismatches."""
-    mono_layout = PotentialLayout((5,))
+    """Potential packing rejects component presence and shape mismatches."""
+    mono_layout = MultipoleLayout(nao=5)
     mono = torch.zeros(5, dtype=torch.double)
     dipole = torch.zeros((2, 3), dtype=torch.double)
     with pytest.raises(ValueError, match="Unexpected dipole"):
-        pack_potential(Potential(mono=mono, dipole=dipole), mono_layout)
-    with pytest.raises(ValueError, match="Dipole potential is required"):
-        pack_potential(Potential(mono=mono), PotentialLayout((5,), (2, 3)))
-    with pytest.raises(ValueError, match="shape"):
-        pack_potential(
-            Potential(
-                mono=mono, dipole=torch.zeros((3, 2), dtype=torch.double)
-            ),
-            PotentialLayout((5,), (2, 3)),
+        Potential(mono=mono, dipole=dipole).pack(mono_layout)
+    with pytest.raises(ValueError, match="Dipole component is required"):
+        Potential(mono=mono).pack(
+            MultipoleLayout(nao=5, nat=2, has_dipole=True)
         )
-    with pytest.raises(ValueError, match="Quadrupole potential requires"):
-        PotentialLayout((5,), quadrupole_shape=(2, 6))
-    with pytest.raises(ValueError, match="does not match the configured"):
-        unpack_potential(torch.zeros((2, 5)), mono_layout)
-    with pytest.raises(ValueError, match="Packed potential width"):
-        unpack_potential(torch.zeros((1, 4)), mono_layout)
+    with pytest.raises(ValueError, match="Dipole shape"):
+        Potential(
+            mono=mono, dipole=torch.zeros((3, 2), dtype=torch.double)
+        ).pack(MultipoleLayout(nao=5, nat=2, has_dipole=True))
+    with pytest.raises(ValueError, match="non-negative"):
+        MultipoleLayout(nao=-1)
+    with pytest.raises(ValueError, match="layout size"):
+        Potential.unpack(torch.zeros(4, dtype=torch.double), mono_layout)
 
 
-@pytest.mark.parametrize("row", [0, 1, 2], ids=["mono", "dipole", "quad"])
-def test_gfn2_potential_map_uses_each_packed_row(row: int) -> None:
-    """Each GFN2 potential row affects the next physical map."""
+@pytest.mark.parametrize("block", [0, 1, 2], ids=["mono", "dipole", "quad"])
+def test_gfn2_potential_map_uses_each_packed_block(block: int) -> None:
+    """Each GFN2 potential block in the 1D vector affects the next physical map."""
     options = {
         **_scf_options("linear", "potential"),
         "maxiter": 0,
@@ -1096,19 +1073,11 @@ def test_gfn2_potential_map_uses_each_packed_row(row: int) -> None:
     guess, layout = _initial_potential_guess(functional)
     _assert_tensor_equal(guess, functional.x)
     baseline = potential_map(guess, functional.inputs, layout)
+    offsets = (0, layout.nao, layout.nao + 3 * layout.nat)
     perturbed = guess.clone()
-    perturbed[row, 0] += 0.037
+    perturbed[offsets[block]] += 0.037
     expected = potential_map(perturbed, functional.inputs, layout)
     assert not torch.allclose(expected.mapped_x, baseline.mapped_x)
-    for r_idx, shape in enumerate(layout.shapes):
-        length = 1
-        for size in shape:
-            length *= size
-        if length < perturbed.shape[-1]:
-            assert torch.all(perturbed[r_idx, length:] == defaults.PADNZ)
-            assert torch.all(
-                expected.mapped_x[r_idx, length:] == defaults.PADNZ
-            )
 
 
 _POTENTIAL_CALLS: list[str] = []
@@ -1171,7 +1140,7 @@ def test_map_is_history_independent_and_repeated_backward_is_fresh() -> None:
     case = _prepare_case(GFN1_XTB)
     x_a = case.x.clone()
     x_b = case.x.clone()
-    x_b[0, 0] += 0.02
+    x_b[0] += 0.02
     result_a = scf_map(x_a, case.inputs)
     _ = scf_map(x_b, case.inputs)
     result_a_again = scf_map(x_a.clone(), case.inputs)
@@ -1551,14 +1520,14 @@ def test_interaction_aggregates_match_legacy() -> None:
         dipole=torch.linspace(
             -0.08, 0.11, nat * 3, dtype=torch.float64
         ).reshape(nat, 3),
-        quad=torch.linspace(-0.05, 0.07, nat * 6, dtype=torch.float64).reshape(
-            nat, 6
-        ),
+        quadrupole=torch.linspace(
+            -0.05, 0.07, nat * 6, dtype=torch.float64
+        ).reshape(nat, 6),
     )
     legacy_charges = Charges(
         mono=core_charges.mono,
         dipole=core_charges.dipole,
-        quad=core_charges.quad,
+        quadrupole=core_charges.quadrupole,
     )
 
     def compare(interactions: InteractionList) -> None:
@@ -1582,7 +1551,7 @@ def test_interaction_aggregates_match_legacy() -> None:
             data, legacy_charges, system.ihelp
         )
         new_potential = potential_from_charges(core_charges, inputs)
-        for name in ("mono", "dipole", "quad"):
+        for name in ("mono", "dipole", "quadrupole"):
             old = getattr(old_potential, name)
             new = getattr(new_potential, name)
             assert (old is None) == (new is None), name

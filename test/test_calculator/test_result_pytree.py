@@ -28,9 +28,9 @@ from torch.func import vmap
 from torch.utils import _pytree as pytree
 
 from dxtb._src.calculators.result import (
-    ChargeResult,
+    Charges,
     Multipoles,
-    PotentialResult,
+    Potential,
     Result,
 )
 
@@ -60,12 +60,14 @@ def _full_result(*, offset: torch.Tensor | None = None) -> Result:
         ),
         fenergy=x + 5,
         iterations=torch.ones((), dtype=torch.int64),
-        charges=SimpleNamespace(mono=x + 6, dipole=x + 7, quad=x + 8),
+        charges=SimpleNamespace(mono=x + 6, dipole=x + 7, quadrupole=x + 8),
         density=x + 9,
         coefficients=x + 10,
         emo=x + 11,
         occupation=x + 12,
-        potential=SimpleNamespace(mono=x + 13, dipole=x + 14, quad=x + 15),
+        potential=SimpleNamespace(
+            mono=x + 13, dipole=x + 14, quadrupole=x + 15
+        ),
         hamiltonian=x + 16,
         overlap=_matrix(17),
         hcore=_matrix(18),
@@ -93,8 +95,8 @@ def _assert_same_tensor_fields(left: object, right: object) -> None:
         elif left_value is None:
             assert right_value is None
         elif type(left_value) in (
-            ChargeResult,
-            PotentialResult,
+            Charges,
+            Potential,
             Multipoles,
         ):
             assert type(right_value) is type(left_value)
@@ -131,12 +133,12 @@ def test_result_and_nested_values_round_trip() -> None:
         result.charges,
         result.potential,
         result.multipoles,
-        ChargeResult(_tensor(1), None, None),
-        ChargeResult(_tensor(1), _tensor(2), _tensor(3)),
-        PotentialResult(_tensor(1), None, None),
-        PotentialResult(None, None, None),
-        Multipoles(_tensor(1), _tensor(2)),
-        Multipoles(None, None),
+        Charges(mono=_tensor(1)),
+        Charges(mono=_tensor(1), dipole=_tensor(2), quadrupole=_tensor(3)),
+        Potential(mono=_tensor(1)),
+        Potential(),
+        Multipoles(dipole=_tensor(1), quadrupole=_tensor(2)),
+        Multipoles(),
     )
     for value in values:
         assert value is not None
@@ -196,7 +198,7 @@ def test_result_optional_layouts_round_trip(result: Result) -> None:
             assert all(a is b for (_, a), (_, b) in zip(left, right))
         elif isinstance(left, torch.Tensor):
             assert right is left
-        elif isinstance(left, (ChargeResult, PotentialResult)):
+        elif isinstance(left, (Charges, Potential)):
             assert type(right) is type(left)
         else:
             assert right == left
@@ -288,12 +290,14 @@ def _probe(x: torch.Tensor) -> Result:
         classical=(("term_a", x * 2), ("term_b", x * 3)),
         fenergy=-x,
         iterations=torch.ones((), dtype=torch.int64),
-        charges=SimpleNamespace(mono=x, dipole=x + 4, quad=x + 5),
+        charges=SimpleNamespace(mono=x, dipole=x + 4, quadrupole=x + 5),
         density=x + 6,
         coefficients=x + 7,
         emo=x + 8,
         occupation=x + 9,
-        potential=SimpleNamespace(mono=x + 10, dipole=x + 11, quad=x + 12),
+        potential=SimpleNamespace(
+            mono=x + 10, dipole=x + 11, quadrupole=x + 12
+        ),
         hamiltonian=x + 13,
         overlap=x + 14,
         hcore=x + 15,
@@ -350,8 +354,8 @@ def test_default_vmap_preserves_empty_and_optional_nested_layouts() -> None:
             classical=(),
             fenergy=None,
             iterations=torch.ones((), dtype=torch.int64),
-            charges=ChargeResult(x + 1, None, None),
-            potential=PotentialResult(x + 2, None, None),
+            charges=Charges(mono=x + 1),
+            potential=Potential(mono=x + 2),
         )
 
     nested = vmap(optional)(xs)
@@ -431,9 +435,9 @@ def test_nested_result_collections_and_tad_tree_utilities() -> None:
 
 def test_direct_constructors_and_frozen_values_remain_compatible() -> None:
     """Keep positional constructors and frozen dataclass fields unchanged."""
-    charge = ChargeResult(_tensor(1), None, None)
-    potential = PotentialResult(_tensor(2), None, None)
-    multipoles = Multipoles(None, None)
+    charge = Charges(mono=_tensor(1))
+    potential = Potential(mono=_tensor(2))
+    multipoles = Multipoles()
     result = Result(
         _tensor(0), None, (), None, torch.ones((), dtype=torch.int64)
     )

@@ -25,17 +25,14 @@ import torch
 from tad_mctc.storch.implicit import implicit_fixed_point
 from torch.utils import _pytree as pytree
 
-from dxtb._src.components.interactions import Charges, Potential
+from dxtb._src.components.interactions import (
+    Charges,
+    MultipoleLayout,
+    Potential,
+)
 from dxtb._src.typing import Any, Tensor
 
-from .data import (
-    PotentialLayout,
-    SCFInputs,
-    SCFStep,
-    pack_potential,
-    potential_layout,
-    unpack_potential,
-)
+from .data import SCFInputs, SCFStep
 from .map import evaluate_potential, potential_from_charges, potential_map
 from .spectral import (
     inputs_track_derivatives,
@@ -92,7 +89,7 @@ class _ImplicitPotentialMap:
     """Callable wrapper reconstructing ``SCFInputs`` inside ``implicit_fixed_point``."""
 
     spec: pytree.TreeSpec
-    layout: PotentialLayout
+    layout: MultipoleLayout
 
     def evaluate(self, x: Tensor, *parameters: Any) -> SCFStep:
         """Evaluate the full ``SCFStep`` for ``x`` and flattened ``parameters``."""
@@ -127,8 +124,8 @@ def attach_potential_root(
     pot_root = potential_from_charges(
         stop_gradient_tree(converged_charges), stop_gradient_tree(inputs)
     )
-    layout = potential_layout(pot_root)
-    root_v = stop_gradient(pack_potential(pot_root, layout))
+    layout = pot_root.layout(nat=int(inputs.numbers.shape[-1]))
+    root_v = stop_gradient(pot_root.pack(layout))
     params, spec = flatten_scf_inputs(inputs)
     attached = implicit_root(
         root_v,
@@ -138,5 +135,5 @@ def attach_potential_root(
         atol=atol,
         maxiter=maxiter,
     )
-    step = evaluate_potential(unpack_potential(attached, layout), inputs)
+    step = evaluate_potential(Potential.unpack(attached, layout), inputs)
     return potential_from_charges(step.charges, inputs), step

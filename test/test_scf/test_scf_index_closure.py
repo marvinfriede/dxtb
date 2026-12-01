@@ -247,9 +247,7 @@ def test_scf_dynamo_capture_and_post_compile_mutation_guard() -> None:
         comp_sys.ihelp,
         comp_sys.config.scf,
     )
-    x0 = torch.zeros(
-        (1, *base_inputs.charge_layout.mono_shape), dtype=torch.float64
-    )
+    x0 = torch.zeros((base_inputs.charge_layout.size,), dtype=torch.float64)
 
     def pure_map_only(x_in: Tensor) -> Tensor:
         assert base_inputs.index is comp_sys.ihelp

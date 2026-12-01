@@ -23,16 +23,13 @@ from enum import Enum
 
 import torch
 
-from dxtb._src.components.interactions import Potential
+from dxtb._src.components.interactions import MultipoleLayout, Potential
 from dxtb._src.typing import Tensor
 
 from .data import (
-    PotentialLayout,
     SCFInputs,
     SCFStep,
-    mask_packed_rows,
-    restore_layout_padding,
-    unpack_potential,
+    mask_multipole_vector,
 )
 from .map import (
     evaluate_hamiltonian,
@@ -65,11 +62,11 @@ class SCFVariable(str, Enum):
 
 @dataclass(frozen=True, eq=False)
 class SCFProblem:
-    """Stateless fixed-point map and padding projectors for one ``SCFVariable``."""
+    """Stateless fixed-point map and residual projectors for one ``SCFVariable``."""
 
     inputs: SCFInputs
     variable: SCFVariable
-    potential_layout: PotentialLayout | None = None
+    potential_layout: MultipoleLayout | None = None
     primal: bool = False
 
     def __post_init__(self) -> None:
@@ -77,13 +74,13 @@ class SCFProblem:
             self.variable is SCFVariable.POTENTIAL
             and self.potential_layout is None
         ):
-            raise ValueError("Potential SCF requires a PotentialLayout.")
+            raise ValueError("Potential SCF requires a MultipoleLayout.")
         if (
             self.variable is not SCFVariable.POTENTIAL
             and self.potential_layout is not None
         ):
             raise ValueError(
-                "PotentialLayout is only valid for potential variable."
+                "potential_layout is only valid for potential variable."
             )
 
     def map(self, x: Tensor) -> SCFStep:
@@ -113,16 +110,9 @@ class SCFProblem:
         return materialize_primal_step(raw, self.inputs)
 
     def project_state(self, x: Tensor) -> Tensor:
-        """Restore canonical padding values on a working iterate ``x``."""
-        if self.variable is SCFVariable.CHARGE:
-            return restore_layout_padding(
-                x, self.inputs.charge_layout.shapes, "charge"
-            )
-        if self.variable is SCFVariable.POTENTIAL:
-            assert self.potential_layout is not None
-            return restore_layout_padding(
-                x, self.potential_layout.shapes, "potential"
-            )
+        """Project inactive AO entries on Fock iterates; identity for 1D multipoles."""
+        if self.variable is not SCFVariable.FOCK:
+            return x
         if self.inputs.all_orbitals_active and x.device.type == "cpu":
             return x
         om = self.inputs.orbital_mask
@@ -131,30 +121,29 @@ class SCFProblem:
         )
 
     def project_residual(self, delta: Tensor) -> Tensor:
-        """Zero inactive orbital/atom padding entries of a raw residual ``delta``."""
+        """Zero inactive orbital/atom entries of a raw residual ``delta``."""
         om = self.inputs.orbital_mask
         if self.variable is SCFVariable.FOCK:
             if self.inputs.all_orbitals_active and delta.device.type == "cpu":
                 return delta
             return torch.where(om[..., :, None] & om[..., None, :], delta, 0.0)
-        shapes = (
-            self.inputs.charge_layout.shapes
-            if self.variable is SCFVariable.CHARGE
-            else self.potential_layout.shapes  # type: ignore[union-attr]
-        )
-        kind = "charge" if self.variable is SCFVariable.CHARGE else "potential"
-        all_act = (
+        if (
             self.inputs.all_orbitals_active
             and self.inputs.all_atoms_active
             and delta.device.type == "cpu"
+        ):
+            return delta
+        layout = (
+            self.inputs.charge_layout
+            if self.variable is SCFVariable.CHARGE
+            else self.potential_layout
         )
-        return mask_packed_rows(
+        assert layout is not None
+        return mask_multipole_vector(
             delta,
-            shapes,
+            layout,
             orbital_mask=om,
-            atom_mask=None if all_act else (self.inputs.numbers != 0),
-            kind=kind,
-            all_active=all_act,
+            atom_mask=self.inputs.numbers != 0,
         )
 
     def finalize_step(self, step: SCFStep) -> tuple[SCFStep, Potential]:
@@ -162,7 +151,7 @@ class SCFProblem:
         if self.variable is SCFVariable.POTENTIAL:
             assert self.potential_layout is not None
             final = evaluate_potential(
-                unpack_potential(step.mapped_x, self.potential_layout),
+                Potential.unpack(step.mapped_x, self.potential_layout),
                 self.inputs,
                 primal=self.primal,
             )

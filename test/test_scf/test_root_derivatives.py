@@ -44,7 +44,6 @@ from dxtb._src.scf import (
 )
 from dxtb._src.scf import map as functional_map
 from dxtb._src.scf import (
-    pack_charges,
     potential_initial_guess,
     potential_map,
     scf_map,
@@ -256,18 +255,18 @@ def _initial_state(case, inputs) -> tuple[Tensor, object | None]:
         mono=case.initial_charges,
         dipole=(
             None
-            if layout.dipole_shape is None
-            else case.initial_charges.new_zeros(layout.dipole_shape)
+            if not layout.has_dipole
+            else case.initial_charges.new_zeros((layout.nat, 3))
         ),
-        quad=(
+        quadrupole=(
             None
-            if layout.quadrupole_shape is None
-            else case.initial_charges.new_zeros(layout.quadrupole_shape)
+            if not layout.has_quadrupole
+            else case.initial_charges.new_zeros((layout.nat, 6))
         ),
     )
     variable = case.system.config.scf.variable
     if variable is SCFVariable.CHARGE:
-        return pack_charges(initial, layout), None
+        return initial.pack(layout), None
     if variable is SCFVariable.POTENTIAL:
         return potential_initial_guess(initial, inputs)
     if variable is SCFVariable.FOCK:
