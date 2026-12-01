@@ -33,7 +33,6 @@ import dxtb._src.scf as scf_pkg
 import dxtb._src.scf.data as scf_data
 import dxtb._src.scf.iterator as scf_iterator
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, Calculator, IndexHelper, labels
-from dxtb._src.calculators.batch import evaluate_packed_systems
 from dxtb._src.calculators.model import Model, System
 from dxtb._src.calculators.singlepoint import (
     _build_entries,
@@ -128,23 +127,34 @@ def test_single_index_identity_and_single_check_per_evaluation(
     assert captured_inputs[0].index is conv_sys.ihelp
     assert res_f32.energy.dtype is torch.float32
 
+    calc_grp = Calculator(
+        torch.stack((sys_oh2.numbers, sys_oh2.numbers)),
+        par,
+        opts=sys_oh2.config,
+        dtype=torch.float64,
+    )
     captured_inputs.clear()
-    grouped_res = evaluate_packed_systems((sys_oh2, sys_oh2), (pos, pos * 1.01))
+    grouped_res = calc_grp.singlepoint(torch.stack((pos, pos * 1.01)))
     assert captured_inputs and all(
-        inp.index is sys_oh2.ihelp for inp in captured_inputs
+        inp.index is calc_grp.plan.groups[0].system.ihelp
+        for inp in captured_inputs
     )
     torch.testing.assert_close(
         grouped_res.energy[0].sum(), e_ref, atol=1e-11, rtol=1e-11
     )
 
-    sys_h2 = Model(par=par, config=sys_oh2.config).setup(
-        torch.tensor([1, 1], dtype=torch.int64)
+    calc_het = Calculator(
+        torch.tensor([[8, 1, 1], [1, 1, 0]], dtype=torch.int64),
+        par,
+        opts=sys_oh2.config,
+        dtype=torch.float64,
     )
+    pos_h2_pad = torch.zeros_like(pos)
+    pos_h2_pad[:2] = pos[:2]
     captured_inputs.clear()
-    packed_res = evaluate_packed_systems((sys_oh2, sys_h2), (pos, pos[:2]))
+    packed_res = calc_het.singlepoint(torch.stack((pos, pos_h2_pad)))
     assert [inp.index for inp in captured_inputs] == [
-        sys_oh2.ihelp,
-        sys_h2.ihelp,
+        g.system.ihelp for g in calc_het.plan.groups
     ]
     torch.testing.assert_close(
         packed_res.energy[0].sum(), e_ref, atol=1e-11, rtol=1e-11

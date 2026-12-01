@@ -16,10 +16,11 @@
 # limitations under the License.
 """Architecture tests for grouped-vmap heterogeneous batching.
 
-Packed batches are split into ordinary single-System lanes. Lanes that share
-one System run under ``torch.func.vmap``; every other lane is evaluated
-independently. Results must equal serial single-System evaluation, keep the
-source order, and keep derivatives lane-local.
+Right-padded batches are partitioned by 1D composition in ``BatchPlan``.
+Compositions with multiple lanes run under ``torch.func.vmap`` when eligible;
+singletons and non-vmap-eligible compositions run per lane. Results must equal
+serial single-System evaluation, keep source order, and keep derivatives
+lane-local.
 """
 
 from __future__ import annotations
@@ -30,14 +31,8 @@ from dataclasses import fields
 import pytest
 import torch
 
-from dxtb import GFN1_XTB, GFN2_XTB, Calculator, ParamModule, labels, scf
-from dxtb._src.calculators.batch import (
-    _sp_fixed,
-    can_vmap_system,
-    evaluate_lane_group,
-    evaluate_packed_systems,
-    group_lanes,
-)
+from dxtb import GFN1_XTB, GFN2_XTB, Calculator, ParamModule, labels
+from dxtb._src.calculators.batch import _is_vmap_eligible, pad_atom_axes
 from dxtb._src.calculators.model import Model, System
 from dxtb._src.calculators.result import Result
 from dxtb._src.calculators.singlepoint import singlepoint
@@ -242,14 +237,12 @@ def test_repeated_compositions_share_one_setup_per_composition(
     assert calls == []
 
 
-def test_group_lanes_keeps_heterogeneous_source_order() -> None:
-    """Shared Systems form vmap groups; a unique lane stays a singleton."""
+def test_plan_groups_keep_heterogeneous_source_order() -> None:
+    """Shared compositions form vmap groups; a unique lane stays a singleton."""
     compositions = (H2O, CH4, H2O, NH3, CH4, H2O)
-    systems = _calculator(compositions).plan.lane_systems
+    calc = _calculator(compositions)
 
-    groups = group_lanes(systems)
-
-    assert _group_layout(groups) == [
+    assert _group_layout(calc.plan.groups) == [
         ((0, 2, 5), True),
         ((1, 4), True),
         ((3,), False),
@@ -270,16 +263,6 @@ def test_perturbation_sequences_rejected_and_conformers_stay_grouped() -> None:
         calc.singlepoint(positions, spin=[0.0, None, 0.0])  # type: ignore[arg-type]
 
 
-def test_distinct_but_equivalent_systems_are_not_merged() -> None:
-    """Grouping uses System identity, never structural comparison."""
-    model = _model()
-    first, second = _setup(model, H2O), _setup(model, H2O)
-
-    groups = group_lanes((first, second))
-
-    assert _group_layout(groups) == [((0,), False), ((1,), False)]
-
-
 # Numerical parity with serial single-System evaluation
 
 
@@ -288,7 +271,7 @@ def test_conformer_batch_is_one_vmap_group_matching_serial() -> None:
     compositions = (H2O, H2O, H2O)
     calc = _calculator(compositions)
     systems = calc.plan.lane_systems
-    assert _group_layout(group_lanes(systems)) == [((0, 1, 2), True)]
+    assert _group_layout(calc.plan.groups) == [((0, 1, 2), True)]
 
     positions = _packed_positions(compositions, (0, 1, 2))
     positions.requires_grad_(True)
@@ -308,38 +291,40 @@ def test_conformer_batch_is_one_vmap_group_matching_serial() -> None:
 def test_repeated_compositions_full_result_parity_in_source_order() -> None:
     """Every Result field of grouped and singleton lanes equals serial."""
     compositions = (H2O, CH4, H2O, NH3, CH4, H2O)
-    systems = _calculator(compositions).plan.lane_systems
-    positions = tuple(
-        _geometry(composition, seed)
-        for seed, composition in enumerate(compositions)
-    )
+    calc = _calculator(compositions)
+    systems = calc.plan.lane_systems
+    positions = _packed_positions(compositions, range(len(compositions)))
 
-    packed = evaluate_packed_systems(systems, positions)
+    packed = calc.singlepoint(positions)
 
-    for lane, (system, position) in enumerate(zip(systems, positions)):
-        reference = system.singlepoint(position)
+    for lane, (system, comp) in enumerate(zip(systems, compositions)):
+        nat = len(comp)
+        reference = system.singlepoint(positions[lane, :nat])
         _assert_lane_matches(
             packed,
             lane,
             reference,
-            nat=position.shape[0],
+            nat=nat,
             nao=system.ihelp.nao,
         )
 
 
 def test_fully_heterogeneous_batch_equals_independent_evaluation() -> None:
-    """Without repeated Systems the batch degenerates to independent lanes."""
+    """Without repeated compositions the batch degenerates to independent lanes."""
     compositions = (H2, H2O, CH4, NH3)
-    systems = _calculator(compositions).plan.lane_systems
-    groups = group_lanes(systems)
-    assert all(not group.use_vmap for group in groups)
+    calc = _calculator(compositions)
+    systems = calc.plan.lane_systems
+    assert all(not group.use_vmap for group in calc.plan.groups)
 
-    positions = tuple(_geometry(c) for c in compositions)
-    packed = evaluate_packed_systems(systems, positions)
-    independent = [singlepoint(s, p) for s, p in zip(systems, positions)]
+    positions = _packed_positions(compositions, (0, 0, 0, 0))
+    packed = calc.singlepoint(positions)
+    independent = [
+        singlepoint(s, positions[i, : len(c)])
+        for i, (s, c) in enumerate(zip(systems, compositions))
+    ]
 
     for lane, (system, reference) in enumerate(zip(systems, independent)):
-        nat = positions[lane].shape[0]
+        nat = len(compositions[lane])
         nao = system.ihelp.nao
         torch.testing.assert_close(
             packed.energy[lane, :nat], reference.energy, atol=0.0, rtol=0.0
@@ -354,21 +339,15 @@ def test_fully_heterogeneous_batch_equals_independent_evaluation() -> None:
 
 def test_mapped_group_matches_independent_eager_evaluation() -> None:
     """Fixed-trip vmap and eager independent evaluation agree per lane."""
-    system = _setup(_model(), H2O)
-    positions = tuple(_geometry(H2O, seed) for seed in range(3))
-    pos_b = torch.stack(positions, dim=0)
-    chrg_b = torch.zeros(3, dtype=DTYPE)
-    group = group_lanes((system,) * 3)[0]
-    assert group.use_vmap
-
-    mapped = evaluate_lane_group(
-        group, _sp_fixed, pos_b, chrg_b, None, None, None
-    )
-    eager = [singlepoint(system, p, 0.0) for p in positions]
+    calc = _calculator((H2O,) * 3)
+    assert calc.plan.groups[0].use_vmap
+    positions = _packed_positions((H2O,) * 3, (0, 1, 2))
+    mapped = calc.singlepoint(positions)
+    system = calc.plan.groups[0].system
+    eager = [singlepoint(system, positions[i], 0.0) for i in range(3)]
 
     for lane in range(3):
-        nao = system.ihelp.nao
-        _assert_lane_matches(mapped, lane, eager[lane], 3, nao)
+        _assert_lane_matches(mapped, lane, eager[lane], 3, system.ihelp.nao)
 
 
 def test_public_padded_mode1_right_padding_and_interior_zero_rejection() -> (
@@ -419,44 +398,23 @@ def test_public_padded_mode1_right_padding_and_interior_zero_rejection() -> (
         torch.testing.assert_close(packed_grad[lane], reference_grad, **TOL)
 
 
-def test_mixed_gfn1_gfn2_groups_are_separate() -> None:
-    """Different methods never share a group but pack into one Result."""
-    gfn1 = _setup(_model(labels.GFN1_XTB), H2O)
-    gfn2 = _setup(
-        _model(
-            labels.GFN2_XTB, mixer="anderson", variable=scf.SCFVariable.FOCK
-        ),
-        H2O,
-    )
-    systems = (gfn1, gfn2, gfn1, gfn2)
-    positions = tuple(_geometry(H2O, seed) for seed in range(4))
-
-    assert _group_layout(group_lanes(systems)) == [
-        ((0, 2), True),
-        ((1, 3), True),
-    ]
-    packed = evaluate_packed_systems(systems, positions)
-    for lane, (system, position) in enumerate(zip(systems, positions)):
-        reference = system.singlepoint(position)
-        torch.testing.assert_close(packed.energy[lane], reference.energy, **TOL)
-
-
 # Charge and spin
 
 
 def test_per_lane_and_fractional_charges_with_derivatives() -> None:
     """Mapped per-lane charges keep serial values and charge derivatives."""
-    system = _setup(_model(), H2O)
-    positions = tuple(_geometry(H2O, seed) for seed in range(3))
+    calc = _calculator((H2O,) * 3)
+    system = calc.plan.groups[0].system
+    positions = _packed_positions((H2O,) * 3, (0, 1, 2))
     charges = torch.tensor([0.0, 0.3, -0.25], dtype=DTYPE, requires_grad=True)
 
-    packed = evaluate_packed_systems((system,) * 3, positions, chrg=charges)
+    packed = calc.singlepoint(positions, chrg=charges)
     (packed_grad,) = torch.autograd.grad(packed.energy.sum(), charges)
 
     serial_charges = charges.detach().clone().requires_grad_(True)
     serial = [
-        system.singlepoint(position, chrg=serial_charges[lane])
-        for lane, position in enumerate(positions)
+        system.singlepoint(positions[lane], chrg=serial_charges[lane])
+        for lane in range(3)
     ]
     (serial_grad,) = torch.autograd.grad(
         sum(result.energy.sum() for result in serial), serial_charges
@@ -468,52 +426,45 @@ def test_per_lane_and_fractional_charges_with_derivatives() -> None:
 
 
 def test_spin_none_explicit_and_open_shell_lanes() -> None:
-    """spin=None and explicit spin form separate groups with serial parity."""
-    model = _model()
-    water = _setup(model, H2O)
-    hydroxyl = _setup(model, OH)
-    systems = (water, hydroxyl, water, hydroxyl)
-    positions = (
-        _geometry(H2O, 0),
-        _geometry(OH, 0),
-        _geometry(H2O, 1),
-        _geometry(OH, 1),
+    """Closed-shell and open-shell compositions form separate groups with serial parity."""
+    compositions = (H2O, OH, H2O, OH)
+    calc = _calculator(compositions)
+    systems = calc.plan.lane_systems
+    assert _group_layout(calc.plan.groups) == [((0, 2), True), ((1, 3), True)]
+
+    positions = _packed_positions(compositions, (0, 0, 1, 1)).requires_grad_(
+        True
     )
     spins = torch.tensor([0.0, 1.0, 0.0, 1.0], dtype=DTYPE)
+    packed = calc.singlepoint(positions, spin=spins)
+    (packed_grad,) = torch.autograd.grad(packed.energy.sum(), positions)
 
-    groups = group_lanes(systems)
-    assert _group_layout(groups) == [((0, 2), True), ((1, 3), True)]
-
-    positions_grad = tuple(p.clone().requires_grad_(True) for p in positions)
-    packed = evaluate_packed_systems(systems, positions_grad, spin=spins)
-    packed_grads = torch.autograd.grad(packed.energy.sum(), positions_grad)
-    for lane, (system, position, spin) in enumerate(
-        zip(systems, positions, spins)
+    for lane, (system, comp, spin) in enumerate(
+        zip(systems, compositions, spins)
     ):
-        reference_pos = position.clone().requires_grad_(True)
+        nat = len(comp)
+        reference_pos = (
+            positions[lane, :nat].detach().clone().requires_grad_(True)
+        )
         reference = system.singlepoint(reference_pos, spin=spin)
         (reference_grad,) = torch.autograd.grad(
             reference.energy.sum(), reference_pos
         )
-        nat = position.shape[0]
         torch.testing.assert_close(
             packed.energy[lane, :nat], reference.energy, **TOL
         )
-        torch.testing.assert_close(packed_grads[lane], reference_grad, **TOL)
+        torch.testing.assert_close(
+            packed_grad[lane, :nat], reference_grad, **TOL
+        )
 
 
 def test_invalid_electron_configuration_in_mapped_group_raises() -> None:
     """Eager electron/spin validation runs before a group is mapped."""
-    system = _setup(_model(), H2O)
-    positions = (_geometry(H2O, 0), _geometry(H2O, 1))
+    calc = _calculator((H2O, H2O))
+    positions = _packed_positions((H2O, H2O), (0, 1))
 
-    with pytest.raises(ValueError) as excinfo:
-        evaluate_packed_systems(
-            (system, system),
-            positions,
-            spin=torch.tensor([0.0, 1.0], dtype=DTYPE),
-        )
-    assert getattr(excinfo.value, "source_id", None) == 1
+    with pytest.raises(ValueError):
+        calc.singlepoint(positions, spin=torch.tensor([0.0, 1.0], dtype=DTYPE))
 
 
 # Fields
@@ -525,8 +476,9 @@ def test_field_inputs_match_serial_with_gradients(
     kind: str, shared: bool
 ) -> None:
     """Shared and per-lane perturbations keep serial values and gradients."""
-    system = _setup(_model(), H2O)
-    positions = tuple(_geometry(H2O, seed) for seed in range(3))
+    calc = _calculator((H2O,) * 3)
+    system = calc.plan.groups[0].system
+    positions = _packed_positions((H2O,) * 3, (0, 1, 2))
     shape = (3,) if kind == "field" else (3, 3)
     scale = 1.0e-3 if kind == "field" else 2.0e-4
     if shared:
@@ -545,14 +497,12 @@ def test_field_inputs_match_serial_with_gradients(
         call_value = torch.stack(lane_values, dim=0)
         leaves = lane_values
 
-    packed = evaluate_packed_systems(
-        (system,) * 3, positions, **{kind: call_value}
-    )
+    packed = calc.singlepoint(positions, **{kind: call_value})
     packed_grads = torch.autograd.grad(packed.energy.sum(), leaves)
 
     serial = [
-        system.singlepoint(position, **{kind: lane_value})
-        for position, lane_value in zip(positions, lane_values)
+        system.singlepoint(positions[lane], **{kind: lane_value})
+        for lane, lane_value in enumerate(lane_values)
     ]
     serial_grads = torch.autograd.grad(
         sum(result.energy.sum() for result in serial), leaves
@@ -587,10 +537,9 @@ def test_higher_order_directional_derivatives_with_multi_lane_tangents_match_ser
     """First-, second-, and third-order directional derivatives with simultaneous
     nonzero tangents across mapped and singleton lanes match serial evaluation.
     """
-    model = _model(maxiter=40)
-    water = _setup(model, H2O)
-    hydrogen = _setup(model, H2)
-    systems = (water, hydrogen, water)
+    compositions = (H2O, H2, H2O)
+    calc = _calculator(compositions, maxiter=40)
+    systems = calc.plan.lane_systems
     base_positions = (_geometry(H2O, 0), _geometry(H2, 0), _geometry(H2O, 1))
     generator = torch.Generator().manual_seed(17)
     tangents = tuple(
@@ -598,10 +547,15 @@ def test_higher_order_directional_derivatives_with_multi_lane_tangents_match_ser
         for pos in base_positions
     )
 
+    def pad_pos(
+        p0: torch.Tensor, p1: torch.Tensor, p2: torch.Tensor
+    ) -> torch.Tensor:
+        return pad_atom_axes((p0, p1, p2), 3, (0,))
+
     positions = tuple(
         pos.clone().requires_grad_(True) for pos in base_positions
     )
-    packed = evaluate_packed_systems(systems, positions)
+    packed = calc.singlepoint(pad_pos(*positions))
     assert bool(packed.converged.all())
 
     first_grads = torch.autograd.grad(
@@ -649,7 +603,7 @@ def test_higher_order_directional_derivatives_with_multi_lane_tangents_match_ser
     def packed_total_energy(
         p0: torch.Tensor, p1: torch.Tensor, p2: torch.Tensor
     ) -> torch.Tensor:
-        return evaluate_packed_systems(systems, (p0, p1, p2)).energy.sum()
+        return calc.energy(pad_pos(p0, p1, p2)).sum()
 
     _, jvp_d1 = torch.func.jvp(packed_total_energy, base_positions, tangents)
     torch.testing.assert_close(jvp_d1, serial_d1, **TOL)
@@ -660,21 +614,21 @@ def test_shared_model_parameter_gradients_match_serial_sum() -> None:
     par = ParamModule(GFN1_XTB, device=DEVICE, dtype=DTYPE)
     par.set_differentiable("element", "O", "gam")
     par.set_differentiable("element", "H", "gam")
-    model = _model(par=par)
-    water = _setup(model, H2O)
-    methane = _setup(model, CH4)
-    systems = (water, methane, water)
-    positions = (_geometry(H2O, 0), _geometry(CH4, 0), _geometry(H2O, 1))
-    params = tuple(p for p in model.par.parameters() if p.requires_grad)
+    compositions = (H2O, CH4, H2O)
+    calc = _calculator(compositions, par=par)
+    params = tuple(p for p in calc.model.par.parameters() if p.requires_grad)
     assert params
 
-    packed = evaluate_packed_systems(systems, positions)
+    positions = _packed_positions(compositions, (0, 0, 1))
+    packed = calc.singlepoint(positions)
     packed_grads = torch.autograd.grad(
         packed.energy.sum(), params, allow_unused=True, retain_graph=True
     )
+
+    plan = calc._active_plan()
     serial = [
-        system.singlepoint(position)
-        for system, position in zip(systems, positions)
+        plan.lane_systems[lane].singlepoint(positions[lane, : len(comp)])
+        for lane, comp in enumerate(compositions)
     ]
     serial_grads = torch.autograd.grad(
         sum(result.energy.sum() for result in serial),
@@ -698,24 +652,19 @@ def test_shared_model_parameter_gradients_match_serial_sum() -> None:
 def test_valid_non_vmap_systems_are_evaluated_independently() -> None:
     """libcint and SCF-free lanes use the eager route; implicit (maxiter>0) uses vmap."""
     pytest.importorskip("tad_libcint")
-    assert can_vmap_system(_setup(_model(differentiation="implicit"), H2O))
+    assert _is_vmap_eligible(_setup(_model(differentiation="implicit"), H2O))
     variants = {
-        "libcint": _model(int_driver=labels.INTDRIVER_LIBCINT),
-        "scf-free": _model(exclude=["scf"]),
+        "libcint": {"int_driver": labels.INTDRIVER_LIBCINT},
+        "scf-free": {"exclude": ["scf"]},
     }
-    for name, model in variants.items():
-        system = _setup(model, H2O)
-        assert not can_vmap_system(system), name
-        systems = (system, system)
-        positions = (_geometry(H2O, 0), _geometry(H2O, 1))
-        assert _group_layout(group_lanes(systems)) == [
-            ((0,), False),
-            ((1,), False),
-        ], name
-
-        packed = evaluate_packed_systems(systems, positions)
-        for lane, position in enumerate(positions):
-            reference = system.singlepoint(position)
+    for name, settings in variants.items():
+        calc = _calculator((H2O, H2O), **settings)
+        assert not calc.plan.groups[0].use_vmap, name
+        positions = _packed_positions((H2O, H2O), (0, 1))
+        packed = calc.singlepoint(positions)
+        system = calc.plan.groups[0].system
+        for lane in range(2):
+            reference = system.singlepoint(positions[lane])
             torch.testing.assert_close(
                 packed.energy[lane], reference.energy, **TOL
             )
@@ -723,26 +672,18 @@ def test_valid_non_vmap_systems_are_evaluated_independently() -> None:
 
 def test_invalid_configuration_raises_instead_of_falling_back() -> None:
     """Configuration errors are not hidden by the independent route."""
-    system = _setup(_model(), H2O)
-    invalid = _setup(_model(fermi_maxiter=-1), H2O)
-
+    calc = _calculator((H2O, H2O), fermi_maxiter=-1)
+    assert not calc.plan.groups[0].use_vmap
     with pytest.raises(ValueError, match="Fermi maxiter"):
-        evaluate_packed_systems(
-            (system, invalid), (_geometry(H2O, 0), _geometry(H2O, 1))
-        )
+        calc.singlepoint(_packed_positions((H2O, H2O), (0, 1)))
 
 
-def test_result_fields_are_all_split_from_a_mapped_group() -> None:
+def test_result_fields_are_all_populated_from_a_mapped_group() -> None:
     """Mapped group evaluation populates every expected Result field and label."""
-    system = _setup(_model(), H2O)
-    positions = torch.stack([_geometry(H2O, 0), _geometry(H2O, 1)], dim=0)
-    group = group_lanes((system, system))[0]
-    charges = torch.zeros(2, dtype=DTYPE)
-
-    mapped = evaluate_lane_group(
-        group, _sp_fixed, positions, charges, None, None, None
-    )
-    reference = system.singlepoint(positions[1])
+    calc = _calculator((H2O, H2O))
+    positions = _packed_positions((H2O, H2O), (0, 1))
+    mapped = calc.singlepoint(positions)
+    reference = calc.plan.groups[0].system.singlepoint(positions[1])
 
     for field in fields(Result):
         expected = getattr(reference, field.name)

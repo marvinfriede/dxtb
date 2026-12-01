@@ -113,17 +113,16 @@ def _check_mask(
         unwrap_functorch_tensor(c, allow_vmap=allow_vmap) for c in codes
     ]
     with disable_functorch():
+        ok_all = raw_ok.all()
+        for rc in raw_codes:
+            if rc is not None:
+                ok_all = ok_all & (rc == FERMI_FAILURE_NONE).all()
+        if bool(ok_all):
+            return
         for rc in raw_codes:
             if rc is not None and bool((rc != FERMI_FAILURE_NONE).any()):
                 _raise_failure_code(rc)
-        if not bool(raw_ok.all()):
-            err = SCFConvergenceError(msg)
-            if raw_ok.ndim > 0:
-                idx = int(
-                    (~raw_ok).reshape(-1).nonzero(as_tuple=False)[0].item()
-                )
-                setattr(err, "_vmap_lane", idx)
-            raise err
+        raise SCFConvergenceError(msg)
 
 
 def _variable_problem(

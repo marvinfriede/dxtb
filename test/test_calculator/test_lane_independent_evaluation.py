@@ -6,11 +6,8 @@ import pytest
 import torch
 from tad_mctc.tree import child, context
 
-from dxtb import GFN1_XTB, ParamModule, labels
-from dxtb._src.calculators.batch import (
-    can_vmap_system,
-    evaluate_packed_systems,
-)
+from dxtb import GFN1_XTB, Calculator, ParamModule, labels
+from dxtb._src.calculators.batch import _is_vmap_eligible
 from dxtb._src.calculators.model import Model, System
 from dxtb._src.calculators.singlepoint import singlepoint
 from dxtb._src.components.classicals import DispersionD3
@@ -140,8 +137,8 @@ def test_libcint_independent_evaluation_matches_independent_serial_systems() -> 
     a = _system(na, driver=labels.INTDRIVER_LIBCINT)
     b = _system(nb, driver=labels.INTDRIVER_LIBCINT)
     pa, pb = _positions(na), _positions(nb)
-    assert not can_vmap_system(a)
-    assert not can_vmap_system(b)
+    assert not _is_vmap_eligible(a)
+    assert not _is_vmap_eligible(b)
 
     for system, pos in zip((a, b), (pa, pb)):
         actual = singlepoint(system, pos)
@@ -247,7 +244,7 @@ def test_custom_interaction_independent_and_vmap_eligibility() -> None:
     a = _system(na, interaction=(interaction,))
     b = _system(nb, interaction=(interaction,))
     pa, pb = _positions(na), _positions(nb)
-    assert can_vmap_system(a)
+    assert _is_vmap_eligible(a)
     for system, pos in zip((a, b), (pa, pb)):
         actual = singlepoint(system, pos)
         expected = system.singlepoint(pos)
@@ -261,7 +258,7 @@ def test_custom_classical_cache_and_non_component_rejection() -> None:
     numbers = [1, 1]
     system = _system(numbers, classical=(component,))
     positions = _positions(numbers)
-    assert can_vmap_system(system)
+    assert _is_vmap_eligible(system)
     assert len(_CACHE_CALLS) == 1
     first = singlepoint(system, positions)
     second = singlepoint(system, positions)
@@ -336,8 +333,9 @@ def test_negative_outer_maxiter_keeps_functional_error_policy() -> None:
     system = Model(
         par=ParamModule(GFN1_XTB, device=DEVICE, dtype=DTYPE), config=config
     ).setup(torch.tensor([1, 1], device=DEVICE))
+    assert not _is_vmap_eligible(system)
     with pytest.raises(ValueError, match="maxiter >= 0"):
-        can_vmap_system(system)
+        singlepoint(system, _positions([1, 1]))
 
 
 def test_classical_only_calculation_retains_separate_route() -> None:
@@ -351,7 +349,7 @@ def test_classical_only_calculation_retains_separate_route() -> None:
     system = Model(
         par=ParamModule(GFN1_XTB, device=DEVICE, dtype=DTYPE), config=config
     ).setup(torch.tensor(numbers, device=DEVICE))
-    assert not can_vmap_system(system)
+    assert not _is_vmap_eligible(system)
     result = singlepoint(system, _positions(numbers))
     assert result.scf is not None
     assert torch.count_nonzero(result.scf) == 0
@@ -438,9 +436,14 @@ def test_s13_strategy_method_and_differentiation_eligibility() -> None:
         model = Model(par=par, config=cfg)
         s_a = model.setup(nums_h2)
         s_b = model.setup(nums_h2o)
-        assert can_vmap_system(s_a)
-        assert can_vmap_system(s_b)
-        packed = evaluate_packed_systems((s_a, s_b), (pos_h2, pos_h2o))
+        assert _is_vmap_eligible(s_a)
+        assert _is_vmap_eligible(s_b)
+        padded_nums = torch.tensor([[1, 1, 0], [8, 1, 1]], device=DEVICE)
+        pos_h2_pad = torch.zeros_like(pos_h2o)
+        pos_h2_pad[:2] = pos_h2
+        packed = Calculator(
+            padded_nums, par, opts=cfg, device=DEVICE, dtype=DTYPE
+        ).singlepoint(torch.stack((pos_h2_pad, pos_h2o)))
         ref_a = s_a.singlepoint(pos_h2)
         ref_b = s_b.singlepoint(pos_h2o)
         torch.testing.assert_close(
@@ -450,8 +453,16 @@ def test_s13_strategy_method_and_differentiation_eligibility() -> None:
             packed.energy[1, :3], ref_b.energy, atol=1e-11, rtol=1e-11
         )
 
-        # Two lanes sharing one System run as a grouped vmap.
-        grouped = evaluate_packed_systems((s_b, s_b), (pos_h2o, pos_h2o))
+        # Two conformers run as a grouped vmap.
+        grouped_calc = Calculator(
+            torch.stack((nums_h2o, nums_h2o)),
+            par,
+            opts=cfg,
+            device=DEVICE,
+            dtype=DTYPE,
+        )
+        assert grouped_calc.plan.groups[0].use_vmap
+        grouped = grouped_calc.singlepoint(torch.stack((pos_h2o, pos_h2o)))
         for lane in range(2):
             torch.testing.assert_close(
                 grouped.energy[lane], ref_b.energy, atol=1e-11, rtol=1e-11
@@ -475,11 +486,19 @@ def test_s13_strategy_method_and_differentiation_eligibility() -> None:
             convergence="tight",
         )
         model_imp = Model(par=par_gfn1, config=cfg_imp)
-        sys_imp_a = model_imp.setup(nums_h2)
         sys_imp_b = model_imp.setup(nums_h2o)
-        p_a = pos_h2.detach().clone().requires_grad_(True)
+        p_a = torch.zeros((3, 3), device=DEVICE, dtype=DTYPE)
+        p_a[:2] = pos_h2
+        p_a.requires_grad_(True)
         p_b = pos_h2o.detach().clone().requires_grad_(True)
-        packed_imp = evaluate_packed_systems((sys_imp_a, sys_imp_b), (p_a, p_b))
+        calc_imp = Calculator(
+            torch.tensor([[1, 1, 0], [8, 1, 1]], device=DEVICE),
+            par_gfn1,
+            opts=cfg_imp,
+            device=DEVICE,
+            dtype=DTYPE,
+        )
+        packed_imp = calc_imp.singlepoint(torch.stack((p_a, p_b)))
         g_a, g_b = torch.autograd.grad(packed_imp.energy.sum(), (p_a, p_b))
         p_b_ref = pos_h2o.detach().clone().requires_grad_(True)
         ref_b = sys_imp_b.singlepoint(p_b_ref)

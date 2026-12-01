@@ -38,13 +38,6 @@ from dxtb import (
     ParamModule,
     labels,
 )
-from dxtb._src.calculators.batch import (
-    LaneGroup,
-    _sp_fixed,
-    can_vmap_system,
-    evaluate_lane_group,
-    evaluate_packed_systems,
-)
 from dxtb._src.calculators.model import Model, System
 from dxtb._src.components.interactions import (
     Charges,
@@ -578,7 +571,6 @@ def test_system_vmap_forces_and_hessian_with_custom_components() -> None:
         classical=(restraint,),
         interaction=(shift,),
     ).setup(numbers)
-    assert can_vmap_system(system)
 
     def energy_of_pos(pos: Tensor) -> Tensor:
         """Total energy as a pure function of positions."""
@@ -676,24 +668,13 @@ def test_vmap_compatible_flag_for_data_dependent_custom_component() -> None:
     par = ParamModule(GFN1_XTB, **DD64)
     cfg = Config.create(int_driver="pytorch", differentiation="unrolled")
     sys_a = Model(par=par, config=cfg, classical=(comp,)).setup(numbers)
-    assert not can_vmap_system(sys_a)
 
     pa = pos_a.clone().requires_grad_(True)
-    pb = pos_b.clone().requires_grad_(True)
-    pos_b_in = torch.stack([pa, pb], dim=0)
-    chrg_b = torch.zeros(2, **DD64)
-    group = LaneGroup(
-        system=sys_a,
-        lane_indices=(0, 1),
-        index_tensor=torch.tensor([0, 1], dtype=torch.int64, device=DEVICE),
-        nat=2,
-        use_vmap=False,
+    loss_a = (
+        sys_a.singlepoint(pa).energy.sum()
+        + sys_a.singlepoint(pos_b).energy.sum()
     )
-    results = evaluate_lane_group(
-        group, _sp_fixed, pos_b_in, chrg_b, None, None, None
-    )
-    loss = results.energy.sum()
-    g_pa, g_scale = torch.autograd.grad(loss, (pa, scale))
+    g_pa, g_scale = torch.autograd.grad(loss_a, (pa, scale))
 
     ref_scale = torch.tensor(0.03, **DD64, requires_grad=True)
     calc_extra = Calculator(
@@ -1250,22 +1231,28 @@ def test_nonlinear_multipole_interaction_variational_and_second_derivatives() ->
             lam_md=lam_md,
             lam_dq=lam_dq,
         )
-        sys_nl = Model(
-            par=par,
-            config=Config.create(
-                int_driver="pytorch",
-                differentiation=diff_mode,
-                x_atol=1.0e-11,
-                x_atol_max=1.0e-11,
-                maxiter=80,
-            ),
-            interaction=(inter,),
-        ).setup(numbers)
+        cfg = Config.create(
+            int_driver="pytorch",
+            differentiation=diff_mode,
+            x_atol=1.0e-11,
+            x_atol_max=1.0e-11,
+            maxiter=80,
+        )
         if batched:
-            total_e = evaluate_packed_systems(
-                (sys_nl, sys_nl), (p_in[0], p_in[1])
-            ).energy.sum()
+            calc_nl = Calculator(
+                torch.stack((numbers, numbers)),
+                par,
+                interaction=(inter,),
+                opts=cfg,
+                **DD64,
+            )
+            total_e = calc_nl.singlepoint(p_in).energy.sum()
         else:
+            sys_nl = Model(
+                par=par,
+                config=cfg,
+                interaction=(inter,),
+            ).setup(numbers)
             total_e = sys_nl.singlepoint(p_in).energy.sum()
         first_grads = torch.autograd.grad(
             total_e,
@@ -1410,15 +1397,19 @@ def test_duplicate_custom_classical_labels_rejected_and_unique_labels_preserved(
     )
 
 
-def test_vmap_fallback_source_id_and_user_errors() -> None:
+def test_vmap_fallback_and_user_errors() -> None:
     """
-    A custom component with vmap_compatible = False runs per lane and reports
-    source_id; a vmap-compatible user error propagates once with source_id.
+    A custom component with vmap_compatible = False runs per lane; a
+    vmap-compatible user error propagates once from vmap.
     """
     numbers, pos_a = _lih_inputs()
     pos_b = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 3.3]], **DD64)
     par = ParamModule(GFN1_XTB, **DD64)
-    cfg = Config.create(int_driver="pytorch", differentiation="unrolled")
+    opts = {
+        "verbosity": 0,
+        "int_driver": "pytorch",
+        "differentiation": "unrolled",
+    }
 
     class ThresholdItemClassical(Classical):
         vmap_compatible: ClassVar[bool] = False
@@ -1442,28 +1433,16 @@ def test_vmap_fallback_source_id_and_user_errors() -> None:
                 raise ValueError("bond stretched past cutoff")
             return 0.5 * cache * positions.square().sum(dim=-1)
 
-    sys_thresh = Model(
-        par=par,
-        config=cfg,
+    calc_thresh = Calculator(
+        torch.stack([numbers, numbers]),
+        par,
         classical=(ThresholdItemClassical(k=torch.tensor(0.05, **DD64)),),
-    ).setup(numbers)
-    assert not can_vmap_system(sys_thresh)
-    pos_pad = torch.zeros((20, 2, 3), **DD64)
-    pos_pad[4] = pos_a
-    pos_pad[19] = pos_b
-    chrg_pad = torch.zeros(20, **DD64)
-    group = LaneGroup(
-        system=sys_thresh,
-        lane_indices=(4, 19),
-        index_tensor=torch.tensor([4, 19], dtype=torch.int64, device=DEVICE),
-        nat=2,
-        use_vmap=False,
+        opts=opts,
+        **DD64,
     )
-    with pytest.raises(ValueError, match="bond stretched") as exc_lane:
-        evaluate_lane_group(
-            group, _sp_fixed, pos_pad, chrg_pad, None, None, None
-        )
-    assert getattr(exc_lane.value, "source_id", None) == 19
+    assert not calc_thresh.plan.groups[0].use_vmap
+    with pytest.raises(ValueError, match="bond stretched"):
+        calc_thresh.singlepoint(torch.stack([pos_a, pos_b]))
 
     user_calls: list[str] = []
 
@@ -1495,29 +1474,17 @@ def test_vmap_fallback_source_id_and_user_errors() -> None:
                 "vmap: custom domain validation failed inside user hook"
             )
 
-    sys_uerr = Model(
-        par=par,
-        config=cfg,
+    calc_uerr = Calculator(
+        torch.stack([numbers, numbers]),
+        par,
         interaction=(UserErrorInteraction(k=torch.tensor(0.02, **DD64)),),
-    ).setup(numbers)
-    assert can_vmap_system(sys_uerr)
-    pos_pad_u = torch.zeros((10, 2, 3), **DD64)
-    pos_pad_u[3] = pos_a
-    pos_pad_u[8] = pos_b
-    chrg_pad_u = torch.zeros(10, **DD64)
-    group = LaneGroup(
-        system=sys_uerr,
-        lane_indices=(3, 8),
-        index_tensor=torch.tensor([3, 8], dtype=torch.int64, device=DEVICE),
-        nat=2,
-        use_vmap=True,
+        opts=opts,
+        **DD64,
     )
-    with pytest.raises(RuntimeError, match="custom domain validation") as exc:
-        evaluate_lane_group(
-            group, _sp_fixed, pos_pad_u, chrg_pad_u, None, None, None
-        )
+    assert calc_uerr.plan.groups[0].use_vmap
+    with pytest.raises(RuntimeError, match="custom domain validation"):
+        calc_uerr.singlepoint(torch.stack([pos_a, pos_b]))
     assert len(user_calls) == 1
-    assert getattr(exc.value, "source_id", None) == 3
 
 
 class _TupleCache(NamedTuple):

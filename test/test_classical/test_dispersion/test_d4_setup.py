@@ -38,7 +38,6 @@ from dxtb._src.components.classicals.dispersion.d4 import (
 from dxtb._src.param import Param
 from dxtb._src.typing import Tensor
 from dxtb.config import Config
-
 from tad_dftd import Cutoff, D4Model, damping_from_name
 
 from ...conftest import DEVICE
@@ -147,7 +146,10 @@ def test_gfn2_d4_classical_list_parity() -> None:
 def test_setup_q_override_is_rejected() -> None:
     """Setup-time charges on D4.get_cache are no longer accepted."""
     numbers, _ = _geometry()
-    dispersion = DispersionD4(numbers=numbers, param={'a1': torch.tensor(0.5, **DD), 'a2': torch.tensor(5.0, **DD)}, charge=torch.tensor(0.0, **DD)).to(**DD)
+    dispersion = DispersionD4(
+        param={"a1": torch.tensor(0.5, **DD), "a2": torch.tensor(5.0, **DD)},
+        charge=torch.tensor(0.0, **DD),
+    ).to(**DD)
     q = torch.linspace(-0.2, 0.2, numbers.numel(), **DD)
     with pytest.raises(TypeError, match="q"):
         dispersion.get_cache(numbers, q=q)
@@ -165,9 +167,9 @@ def test_direct_compatibility_preserves_d4_model_subclass() -> None:
         name: torch.tensor(value, **DD)
         for name, value in (("a1", 0.5), ("a2", 5.0), ("s6", 1.0), ("s8", 1.0))
     }
-    dispersion = DispersionD4(
-        numbers=numbers, param=param, charge=torch.tensor(0.0, **DD)
-    ).to(**DD)
+    dispersion = DispersionD4(param=param, charge=torch.tensor(0.0, **DD)).to(
+        **DD
+    )
     setup = dispersion.get_cache(numbers, model=CustomD4Model())
     assert isinstance(setup.model, CustomD4Model)
     assert type(setup.model) is CustomD4Model
@@ -421,7 +423,6 @@ def test_exact_d4_update_reset_and_calculator_reset_preserve_setup() -> None:
     setup = system.term(DispersionD4).setup
     assert d4_component is not None and setup is not None
 
-
     before = _classical_energy(system.singlepoint(positions))
     after = _classical_energy(system.singlepoint(positions.clone()))
     assert system.term(DispersionD4).setup is setup
@@ -450,7 +451,18 @@ def test_exact_user_d4_replaces_excluded_builtin() -> None:
     """The setup is constructed from the active user-provided D4 term."""
     numbers, positions = _geometry()
     par = _parameters(self_consistent=False)
-    dispersion = DispersionD4(numbers=numbers, param={'a1': torch.tensor(0.2, **DD), 'a2': torch.tensor(5.0, **DD), 's6': torch.tensor(1.0, **DD), 's8': torch.tensor(2.7, **DD), 's9': torch.tensor(5.0, **DD), 's10': torch.tensor(0.0, **DD)}, charge=torch.tensor(0.0, **DD), ref_charges='eeq').to(**DD)
+    dispersion = DispersionD4(
+        param={
+            "a1": torch.tensor(0.2, **DD),
+            "a2": torch.tensor(5.0, **DD),
+            "s6": torch.tensor(1.0, **DD),
+            "s8": torch.tensor(2.7, **DD),
+            "s9": torch.tensor(5.0, **DD),
+            "s10": torch.tensor(0.0, **DD),
+        },
+        charge=torch.tensor(0.0, **DD),
+        ref_charges="eeq",
+    ).to(**DD)
     system = Model(
         par=par,
         config=Config.create(exclude=("disp", "scf")),
@@ -467,14 +479,19 @@ def test_duplicate_classical_d4_labels_are_rejected() -> None:
     """Active D4 labels cannot overwrite one another in classical call data."""
     numbers, _ = _geometry()
     par = _parameters(self_consistent=False)
-    user = DispersionD4(numbers=numbers, param={'a1': torch.tensor(0.5, **DD), 'a2': torch.tensor(5.0, **DD)}, charge=torch.tensor(0.0, **DD)).to(**DD)
+    user = DispersionD4(
+        param={"a1": torch.tensor(0.5, **DD), "a2": torch.tensor(5.0, **DD)},
+        charge=torch.tensor(0.0, **DD),
+    ).to(**DD)
     with pytest.raises(ValueError, match="share the label"):
         Model(par=par, classical=(user,)).setup(numbers)
 
     class D4Extension(DispersionD4):
         pass
 
-    subclass = D4Extension(numbers=numbers, param=user.param, charge=user.charge, ref_charges=user.ref_charges).to(**DD)
+    subclass = D4Extension(
+        param=user.param, charge=user.charge, ref_charges=user.ref_charges
+    ).to(**DD)
     subclass = subclass.replace(label="DispersionD4")
     with pytest.raises(ValueError, match="share the label"):
         Model(par=par, classical=(subclass,)).setup(numbers)
@@ -484,7 +501,10 @@ def test_duplicate_classical_d4_labels_are_rejected() -> None:
             config=Config.create(exclude=("disp", "scf")),
             classical=(
                 user,
-                DispersionD4(numbers=numbers, param={'a1': torch.tensor(0.6, **DD)}, charge=torch.tensor(0.0, **DD)).to(**DD),
+                DispersionD4(
+                    param={"a1": torch.tensor(0.6, **DD)},
+                    charge=torch.tensor(0.0, **DD),
+                ).to(**DD),
             ),
         ).setup(numbers)
 

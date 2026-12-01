@@ -25,18 +25,9 @@ import torch
 from torch.func import grad, hessian, jacfwd, jacrev, jvp, vmap
 
 import dxtb
-from dxtb import GFN1_XTB, GFN2_XTB, labels
-from dxtb._src.calculators.batch import (
-    LaneGroup,
-    can_vmap_system,
-    evaluate_lane_group,
-    evaluate_packed_systems,
-)
+from dxtb import GFN1_XTB, GFN2_XTB, Calculator, labels
 from dxtb._src.calculators.model import Model, System
-from dxtb._src.calculators.singlepoint import (
-    _singlepoint_core,
-    system_singlepoint,
-)
+from dxtb._src.calculators.singlepoint import system_singlepoint
 from dxtb._src.scf.spectral import symmetric_inverse_sqrt
 from dxtb.config import Config
 
@@ -315,8 +306,6 @@ def test_implicit_vmap_conformer_batching(mixer: str, variable: str) -> None:
         differentiation="implicit",
         etemp=300.0,
     )
-    assert can_vmap_system(sys_imp)
-
     pos1 = pos0.clone()
     pos1[1, 2] += 0.09
     pos2 = pos0.clone()
@@ -324,28 +313,16 @@ def test_implicit_vmap_conformer_batching(mixer: str, variable: str) -> None:
     conformers = (pos0, pos1, pos2)
     batch_pos = torch.stack(conformers)
 
-    zero_c = torch.zeros((3, 1), dtype=torch.float64)
-    group = LaneGroup(
-        system=sys_imp,
-        lane_indices=(0, 1, 2),
-        index_tensor=torch.tensor([0, 1, 2], dtype=torch.int64),
-        nat=int(sys_imp.numbers.shape[0]),
-        use_vmap=True,
+    calc = Calculator(
+        numbers.expand(3, -1),
+        GFN1_XTB,
+        opts=sys_imp.config,
+        dtype=torch.float64,
     )
-
-    def sp_kernel(sys, p, c, s, f, fg):
-        return _singlepoint_core(sys, p, c, s, f, fg, eager=False)
-
-    group_res = evaluate_lane_group(
-        group, sp_kernel, batch_pos, zero_c, None, None, None
-    )
-
-    packed = evaluate_packed_systems((sys_imp,) * 3, conformers)
+    assert calc.plan.groups[0].use_vmap
+    packed = calc.singlepoint(batch_pos)
     for idx, p in enumerate(conformers):
         ref = sys_imp.singlepoint(p)
-        torch.testing.assert_close(
-            group_res.energy[idx], ref.energy, atol=1e-11, rtol=1e-11
-        )
         torch.testing.assert_close(
             packed.energy[idx], ref.energy, atol=1e-11, rtol=1e-11
         )
@@ -430,6 +407,13 @@ def test_non_differentiated_singlepoints_skip_smooth_spectral_and_ift(
     ref_gfn2 = sys_gfn2.singlepoint(pos_grad)
     ref_gfn0 = sys_gfn0.singlepoint(pos_grad)
 
+    calc_batch = Calculator(
+        torch.stack((sys_gfn2.numbers, sys_gfn2.numbers)),
+        GFN2_XTB,
+        opts=sys_gfn2.config,
+        dtype=torch.float64,
+    )
+
     def forbidden(*_args: object, **_kwargs: object) -> None:
         raise AssertionError(
             "Smooth spectral or IFT called on pure singlepoint!"
@@ -441,7 +425,7 @@ def test_non_differentiated_singlepoints_skip_smooth_spectral_and_ift(
 
     sp_gfn2 = sys_gfn2.singlepoint(pos0)
     sp_gfn0 = sys_gfn0.singlepoint(pos0)
-    batch_gfn2 = evaluate_packed_systems((sys_gfn2, sys_gfn2), (pos0, pos0))
+    batch_gfn2 = calc_batch.singlepoint(torch.stack((pos0, pos0)))
 
     torch.testing.assert_close(
         sp_gfn2.energy, ref_gfn2.energy, atol=1e-13, rtol=1e-13

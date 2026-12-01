@@ -26,6 +26,7 @@ from __future__ import annotations
 import warnings
 
 import torch
+from tad_mctc.convert import any_to_tensor
 
 from dxtb._src.param import Param, ParamModule, as_param_module
 from dxtb._src.typing import DD, Literal, Tensor
@@ -96,29 +97,18 @@ def new_dispersion(
 
     if not par.is_none("dispersion.d3") and par.is_none("dispersion.d4"):
         param = {
-            key: (
-                val.to(**dd)
-                if isinstance(val := par.get(f"dispersion.d3.{key}"), Tensor)
-                else val
-            )
+            key: any_to_tensor(par.get(f"dispersion.d3.{key}"), **dd)
             for key in ("a1", "a2", "s6", "s8", "s9")
         }
-        return DispersionD3(numbers=numbers, param=param)
+        return DispersionD3(param=param)
 
     if not par.is_none("dispersion.d4") and par.is_none("dispersion.d3"):
         param = {
-            key: (
-                val.to(**dd)
-                if isinstance(val := par.get(f"dispersion.d4.{key}"), Tensor)
-                else val
-            )
+            key: any_to_tensor(par.get(f"dispersion.d4.{key}"), **dd)
             for key in ("a1", "a2", "s6", "s8", "s9", "s10")
         }
         if "alp" in par.get("dispersion.d4"):
-            alp_val = par.get("dispersion.d4.alp")
-            param["alp"] = (
-                alp_val.to(**dd) if isinstance(alp_val, Tensor) else alp_val
-            )
+            param["alp"] = any_to_tensor(par.get("dispersion.d4.alp"), **dd)
 
         # None values are not set in `DiffParam`
         sc_is_set = "sc" in par.get("dispersion.d4")
@@ -130,17 +120,21 @@ def new_dispersion(
             if charge is None:
                 raise ValueError("The total charge is required for DFT-D4.")
 
+            chrg_t = (
+                charge.to(device=target_device)
+                if isinstance(charge, Tensor)
+                else torch.tensor(charge, **dd)
+            )
             return DispersionD4(
-                numbers=numbers,
                 param=param,
                 ref_charges=ref_charges,
-                charge=charge,
+                charge=chrg_t,
             )
 
         # Classical part of self-consistent D4 is only ATM term
         param["s6"] = torch.tensor(0.0, **dd)
         param["s8"] = torch.tensor(0.0, **dd)
-        return DispersionD4(numbers=numbers, param=param, ref_charges="gfn2")
+        return DispersionD4(param=param, ref_charges="gfn2")
 
     if not par.is_none("dispersion.d3") and not par.is_none("dispersion.d4"):
         raise ValueError("Parameters for both D3 and D4 found. Please decide.")

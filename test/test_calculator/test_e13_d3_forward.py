@@ -303,7 +303,7 @@ def test_zero_trainable_s9_derivative_matches_finite_difference() -> None:
         "a2": torch.tensor(5.73083694, **dd),
         "s9": torch.tensor(0.0, requires_grad=True, **dd),
     }
-    dispersion = DispersionD3(numbers=numbers, param=params).to(**dd)
+    dispersion = DispersionD3(param=params).to(**dd)
     setup = dispersion.get_cache(numbers)
 
     legacy = dispersion.get_energy(positions, setup).sum()

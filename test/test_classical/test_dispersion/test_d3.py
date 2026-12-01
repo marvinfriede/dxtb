@@ -24,12 +24,12 @@ and are only included for the sake of completeness.
 from __future__ import annotations
 
 import pytest
-import tad_dftd as d3
 import torch
 from tad_mctc.batch import pack
 from tad_mctc.data import radii
 from tad_mctc.io.structure import Structure
 
+import tad_dftd as d3
 from dxtb import GFN1_XTB
 from dxtb._src.components.classicals.dispersion import (
     dispersion_d3_energy,
@@ -178,7 +178,10 @@ def test_three_way_d3_parity_values_and_gradients() -> None:
 
     # Parity against independent s-dftd3 reference energy (r2SCAN-D3(BJ))
     r2scan_par = GFN1_XTB.model_copy(deep=True)
-    assert r2scan_par.dispersion is not None and r2scan_par.dispersion.d3 is not None
+    assert (
+        r2scan_par.dispersion is not None
+        and r2scan_par.dispersion.d3 is not None
+    )
     r2scan_par.dispersion.d3.a1 = 0.49484001
     r2scan_par.dispersion.d3.s8 = 0.78981345
     r2scan_par.dispersion.d3.a2 = 5.73083694
@@ -211,7 +214,7 @@ def test_three_way_d3_parity_values_and_gradients() -> None:
         param_dxtb = dict(disp.param, s9=s9_dxtb)
         param_native = dict(disp.param, s9=s9_native)
 
-        comp_atm = DispersionD3(numbers=numbers, param=param_dxtb).to(**dd)
+        comp_atm = DispersionD3(param=param_dxtb).to(**dd)
         cache_atm = comp_atm.get_cache(numbers)
         core_atm = cache_atm
 
@@ -309,7 +312,7 @@ def test_grad_param() -> None:
 
     def func(*inputs):
         input_param = {label[i]: input for i, input in enumerate(inputs)}
-        disp = DispersionD3(numbers=numbers, param=input_param).to(**dd)
+        disp = DispersionD3(param=input_param).to(**dd)
         cache = disp.get_cache(numbers)
         return disp.get_energy(positions, cache)
 

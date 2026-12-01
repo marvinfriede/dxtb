@@ -26,10 +26,10 @@ from __future__ import annotations
 from abc import abstractmethod
 
 from tad_mctc.tree import child, context
-from tad_dftd import Param as D4Param
 
 from dxtb import IndexHelper
 from dxtb._src.typing import Any, Literal, Tensor
+from tad_dftd import Param as D4Param
 
 from ...classicals import Classical, ClassicalCache
 
@@ -40,9 +40,6 @@ class Dispersion(Classical):
     """
     Base class for dispersion correction.
     """
-
-    numbers: Tensor = child()
-    """Atomic numbers for all atoms in the Structure (shape: ``(..., nat)``)."""
 
     param: D4Param = child()
     """Dispersion parameters."""

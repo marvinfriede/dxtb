@@ -24,7 +24,6 @@ from tad_mctc.tree import child, context
 from torch.func import grad, jacrev, vmap
 
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, Calculator, ParamModule, labels
-from dxtb._src.calculators.batch import evaluate_packed_systems
 from dxtb._src.calculators.model import Model, System
 from dxtb._src.components.classicals import new_dispersion, new_repulsion
 from dxtb._src.components.interactions.coulomb import new_es2
@@ -207,7 +206,7 @@ def test_three_batching_interfaces_coexist_and_agree(
 
 
 def test_batched_shared_and_per_lane_field_and_field_grad_semantics() -> None:
-    """Batched Calculator and evaluate_packed_systems support shared and per-lane fields."""
+    """Batched Calculator supports shared and per-lane fields."""
     opts = {
         "verbosity": 0,
         "maxiter": 50,
@@ -277,8 +276,6 @@ def test_batched_shared_and_per_lane_field_and_field_grad_semantics() -> None:
         calc.energy(padded_pos, field=[f0, None])  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="field_grad"):
         calc.energy(padded_pos, field_grad=[fg0, None])  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="field"):
-        evaluate_packed_systems((sys_w, sys_lih), (pos_w, pos_lih), field=[f0])  # type: ignore[arg-type]
 
     # 4. Ambiguous shapes are clearly rejected
     with pytest.raises(ValueError, match="field must have shape"):
@@ -559,10 +556,9 @@ def test_caller_owned_components_are_not_mutated_and_exact_core_stays_active() -
     )
     par = ParamModule(GFN1_XTB, **DD)
 
-    # 1. Heterogeneous padded batch with caller-owned DispersionD3 (2D numbers)
+    # 1. Heterogeneous padded batch with caller-owned DispersionD3
     user_d3 = new_dispersion(padded_nums, par, **DD)
     assert user_d3 is not None
-    orig_d3_nums = user_d3.numbers
     orig_d3_label = user_d3.label
 
     calc_het = Calculator(
@@ -575,8 +571,6 @@ def test_caller_owned_components_are_not_mutated_and_exact_core_stays_active() -
     lanes_het = calc_het.plan.lane_systems
     for lane in lanes_het:
         assert isinstance(lane, System)
-    assert user_d3.numbers is orig_d3_nums
-    assert user_d3.numbers.shape == (2, 3)
     assert user_d3.label == orig_d3_label
     res_het = calc_het.singlepoint(padded_pos)
     assert torch.isfinite(res_het.energy).all()
@@ -594,7 +588,6 @@ def test_caller_owned_components_are_not_mutated_and_exact_core_stays_active() -
         and user_es2 is not None
     )
 
-    orig_conf_nums = user_d3_conf.numbers
     orig_rep_label = user_rep.label
     orig_es2_label = user_es2.label
 
@@ -613,8 +606,6 @@ def test_caller_owned_components_are_not_mutated_and_exact_core_stays_active() -
     lanes_conf = calc_conf.plan.lane_systems
     for lane in lanes_conf:
         assert isinstance(lane, System)
-    assert user_d3_conf.numbers is orig_conf_nums
-    assert user_d3_conf.numbers.shape == (2, 3)
     assert user_rep.label == orig_rep_label
     assert user_es2.label == orig_es2_label
 

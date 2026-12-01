@@ -304,7 +304,7 @@ def test_single_system_rejects_ambiguous_labels() -> None:
     class D3Extension(DispersionD3):
         pass
 
-    extension = D3Extension(numbers=first_d3.numbers, param=first_d3.param).to(
+    extension = D3Extension(param=first_d3.param).to(
         dtype=torch.double, device=DEVICE
     )
     first_d3 = first_d3.replace(label="D3:shared-ext")
@@ -622,7 +622,9 @@ def test_calculator_reset_preserves_es2_es3_setup() -> None:
     assert es3_setup.hubbard_derivs is es3_parameters
     torch.testing.assert_close(first.energy, second.energy)
     setup_scalar = (
-        es2_setup.hubbard.sum() + es2_setup.gexp + es3_setup.hubbard_derivs.sum()
+        es2_setup.hubbard.sum()
+        + es2_setup.gexp
+        + es3_setup.hubbard_derivs.sum()
     )
     grad_gam, grad_gam3 = torch.autograd.grad(setup_scalar, (gam, gam3))
     assert torch.isfinite(grad_gam).all()
@@ -714,9 +716,7 @@ def test_setup_is_differentiable() -> None:
     arep.requires_grad_(True)
 
     system = Model(par=par).setup(numbers)
-    (grad,) = torch.autograd.grad(
-        system.term(Repulsion).setup.arep.sum(), arep
-    )
+    (grad,) = torch.autograd.grad(system.term(Repulsion).setup.arep.sum(), arep)
     assert grad.abs().sum() > 0
 
 

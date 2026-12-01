@@ -35,7 +35,6 @@ from dxtb._src.components.classicals.dispersion import (
 from dxtb._src.param.gfn2 import GFN2_XTB
 from dxtb._src.scf.guess import get_eeq_guess
 from dxtb._src.typing import DD, Tensor
-
 from tad_dftd import D4Model
 from tad_dftd.model.weights import weight_references_d4
 from tad_dftd.reference.d4 import load_d4
@@ -153,7 +152,7 @@ def test_grad_param() -> None:
 
     def func(*inputs):
         input_param = {label[i]: value for i, value in enumerate(inputs)}
-        disp = DispersionD4(numbers=numbers, param=input_param, charge=charge).to(**dd)
+        disp = DispersionD4(param=input_param, charge=charge).to(**dd)
         cache = disp.get_cache(numbers)
         return disp.get_energy(positions, cache)
 
@@ -165,8 +164,9 @@ def test_grad_param() -> None:
 
 def test_three_way_d4_parity_values_and_gradients() -> None:
     """dxtb DispersionD4 and native tad_dftd.dftd4 agree to roundoff."""
-    import tad_dftd
     from tad_mctc import Structure
+
+    import tad_dftd
 
     dd: DD = {"dtype": torch.double, "device": DEVICE}
     sample = samples["C4H5NCS"]
@@ -184,13 +184,15 @@ def test_three_way_d4_parity_values_and_gradients() -> None:
         "s10": torch.tensor(0.25, **dd, requires_grad=True),
         "alp": torch.tensor(16.0, **dd, requires_grad=True),
     }
-    disp = DispersionD4(numbers=numbers, param=p_dxtb, charge=chrg_dxtb).to(**dd)
+    disp = DispersionD4(param=p_dxtb, charge=chrg_dxtb).to(**dd)
     cache = disp.get_cache(numbers)
     e_dxtb = disp.get_energy(pos_dxtb, cache, charge=chrg_dxtb)
 
     pos_native = positions.clone().requires_grad_(True)
     chrg_native = torch.tensor(0.2, **dd, requires_grad=True)
-    p_native = {k: v.detach().clone().requires_grad_(True) for k, v in p_dxtb.items()}
+    p_native = {
+        k: v.detach().clone().requires_grad_(True) for k, v in p_dxtb.items()
+    }
     mol = Structure(numbers=numbers, positions=pos_native, charge=chrg_native)
     e_native = tad_dftd.dftd4(mol, p_native)
 
@@ -211,9 +213,13 @@ def test_three_way_d4_parity_values_and_gradients() -> None:
         q=q_eeq,
         qmodel="gfn2",
     )
-    disp_gfn2 = DispersionD4(numbers=numbers, param=gfn2_param, charge=torch.tensor(0.0, **dd), ref_charges='gfn2').to(**dd)
+    disp_gfn2 = DispersionD4(
+        param=gfn2_param, charge=torch.tensor(0.0, **dd), ref_charges="gfn2"
+    ).to(**dd)
     e_gfn2_dxtb = disp_gfn2.get_energy(positions, disp_gfn2.get_cache(numbers))
-    torch.testing.assert_close(e_gfn2_dxtb, e_gfn2_native, atol=1e-13, rtol=1e-13)
+    torch.testing.assert_close(
+        e_gfn2_dxtb, e_gfn2_native, atol=1e-13, rtol=1e-13
+    )
 
     grads_dxtb = torch.autograd.grad(
         e_dxtb.sum(),
@@ -229,8 +235,9 @@ def test_three_way_d4_parity_values_and_gradients() -> None:
 
 def test_d4_trainable_zero_s9_and_weight_derivatives() -> None:
     """Trainable zero s9 retains ATM gradient and weight_references analytical derivatives match autograd."""
-    import tad_dftd
     from tad_mctc import Structure
+
+    import tad_dftd
 
     dd: DD = {"dtype": torch.double, "device": DEVICE}
     sample = samples["C4H5NCS"]
@@ -245,7 +252,9 @@ def test_d4_trainable_zero_s9_and_weight_derivatives() -> None:
         "a2": torch.tensor(4.5, **dd),
         "s9": s9_zero,
     }
-    disp = DispersionD4(numbers=numbers, param=param_zero, charge=torch.tensor(0.0, **dd)).to(**dd)
+    disp = DispersionD4(param=param_zero, charge=torch.tensor(0.0, **dd)).to(
+        **dd
+    )
     e_zero = disp.get_energy(positions, disp.get_cache(numbers)).sum()
     (grad_s9_dxtb,) = torch.autograd.grad(e_zero, s9_zero)
 
@@ -256,7 +265,9 @@ def test_d4_trainable_zero_s9_and_weight_derivatives() -> None:
     ).sum()
     (grad_s9_nat,) = torch.autograd.grad(e_zero_nat, s9_zero_nat)
     assert torch.count_nonzero(grad_s9_dxtb) > 0
-    torch.testing.assert_close(grad_s9_dxtb, grad_s9_nat, atol=1e-13, rtol=1e-13)
+    torch.testing.assert_close(
+        grad_s9_dxtb, grad_s9_nat, atol=1e-13, rtol=1e-13
+    )
 
     # Check analytical dgwdcn and dgwdq against autograd
     cn = torch.linspace(0.5, 3.5, numbers.numel(), **dd, requires_grad=True)
@@ -266,5 +277,9 @@ def test_d4_trainable_zero_s9_and_weight_derivatives() -> None:
     )
     v = torch.randn_like(gw)
     grad_cn, grad_q = torch.autograd.grad((gw * v).sum(), (cn, q))
-    torch.testing.assert_close((dgwdcn * v).sum(dim=-1), grad_cn, atol=1e-12, rtol=1e-12)
-    torch.testing.assert_close((dgwdq * v).sum(dim=-1), grad_q, atol=1e-12, rtol=1e-12)
+    torch.testing.assert_close(
+        (dgwdcn * v).sum(dim=-1), grad_cn, atol=1e-12, rtol=1e-12
+    )
+    torch.testing.assert_close(
+        (dgwdq * v).sum(dim=-1), grad_q, atol=1e-12, rtol=1e-12
+    )

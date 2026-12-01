@@ -26,12 +26,15 @@ from __future__ import annotations
 
 import inspect
 
-from dxtb import OutputHandler
+import torch
+
+from dxtb import OutputHandler, labels, timer
 from dxtb._src.calculators.batch import (
     evaluate_batch_singlepoint,
     normalize_batch_inputs,
     pad_atom_axes,
 )
+from dxtb._src.calculators.model import System
 from dxtb._src.constants import defaults
 from dxtb._src.typing import Any, Tensor
 from dxtb._src.wavefunction.wiberg import get_bond_order
@@ -99,6 +102,36 @@ PROPERTY_METHODS: tuple[tuple[frozenset[str], str], ...] = (
     (frozenset({"ir", "ir_intensities", "ir_intensity"}), "ir"),
     (_RAMAN_ALIASES, "raman"),
 )
+
+
+def _write_integrals(
+    result: Result, system: System, kwargs: dict[str, Any]
+) -> None:
+    """Persist requested integral matrices using the ``write_*`` options."""
+    sfx = (
+        "libcint"
+        if system.config.ints.driver == labels.INTDRIVER_LIBCINT
+        else "pytorch"
+    )
+    hmap = {
+        labels.GFN0_XTB: "gfn0hamiltonian.pt",
+        labels.GFN1_XTB: "gfn1hamiltonian.pt",
+        labels.GFN2_XTB: "gfn2hamiltonian.pt",
+    }
+    hc_dflt = hmap.get(system.config.method, "hamiltonian.pt")
+    for key, mat, dflt in (
+        ("write_overlap", result.overlap, f"overlap{sfx}.pt"),
+        ("write_dipole", result.dipole_integrals, f"dipole{sfx}.pt"),
+        (
+            "write_quadrupole",
+            result.quadrupole_integrals,
+            f"quadrupole{sfx}.pt",
+        ),
+        ("write_hcore", result.hcore, hc_dflt),
+    ):
+        path = kwargs.get(key, False)
+        if path is not False and mat is not None:
+            torch.save(mat, dflt if path in (None, True) else path)
 
 
 def check_singlepoint_options(kwargs: dict[str, Any], owner: str) -> None:
@@ -195,13 +228,19 @@ class EnergyCalculator(BaseCalculator):
         """
         check_singlepoint_options(kwargs, "singlepoint")
         OutputHandler.write_stdout("Singlepoint ", v=3)
-        plan = self._active_plan()
-        norm = normalize_batch_inputs(
-            plan, positions, chrg, spin, field, field_grad
-        )
-        res = evaluate_batch_singlepoint(
-            plan, *norm, eager_status_policy=True, kwargs=kwargs
-        )
+        old = timer.cuda_sync
+        if "cuda_sync_in_scf" in kwargs:
+            timer.cuda_sync = bool(kwargs["cuda_sync_in_scf"])
+        try:
+            plan = self._active_plan()
+            norm = normalize_batch_inputs(
+                plan, positions, chrg, spin, field, field_grad
+            )
+            res = evaluate_batch_singlepoint(plan, *norm)
+            if kwargs:
+                _write_integrals(res, plan.groups[0].system, kwargs)
+        finally:
+            timer.cuda_sync = old
         self._ncalcs += 1
         return res
 

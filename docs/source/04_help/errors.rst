@@ -12,10 +12,8 @@ SCF convergence and certification errors
 
 ``SCFConvergenceError`` (or ``SCFConvergenceWarning`` when
 ``force_convergence=False`` on unrolled eager runs) indicates that the SCF loop
-did not reach a certified stationary SCF solution within ``maxiter`` iterations,
-or encountered a numerical failure recorded in ``Result.status``
-(``SCFFailureCode``). In batched evaluations, raised exceptions carry
-``exc.source_id`` identifying the failing batch lane. Try switching to a more
+did not reach a certified stationary SCF solution within ``maxiter`` iterations.
+Try switching to a more
 robust SCF strategy (such as ``strategy="broyden-cdiis"`` or
 ``strategy="anderson-cdiis"``), increasing ``maxiter``, or enabling finite
 electronic temperature (``fermi_etemp``) for small-gap systems.

@@ -27,7 +27,7 @@ derivative, iteration count, status, warning, and error.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from test.test_calculator.test_grouped_vmap_batching import (
     DEVICE,
     DTYPE,
@@ -35,6 +35,7 @@ from test.test_calculator.test_grouped_vmap_batching import (
     H2O,
     OH,
     TOL,
+    _calculator,
     _geometry,
     _model,
     _setup,
@@ -47,7 +48,6 @@ import torch
 from torch.utils._pytree import keystr, tree_leaves_with_path
 
 from dxtb import GFN1_XTB, GFN2_XTB, OutputHandler, ParamModule, labels
-from dxtb._src.calculators.batch import evaluate_packed_systems
 from dxtb._src.scf import solver as solver_mod
 from dxtb._src.scf.problem import SCFProblem
 from dxtb._src.utils import tensors as tensors_mod
@@ -55,6 +55,33 @@ from dxtb._src.utils.tensors import disable_functorch, unwrap_functorch_tensor
 
 EXACT: dict[str, Any] = {"rtol": 0.0, "atol": 0.0, "equal_nan": True}
 _ORIGINAL_CAN_STOP = solver_mod._can_stop_fixed_trip_early
+
+
+def _vmap_singlepoint(
+    system: Any,
+    positions: torch.Tensor | Sequence[torch.Tensor],
+    *,
+    chrg: torch.Tensor | float = 0.0,
+    spin: torch.Tensor | None = None,
+    field: torch.Tensor | None = None,
+    field_grad: torch.Tensor | None = None,
+) -> Any:
+    """Evaluate ``system.singlepoint`` across ``positions`` under ``torch.func.vmap``."""
+    pos_b = (
+        positions
+        if isinstance(positions, torch.Tensor)
+        else torch.stack(list(positions))
+    )
+    dims = (
+        0,
+        0 if isinstance(chrg, torch.Tensor) and chrg.ndim > 0 else None,
+        0 if spin is not None and spin.ndim > 0 else None,
+        0 if field is not None and field.ndim > 1 else None,
+        0 if field_grad is not None and field_grad.ndim > 2 else None,
+    )
+    return torch.func.vmap(system.singlepoint, in_dims=dims)(
+        pos_b, chrg, spin, field, field_grad
+    )
 
 
 def _disable_early_stop(_active: torch.Tensor) -> bool:
@@ -109,7 +136,6 @@ def _spy_problem_maps(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     original = SCFProblem.map
 
     def counting(self: SCFProblem, x: torch.Tensor) -> Any:
-        """Increment call counter and delegate to ``SCFProblem.map``."""
         calls.append(1)
         return original(self, x)
 
@@ -137,7 +163,7 @@ def _differentiated_call(
     spin: torch.Tensor | None,
     params: tuple[torch.Tensor, ...] = (),
 ) -> tuple[Any, tuple[torch.Tensor | None, ...]]:
-    """Run a packed mapped call differentiating every input family."""
+    """Run a mapped call differentiating every input family."""
     positions = tuple(
         _geometry(numbers, seed).requires_grad_(True) for seed in range(3)
     )
@@ -149,8 +175,8 @@ def _differentiated_call(
         (2.0e-4 * (lane + 1) * torch.eye(3, dtype=DTYPE)).requires_grad_(True)
         for lane in range(3)
     )
-    result = evaluate_packed_systems(
-        (system,) * 3,
+    result = _vmap_singlepoint(
+        system,
         positions,
         chrg=charges if spin is None else torch.zeros(3, dtype=DTYPE),
         spin=spin,
@@ -240,7 +266,7 @@ def test_adaptive_derivatives_stay_lane_local(
     positions = tuple(
         _geometry(H2O, seed).requires_grad_(True) for seed in range(3)
     )
-    result = evaluate_packed_systems((system,) * 3, positions)
+    result = _vmap_singlepoint(system, positions)
     grads = torch.autograd.grad(result.energy[1].sum(), positions)
     assert float(grads[1].abs().max()) > 0.0
     assert torch.count_nonzero(grads[0]) == 0
@@ -258,7 +284,7 @@ def test_group_stops_after_last_active_lane(
     _route(monkeypatch, False)
     system = _setup(_model(maxiter=60), H2O)
     positions = tuple(_geometry(H2O, seed) for seed in range(4))
-    result = evaluate_packed_systems((system,) * 4, positions)
+    result = _vmap_singlepoint(system, positions)
 
     iterations = result.iterations.tolist()
     assert result.converged is not None and bool(result.converged.all())
@@ -274,10 +300,10 @@ def test_all_terminal_group_runs_no_trips(
     positions = tuple(_geometry(H2, seed) for seed in range(2))
     chrg = torch.tensor([-6.5, -6.5], dtype=DTYPE)
     _route(monkeypatch, True)
-    reference = evaluate_packed_systems((system,) * 2, positions, chrg=chrg)
+    reference = _vmap_singlepoint(system, positions, chrg=chrg)
     _route(monkeypatch, False)
     trips = _spy_advance_trips(monkeypatch)
-    adaptive = evaluate_packed_systems((system,) * 2, positions, chrg=chrg)
+    adaptive = _vmap_singlepoint(system, positions, chrg=chrg)
     assert trips == [0]
     assert adaptive.converged is not None and not bool(adaptive.converged.any())
     _assert_same_leaves(reference, adaptive)
@@ -290,10 +316,10 @@ def test_maxiter_exhaustion_runs_full_schedule(
     system = _setup(_model(maxiter=5), H2O)
     positions = tuple(_geometry(H2O, seed) for seed in range(2))
     _route(monkeypatch, True)
-    reference = evaluate_packed_systems((system,) * 2, positions)
+    reference = _vmap_singlepoint(system, positions)
     _route(monkeypatch, False)
     trips = _spy_advance_trips(monkeypatch)
-    adaptive = evaluate_packed_systems((system,) * 2, positions)
+    adaptive = _vmap_singlepoint(system, positions)
     assert trips == [5]
     assert adaptive.iterations.tolist() == [6, 6]
     assert adaptive.converged is not None and not bool(adaptive.converged.any())
@@ -312,12 +338,7 @@ def _outcome(
     try:
         result = call()
     except Exception as error:  # noqa: BLE001 - compared between routes
-        outcome = (
-            "raised",
-            type(error),
-            str(error),
-            getattr(error, "source_id", None),
-        )
+        outcome = ("raised", type(error), str(error))
     else:
         outcome = ("ok", result)
     warnings = [(str(w[0]), w[1]) for w in OutputHandler.warnings]
@@ -326,7 +347,7 @@ def _outcome(
 
 
 _FAILURES: dict[str, tuple[tuple[int, ...], dict[str, Any], Any, Any, bool]] = {
-    # name: (numbers, model settings, charges, spins, eager_status_policy)
+    # name: (numbers, model settings, charges, spins, via_calculator)
     "unconverged-warn": (H2O, {"maxiter": 3}, None, None, True),
     "unconverged-force": (
         H2O,
@@ -339,7 +360,7 @@ _FAILURES: dict[str, tuple[tuple[int, ...], dict[str, Any], Any, Any, bool]] = {
     "two-fermi-failures": (H2, {}, (0.0, -6.5, -6.5), None, True),
     "fermi-failure-status": (H2, {}, (0.0, -6.5, 0.0), None, False),
     "invalid-spin": (H2O, {}, None, (0.0, 1.0, 0.0), True),
-    "too-many-electrons-spin": (H2O, {}, None, (0.0, 10.0, 0.0), False),
+    "too-many-electrons-spin": (H2O, {}, None, (0.0, 10.0, 0.0), True),
     "mixed-exhaustion": (
         H2O,
         {"mixer": "anderson", "maxiter": 8},
@@ -354,22 +375,18 @@ _FAILURES: dict[str, tuple[tuple[int, ...], dict[str, Any], Any, Any, bool]] = {
 def test_failure_semantics_match_static_schedule(
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    """Warnings, exceptions, ``source_id``, and status leaves match static ``maxiter``."""
-    numbers, settings, charges, spins, eager = _FAILURES[case]
-    system = _setup(_model(**settings), numbers)
-    positions = tuple(_geometry(numbers, seed) for seed in range(3))
+    """Warnings, exceptions, and status leaves match static ``maxiter``."""
+    numbers, settings, charges, spins, via_calc = _FAILURES[case]
+    positions = torch.stack([_geometry(numbers, seed) for seed in range(3)])
+    chrg = 0.0 if charges is None else torch.tensor(charges, dtype=DTYPE)
+    spin = None if spins is None else torch.tensor(spins, dtype=DTYPE)
+    calc = _calculator((numbers,) * 3, **settings) if via_calc else None
+    system = None if via_calc else _setup(_model(**settings), numbers)
 
     def call() -> Any:
-        """Invoke ``evaluate_packed_systems`` for the failure fixture."""
-        return evaluate_packed_systems(
-            (system,) * 3,
-            positions,
-            chrg=(
-                0.0 if charges is None else torch.tensor(charges, dtype=DTYPE)
-            ),
-            spin=None if spins is None else torch.tensor(spins, dtype=DTYPE),
-            eager_status_policy=eager,
-        )
+        if calc is not None:
+            return calc.singlepoint(positions, chrg=chrg, spin=spin)
+        return _vmap_singlepoint(system, positions, chrg=chrg, spin=spin)
 
     _route(monkeypatch, True)
     static, static_warnings = _outcome(call)
@@ -389,10 +406,10 @@ def test_mixed_exhaustion_fixture_has_converged_and_unconverged_lanes(
 ) -> None:
     """The ``mixed-exhaustion`` fixture spans both certified and unconverged lanes."""
     _route(monkeypatch, False)
-    system = _setup(_model(mixer="anderson", maxiter=8), H2O)
-    positions = tuple(_geometry(H2O, seed) for seed in range(3))
+    calc = _calculator((H2O,) * 3, mixer="anderson", maxiter=8)
+    positions = torch.stack([_geometry(H2O, seed) for seed in range(3)])
     OutputHandler.clear_warnings()
-    result = evaluate_packed_systems((system,) * 3, positions)
+    result = calc.singlepoint(positions)
     OutputHandler.clear_warnings()
     assert result.converged is not None
     converged = result.converged.tolist()
@@ -407,11 +424,11 @@ def test_eager_calls_use_the_adaptive_route(
 ) -> None:
     """Both autograd-enabled and ``no_grad`` mapped calls stop early on CPU."""
     trips = _spy_advance_trips(monkeypatch)
-    system = _setup(_model(maxiter=60), H2O)
-    positions = tuple(_geometry(H2O, seed) for seed in range(2))
-    result = evaluate_packed_systems((system,) * 2, positions)
+    calc = _calculator((H2O,) * 2, maxiter=60)
+    positions = torch.stack([_geometry(H2O, seed) for seed in range(2)])
+    result = calc.singlepoint(positions)
     with torch.no_grad():
-        evaluate_packed_systems((system,) * 2, positions)
+        calc.singlepoint(positions)
     expected_trips = int(result.iterations.max()) - 1
     assert 0 < expected_trips < 60
     assert trips == [expected_trips, expected_trips]
@@ -425,17 +442,13 @@ def test_transforms_use_the_static_schedule(
     maxiter = 60
     system = _setup(_model(maxiter=maxiter), H2O)
     base = torch.stack([_geometry(H2O, seed) for seed in range(2)])
-    expected = evaluate_packed_systems((system,) * 2, tuple(base.unbind(0)))
+    expected = _vmap_singlepoint(system, base)
     expected_maps = int(expected.iterations.max())
 
     def energy(stacked: torch.Tensor) -> torch.Tensor:
-        """Sum total energy across a 2-lane mapped conformer group."""
-        return evaluate_packed_systems(
-            (system,) * 2, tuple(stacked.unbind(0))
-        ).energy.sum()
+        return _vmap_singlepoint(system, stacked).energy.sum()
 
     def apply_transform() -> torch.Tensor:
-        """Evaluate the selected ``torch.func`` transform on ``energy``."""
         if transform == "jacrev":
             return torch.func.jacrev(energy)(base)
         if transform == "jacfwd":
@@ -483,21 +496,20 @@ def test_compiling_requires_the_static_schedule(
 ) -> None:
     """Active ``torch.compile`` tracing falls back to all ``maxiter`` trips."""
     maxiter = 45
-    system = _setup(_model(maxiter=maxiter), H2O)
-    positions = tuple(_geometry(H2O, seed) for seed in range(2))
+    calc = _calculator((H2O,) * 2, maxiter=maxiter)
+    positions = torch.stack([_geometry(H2O, seed) for seed in range(2)])
     trips = _spy_advance_trips(monkeypatch)
 
-    early = evaluate_packed_systems((system,) * 2, positions)
+    early = calc.singlepoint(positions)
     assert len(trips) == 1 and 0 < trips[0] < maxiter
 
     def always_compiling() -> bool:
-        """Simulate ``torch.compiler.is_compiling()`` returning ``True``."""
         return True
 
     trips.clear()
     with monkeypatch.context() as m:
         m.setattr(tensors_mod, "is_compiling", always_compiling)
-        compiled = evaluate_packed_systems((system,) * 2, positions)
+        compiled = calc.singlepoint(positions)
     assert trips == [maxiter]
     _assert_same_leaves(compiled, early)
 
@@ -508,22 +520,17 @@ def test_forward_mode_dual_tensors_match_static_schedule(
     """Eager forward-mode dual tensors stop early on CPU and match static ``maxiter``."""
     import torch.autograd.forward_ad as fwAD
 
-    system = _setup(_model(maxiter=45), H2O)
-    positions = [_geometry(H2O, seed) for seed in range(2)]
+    calc = _calculator((H2O,) * 2, maxiter=45)
+    positions = torch.stack([_geometry(H2O, seed) for seed in range(2)])
     generator = torch.Generator().manual_seed(3)
-    tangents = [
-        torch.randn(p.shape, generator=generator, dtype=DTYPE)
-        for p in positions
-    ]
+    tangents = torch.randn(positions.shape, generator=generator, dtype=DTYPE)
     trips = _spy_advance_trips(monkeypatch)
     tangent_out = {}
     for static in (True, False):
         _route(monkeypatch, static)
         with fwAD.dual_level():
-            dual = tuple(
-                fwAD.make_dual(p, t) for p, t in zip(positions, tangents)
-            )
-            energy = evaluate_packed_systems((system,) * 2, dual).energy
+            dual = fwAD.make_dual(positions, tangents)
+            energy = calc.singlepoint(dual).energy
             tangent = fwAD.unpack_dual(energy).tangent
             assert tangent is not None
             tangent_out[static] = tangent.clone()
@@ -543,7 +550,7 @@ def test_second_order_autograd_matches_static_schedule(
     par = ParamModule(GFN1_XTB, device=DEVICE, dtype=DTYPE)
     par.set_differentiable("element", "O", "gam")
     (gam,) = (p for p in par.parameters() if p.requires_grad)
-    system = _setup(_model(labels.GFN1_XTB, par=par, maxiter=30), H2O)
+    calc = _calculator((H2O,) * 2, par=par, maxiter=30)
     generator = torch.Generator().manual_seed(11)
     directions = tuple(
         torch.randn((3, 3), generator=generator, dtype=DTYPE) for _ in range(2)
@@ -556,7 +563,7 @@ def test_second_order_autograd_matches_static_schedule(
         positions = tuple(
             _geometry(H2O, seed).requires_grad_(True) for seed in range(2)
         )
-        result = evaluate_packed_systems((system,) * 2, positions)
+        result = calc.singlepoint(torch.stack(positions))
         assert result.converged is not None and bool(result.converged.all())
         gradient = torch.autograd.grad(
             result.energy.sum(), positions, create_graph=True
@@ -596,15 +603,14 @@ def test_unequal_lane_iterations_match_and_freeze(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Earlier-converged lanes stay frozen while remaining lanes continue."""
-    system = _setup(_model(maxiter=40), H2O)
+    calc = _calculator((H2O,) * 3, maxiter=40)
     charges = torch.tensor([0.0, 1.2, -1.2], dtype=DTYPE)
 
     def call() -> tuple[Any, tuple[torch.Tensor, ...]]:
-        """Evaluate energies and position gradients across heterogeneous lanes."""
         positions = tuple(
             _geometry(H2O, seed).requires_grad_(True) for seed in range(3)
         )
-        result = evaluate_packed_systems((system,) * 3, positions, chrg=charges)
+        result = calc.singlepoint(torch.stack(positions), chrg=charges)
         gradient = torch.autograd.grad(result.energy.sum(), positions)
         return result, tuple(g.detach() for g in gradient)
 

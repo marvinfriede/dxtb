@@ -249,9 +249,7 @@ def test_sparse_d3_parameters_are_kept() -> None:
         "a1": torch.tensor(0.49484001, dtype=torch.double),
         "a2": torch.tensor(5.73083694, dtype=torch.double),
     }
-    component = DispersionD3(numbers=numbers, param=sparse).to(
-        dtype=torch.double
-    )
+    component = DispersionD3(param=sparse).to(dtype=torch.double)
     setup = component.get_cache(numbers)
     assert setup.param.keys() == sparse.keys()
     assert torch.isfinite(component.get_energy(positions, setup)).all()
@@ -389,7 +387,6 @@ def test_system_d3_setup_preserves_parameter_graph_and_snapshot() -> None:
 
     original = setup.param["s6"]
     component.param["s6"] = torch.full_like(original, 0.25)
-    component = component.replace(numbers=torch.ones_like(component.numbers))
     after = dispersion_d3_energy(setup, positions).sum()
     torch.testing.assert_close(after, before)
     assert setup.param["s6"] is not component.param["s6"]
@@ -473,12 +470,12 @@ def test_d3_label_collisions_are_rejected_across_types() -> None:
 
     exact = _component(numbers).replace(label="D3:shared")
     extension = (
-        D3Extension(numbers=numbers, param=exact.param)
+        D3Extension(param=exact.param)
         .to(dtype=torch.double)
         .replace(label=exact.label)
     )
     second_extension = (
-        D3Extension(numbers=numbers, param=exact.param)
+        D3Extension(param=exact.param)
         .to(dtype=torch.double)
         .replace(label=exact.label)
     )
@@ -604,9 +601,7 @@ def test_d3_subclass_evaluates_via_custom_classical_path() -> None:
     numbers = sample["numbers"]
     positions = sample["positions"].double()
     base = _component(numbers)
-    extension = D3Extension(numbers=numbers, param=base.param).to(
-        dtype=torch.double
-    )
+    extension = D3Extension(param=base.param).to(dtype=torch.double)
     extension = extension.replace(label="D3:extension")
     system = Model(
         par=ParamModule(GFN1_XTB, dtype=torch.double),
