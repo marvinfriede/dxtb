@@ -44,7 +44,6 @@ __all__ = [
     "build_interaction_potential_plan",
     "call_monopole_hook",
     "interactions_multipole_flags",
-    "validate_unique_interaction_labels",
 ]
 
 
@@ -718,21 +717,6 @@ class Interaction(Component):
             Nuclear gradient for each atom.
         """
         return torch.zeros_like(positions)
-
-
-def validate_unique_interaction_labels(
-    interactions: Sequence[Interaction],
-) -> None:
-    """Reject distinct ``Interaction`` instances that share the same label."""
-    seen_by_label: dict[str, Interaction] = {}
-    for interaction in interactions:
-        previous = seen_by_label.get(interaction.label)
-        if previous is not None and previous is not interaction:
-            raise ValueError(
-                "Distinct interactions in a single System share the "
-                f"label '{interaction.label}'."
-            )
-        seen_by_label[interaction.label] = interaction
 
 
 def _call_raw_monopole(

@@ -380,7 +380,7 @@ def test_duplicate_srb_labels_rejected(extra_kind: str) -> None:
     if extra_kind == "two_custom":
         config = Config.create(exclude=("srb", "scf"))
 
-    with pytest.raises(ValueError, match="Duplicate ShortRangeBond labels"):
+    with pytest.raises(ValueError, match="share the label"):
         Model(
             par=par,
             config=config,

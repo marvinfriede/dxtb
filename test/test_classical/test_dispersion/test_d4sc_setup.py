@@ -509,7 +509,7 @@ def test_duplicate_d4sc_labels_are_rejected() -> None:
     second = new_d4sc(numbers, _parameters(), **DD)
     assert first is not None and second is not None
 
-    with pytest.raises(ValueError, match="Duplicate"):
+    with pytest.raises(ValueError, match="share the label"):
         InteractionList(first, second)
 
     class D4SCExtension(DispersionD4SC):
@@ -517,10 +517,10 @@ def test_duplicate_d4sc_labels_are_rejected() -> None:
 
     extension = D4SCExtension(param=first.param, model=first.model).to(**DD)
     extension = extension.replace(label=first.label)
-    with pytest.raises(ValueError, match="Duplicate"):
+    with pytest.raises(ValueError, match="share the label"):
         InteractionList(first, extension)
 
-    with pytest.raises(ValueError, match="Duplicate"):
+    with pytest.raises(ValueError, match="share the label"):
         Model(
             par=_parameters(),
             interaction=(first,),

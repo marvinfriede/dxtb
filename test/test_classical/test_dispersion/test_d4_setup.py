@@ -468,7 +468,7 @@ def test_duplicate_classical_d4_labels_are_rejected() -> None:
     numbers, _ = _geometry()
     par = _parameters(self_consistent=False)
     user = DispersionD4(numbers=numbers, param={'a1': torch.tensor(0.5, **DD), 'a2': torch.tensor(5.0, **DD)}, charge=torch.tensor(0.0, **DD)).to(**DD)
-    with pytest.raises(ValueError, match="Duplicate DispersionD4 labels"):
+    with pytest.raises(ValueError, match="share the label"):
         Model(par=par, classical=(user,)).setup(numbers)
 
     class D4Extension(DispersionD4):
@@ -476,9 +476,9 @@ def test_duplicate_classical_d4_labels_are_rejected() -> None:
 
     subclass = D4Extension(numbers=numbers, param=user.param, charge=user.charge, ref_charges=user.ref_charges).to(**DD)
     subclass = subclass.replace(label="DispersionD4")
-    with pytest.raises(ValueError, match="Duplicate DispersionD4 labels"):
+    with pytest.raises(ValueError, match="share the label"):
         Model(par=par, classical=(subclass,)).setup(numbers)
-    with pytest.raises(ValueError, match="Duplicate DispersionD4 labels"):
+    with pytest.raises(ValueError, match="share the label"):
         Model(
             par=par,
             config=Config.create(exclude=("disp", "scf")),

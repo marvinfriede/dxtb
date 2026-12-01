@@ -20,6 +20,8 @@ Collection of utility functions for testing.
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 from pathlib import Path
 
 import torch
@@ -520,6 +522,40 @@ def system_interaction_caches(system: Any, positions: Tensor) -> dict[str, Any]:
 
     entries = _build_entries(system, positions, None, None)
     return {entry.component.label: entry.cache for entry in entries}
+
+
+def setup_with_parameter(
+    model: Any, numbers: Tensor, name: str, value: Tensor
+) -> Any:
+    """
+    Set up ``model`` for ``numbers`` with one parameter replaced by ``value``.
+
+    The parameter is replaced in a copy of the model's ``ParamModule``, so
+    ``value`` may be a ``torch.func`` tensor and parameter derivatives can use
+    ``torch.func`` transforms.
+
+    Parameters
+    ----------
+    model : Model
+        Model to set up.
+    numbers : Tensor
+        Atomic numbers of the molecule.
+    name : str
+        Name of the parameter in ``ParamModule.named_parameters``, e.g.,
+        ``"parameter_tree.element.H.slater.param"``.
+    value : Tensor
+        New value of the parameter.
+
+    Returns
+    -------
+    System
+        System set up with the replaced parameter.
+    """
+    par = copy.deepcopy(model.par)
+    mod = par.get_submodule(name.rsplit(".", 1)[0])
+    del mod._parameters["param"]  # pylint: disable=protected-access
+    mod.param = value
+    return dataclasses.replace(model, par=par).setup(numbers)
 
 
 def make_basis(

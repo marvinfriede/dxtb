@@ -37,12 +37,8 @@ from dxtb._src.typing import (
 
 from ..list import ComponentList, ComponentListCache
 from .base import Classical
-from .dispersion.d3 import LABEL_DISPERSIOND3, DispersionD3
-from .dispersion.d4 import LABEL_DISPERSIOND4
-from .halogen import LABEL_HALOGEN, Halogen
-from .ies import LABEL_IES
-from .repulsion import LABEL_REPULSION, Repulsion
-from .shortrangebond import LABEL_SRB
+from .halogen import Halogen
+from .repulsion import Repulsion
 
 if TYPE_CHECKING:
     from dxtb import IndexHelper
@@ -61,57 +57,7 @@ class ClassicalList(ComponentList[Classical]):
     List of classical contributions.
     """
 
-    def __init__(
-        self,
-        *components: Classical | None,
-    ) -> None:
-        """Create a classical list and reject duplicate migrated labels."""
-        for component in components:
-            if component is not None and not isinstance(component, Classical):
-                raise TypeError(
-                    "Classical components must inherit from Classical; got "
-                    f"{type(component).__module__}.{type(component).__qualname__}."
-                )
-        for label in (
-            LABEL_REPULSION,
-            LABEL_SRB,
-            LABEL_DISPERSIOND3,
-            LABEL_DISPERSIOND4,
-            LABEL_IES,
-            LABEL_HALOGEN,
-        ):
-            matching = [
-                component
-                for component in components
-                if component is not None and component.label == label
-            ]
-            if len({id(component) for component in matching}) > 1:
-                duplicate_name = {
-                    LABEL_REPULSION: "repulsion",
-                    LABEL_SRB: LABEL_SRB,
-                    LABEL_DISPERSIOND3: LABEL_DISPERSIOND3,
-                    LABEL_DISPERSIOND4: LABEL_DISPERSIOND4,
-                    LABEL_IES: LABEL_IES,
-                    LABEL_HALOGEN: LABEL_HALOGEN,
-                }[label]
-                raise ValueError(
-                    f"Multiple classical contributions use the label '{label}'. "
-                    f"Duplicate {duplicate_name} labels are ambiguous."
-                )
-
-        exact_d3: dict[str, DispersionD3] = {}
-        for component in components:
-            if type(component) is not DispersionD3:
-                continue
-            previous = exact_d3.get(component.label)
-            if previous is not None and previous is not component:
-                raise ValueError(
-                    "Multiple exact DispersionD3 contributions use the label "
-                    f"'{component.label}'. Duplicate labels are ambiguous."
-                )
-            exact_d3[component.label] = component
-
-        super().__init__(*components)
+    component_type = Classical
 
     @override
     def get_cache(

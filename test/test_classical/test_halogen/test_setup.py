@@ -578,7 +578,7 @@ def test_duplicate_halogen_labels_are_rejected(with_subclass: bool) -> None:
         custom = Halogen(
             damp=base.damp, rscale=base.rscale, bond_strength=base.bond_strength
         ).to(**DD)
-    with pytest.raises(ValueError, match="Halogen.*ambiguous"):
+    with pytest.raises(ValueError, match="share the label"):
         Model(
             par=par,
             config=Config.create(exclude=_EXCLUDE),
@@ -588,7 +588,7 @@ def test_duplicate_halogen_labels_are_rejected(with_subclass: bool) -> None:
         second = Halogen(
             damp=base.damp, rscale=base.rscale, bond_strength=base.bond_strength
         ).to(**DD)
-        with pytest.raises(ValueError, match="Halogen.*ambiguous"):
+        with pytest.raises(ValueError, match="share the label"):
             Model(
                 par=par,
                 config=Config.create(exclude=(*_EXCLUDE, "hal")),

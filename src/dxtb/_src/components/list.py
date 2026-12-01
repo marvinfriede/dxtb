@@ -99,6 +99,9 @@ class ComponentList(ComponentListABC, Generic[C]):
     components: list[C]
     """List of tight-binding component instances."""
 
+    component_type: type[Component] = Component
+    """Class every component of the list must inherit from."""
+
     __slots__ = ("components",)
 
     def __init__(self, *components: C | None) -> None:
@@ -110,10 +113,33 @@ class ComponentList(ComponentListABC, Generic[C]):
         components : C | None
             Components; ``None`` entries are skipped and repeated objects are
             kept once, in input order.
+
+        Raises
+        ------
+        TypeError
+            A component does not inherit from :attr:`component_type`.
+        ValueError
+            Distinct components share a label.
         """
+        name = self.component_type.__name__
+        for c in components:
+            if c is not None and not isinstance(c, self.component_type):
+                raise TypeError(
+                    f"{name} components must inherit from {name}; got "
+                    f"{type(c).__module__}.{type(c).__qualname__}."
+                )
+
         self.components = list(
             dict.fromkeys(c for c in components if c is not None)
         )
+
+        seen: set[str] = set()
+        for c in self.components:
+            if c.label in seen:
+                raise ValueError(
+                    f"Distinct {name} components share the label '{c.label}'."
+                )
+            seen.add(c.label)
 
     @property
     def labels(self) -> list[str]:

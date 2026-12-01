@@ -21,15 +21,16 @@ from __future__ import annotations
 import pytest
 import torch
 from tad_mctc.exceptions import StructureError
-from torch.utils._pytree import tree_flatten, tree_unflatten
 
 from dxtb import GFN2_XTB, labels
-from dxtb._src.calculators.model import Model, ModelParameterNode, System
+from dxtb._src.calculators.model import Model, System
 from dxtb._src.calculators.singlepoint import build_integral_matrices
 from dxtb._src.integral.driver.pytorch import build_overlap, evaluate_moments
 from dxtb._src.param import ParamModule
 from dxtb._src.typing import Tensor
 from dxtb.config import Config
+
+from ..utils import setup_with_parameter
 
 
 def _build_water_systems() -> (
@@ -84,8 +85,8 @@ def test_strictly_1d_model_setup_validation() -> None:
         model.setup(torch.tensor([999, 1], dtype=torch.int64))
 
 
-def test_ad_transforms_and_setup_functional() -> None:
-    """1D System(Node) and Model.setup_functional compose cleanly under torch.func."""
+def test_ad_transforms_and_parameter_setup() -> None:
+    """1D System(Node) and setup with replaced parameters compose under torch.func."""
     _, _, sys_oh2, _, pos, pos_batch = _build_water_systems()
     ref_e = sys_oh2.energy(pos)
 
@@ -100,19 +101,12 @@ def test_ad_transforms_and_setup_functional() -> None:
     torch.testing.assert_close(batch_grad[0], grad_rev, atol=1e-11, rtol=1e-11)
 
     p_mod = ParamModule(GFN2_XTB, dtype=torch.float64)
-    p_mod.set_differentiable("element.O.slater")
     m_local = Model(par=p_mod, config=sys_oh2.config)
-    base_ptree = m_local.parameter_tree
-    target_orig = p_mod.get("element.O.slater")
-    base_slater = target_orig.detach().clone()
-    leaves_orig, spec_orig = tree_flatten(base_ptree)
+    key = "parameter_tree.element.O.slater.param"
+    base_slater = p_mod.get("element.O.slater").detach().clone()
 
     def energy_from_slater(o_slater: Tensor) -> Tensor:
-        new_leaves = [
-            o_slater if leaf is target_orig else leaf for leaf in leaves_orig
-        ]
-        ptree: ModelParameterNode = tree_unflatten(new_leaves, spec_orig)
-        s_valid = m_local.setup_functional(sys_oh2.numbers, ptree)
+        s_valid = setup_with_parameter(m_local, sys_oh2.numbers, key, o_slater)
         return torch.func.vmap(s_valid.energy)(pos_batch).sum()
 
     g_rev = torch.func.jacrev(energy_from_slater)(base_slater)

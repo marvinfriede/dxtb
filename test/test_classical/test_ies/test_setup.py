@@ -427,19 +427,19 @@ def test_ies_duplicate_labels_are_rejected() -> None:
     ).to(**DD)
     extension = extension.replace(label="IES")
 
-    with pytest.raises(ValueError, match="IES.*ambiguous"):
+    with pytest.raises(ValueError, match="share the label"):
         Model(
             par=par,
             config=Config.create(exclude=EXCLUDE),
             classical=(custom1,),
         ).setup(numbers)
-    with pytest.raises(ValueError, match="IES.*ambiguous"):
+    with pytest.raises(ValueError, match="share the label"):
         Model(
             par=par,
             config=Config.create(exclude=EXCLUDE),
             classical=(extension,),
         ).setup(numbers)
-    with pytest.raises(ValueError, match="IES.*ambiguous"):
+    with pytest.raises(ValueError, match="share the label"):
         Model(
             par=par,
             config=Config.create(exclude=("ies", *EXCLUDE)),

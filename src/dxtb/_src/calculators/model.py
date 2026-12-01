@@ -19,15 +19,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from functools import cached_property, wraps
-from threading import Lock, RLock
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, Callable
-from weakref import WeakKeyDictionary
 
 import torch
 from tad_mctc.exceptions import StructureError
-from tad_mctc.tree import ModuleNode, Node, child, context
-from torch import nn
+from tad_mctc.tree import Node, child, context
 
 from dxtb import IndexHelper, OutputHandler, labels
 from dxtb._src import xtb as _xtb
@@ -39,9 +36,6 @@ from dxtb._src.components.interactions import (
     InteractionList,
 )
 from dxtb._src.components.interactions import coulomb as _coul
-from dxtb._src.components.interactions.base import (
-    validate_unique_interaction_labels,
-)
 from dxtb._src.components.interactions.dispersion import DispersionD4SC
 from dxtb._src.components.interactions.field import efield
 from dxtb._src.components.interactions.field import efieldgrad as efield_grad
@@ -62,16 +56,7 @@ from dxtb.config import Config
 if TYPE_CHECKING:
     from dxtb._src.calculators.result import Result
 
-__all__ = [
-    "ClassicalTermDescriptor",
-    "InteractionTermDescriptor",
-    "Model",
-    "ModelParameterNode",
-    "System",
-]
-
-_PARAM_SETUP_LOCKS: WeakKeyDictionary[ParamModule, RLock] = WeakKeyDictionary()
-_PARAM_SETUP_LOCKS_GUARD = Lock()
+__all__ = ["Model", "System", "Term"]
 
 # Default integral level of each method. Interactions can raise it (see
 # `_required_int_level`); GFN2 keeps the multipole integrals also without AES2.
@@ -99,19 +84,6 @@ _BUILTIN_CLASSICALS = (
 )
 
 
-def _require_instances(items: tuple[Any, ...], cls: type) -> None:
-    """Raise a ``TypeError`` if an entry of ``items`` is not a ``cls``."""
-    bad = [c for c in items if not isinstance(c, cls)]
-    if bad:
-        names = ", ".join(
-            f"{type(c).__module__}.{type(c).__qualname__}" for c in bad
-        )
-        raise TypeError(
-            f"All {cls.__name__} Components must inherit from {cls.__name__}; "
-            f"got {names}."
-        )
-
-
 def _required_int_level(inter: Interaction) -> int:
     """
     Integral level an interaction needs: quadrupole or dipole integrals if it
@@ -135,21 +107,23 @@ def _required_int_level(inter: Interaction) -> int:
     return 0
 
 
-def _parameter_setup_lock(par: ParamModule) -> RLock:
-    with _PARAM_SETUP_LOCKS_GUARD:
-        return _PARAM_SETUP_LOCKS.setdefault(par, RLock())
+class Term(Node):
+    """
+    Component of a :class:`System` with its setup.
 
+    The setup is converted like its component. It is ``None`` for a custom
+    interaction, which builds its cache for each geometry with ``get_cache``.
+    """
 
-def _serialize_parameter_setup(fn: Callable[..., Any]) -> Callable[..., Any]:
-    @wraps(fn)
-    def wrapped(self: Model, *args: Any, **kwargs: Any) -> Any:
-        with _parameter_setup_lock(self.par):
-            return fn(self, *args, **kwargs)
+    component: Classical | Interaction = child()
+    """Classical or interaction component."""
 
-    return wrapped
+    setup: Any = child(default=None, keep_dtype=True)
+    """Setup of the component for the System's atomic numbers."""
 
+    label: str = context()
+    """Label of the component."""
 
-class _TermNode(Node):
     def _convert_child(
         self,
         name: str,
@@ -159,46 +133,6 @@ class _TermNode(Node):
     ) -> Any:
         key = "component" if name == "setup" else name
         return super()._convert_child(key, value, device, dtype)
-
-
-class ClassicalTermDescriptor(_TermNode):
-    """Ordered single-molecule classical term pairing component and setup."""
-
-    component: Classical = child()
-    setup: Any = child(keep_dtype=True)
-    label: str = context()
-
-
-class InteractionTermDescriptor(_TermNode):
-    """Ordered single-molecule interaction term pairing component and setup."""
-
-    component: Interaction = child()
-    setup: Any = child(default=None, keep_dtype=True)
-    label: str = context()
-
-
-class ModelParameterNode(Node):
-    """Registered Model-level parameter and buffer tree."""
-
-    parameters: ModuleNode = child()
-    config: Config = context()
-    auto_int_level: bool = context()
-
-
-class _ModelSetupAdapter(nn.Module):
-    def __init__(self, model: Model) -> None:
-        super().__init__()
-        self.par = model.par
-        self.__dict__["_model"] = model
-
-    def forward(
-        self,
-        numbers: Tensor,
-        *,
-        batch_mode: int | None = None,
-        dd: DD | None = None,
-    ) -> System:
-        return self._model.setup(numbers, batch_mode=batch_mode, dd=dd)
 
 
 def _func_method(fn_name: str, doc: str) -> Callable[..., Any]:
@@ -223,8 +157,8 @@ class System(Node):
     _dtype: torch.dtype = context(default=torch.float64)
     integral_setup: IntegralSetup | None = child(default=None)
     h0_setup: H0Setup | None = child(default=None)
-    classical_terms: tuple[ClassicalTermDescriptor, ...] = child(default=())
-    interaction_terms: tuple[InteractionTermDescriptor, ...] = child(default=())
+    classical_terms: tuple[Term, ...] = child(default=())
+    interaction_terms: tuple[Term, ...] = child(default=())
 
     def _validate(self) -> None:
         super()._validate()
@@ -275,9 +209,7 @@ class System(Node):
     def interactions(self) -> InteractionList:
         return InteractionList(*(t.component for t in self.interaction_terms))
 
-    def terms(
-        self, cls: type
-    ) -> tuple[ClassicalTermDescriptor | InteractionTermDescriptor, ...]:
+    def terms(self, cls: type) -> tuple[Term, ...]:
         """
         Get all terms whose component has exactly the type ``cls``.
 
@@ -292,7 +224,7 @@ class System(Node):
 
         Returns
         -------
-        tuple[ClassicalTermDescriptor | InteractionTermDescriptor, ...]
+        tuple[Term, ...]
             Matching classical and interaction terms in evaluation order.
         """
         return tuple(
@@ -301,9 +233,7 @@ class System(Node):
             if type(t.component) is cls
         )
 
-    def term(
-        self, cls: type
-    ) -> ClassicalTermDescriptor | InteractionTermDescriptor | None:
+    def term(self, cls: type) -> Term | None:
         """
         Get the term whose component has exactly the type ``cls``.
 
@@ -315,7 +245,7 @@ class System(Node):
 
         Returns
         -------
-        ClassicalTermDescriptor | InteractionTermDescriptor | None
+        Term | None
             Matching term (component and setup), or ``None``.
 
         Raises
@@ -387,82 +317,80 @@ class System(Node):
     raman = _func_method("system_raman", "Calculate Raman spectrum.")
 
 
-def _check_parameter_tree(
-    model: Model, tree: ModelParameterNode
-) -> dict[str, Tensor]:
-    """
-    Check that a functional parameter tree matches the ``ParamModule`` of
-    ``model``: same keys and shapes, one device, one floating dtype, and
-    unchanged integer dtypes.
+def _check_numbers(
+    numbers: Tensor, batch_mode: int | None, max_element: int
+) -> None:
+    """Check that ``numbers`` are valid atomic numbers of one molecule."""
+    if not isinstance(numbers, Tensor):
+        raise TypeError("Atomic numbers must be a torch.Tensor.")
+    if batch_mode not in (None, 0):
+        raise ValueError(
+            f"Invalid batch mode {batch_mode!r}; Model.setup supports 1D Systems only."
+        )
+    if numbers.ndim != 1 or numbers.numel() == 0:
+        raise ValueError(
+            f"Model.setup requires 1D numbers (nat,), got {tuple(numbers.shape)}."
+        )
+    if (
+        numbers.is_floating_point()
+        or numbers.is_complex()
+        or numbers.dtype is torch.bool
+    ):
+        raise TypeError("Atomic numbers must have an integer dtype.")
 
-    Returns
-    -------
-    dict[str, Tensor]
-        Shallow copy of the tree's parameter mapping. The caller forwards this
-        copy, so the checked values are the ones used.
-    """
-    if not isinstance(tree, ModelParameterNode):
-        raise TypeError(
-            "Functional parameter tree must be a ModelParameterNode."
-        )
-    if not isinstance(tree.parameters, ModuleNode):
-        raise TypeError(
-            "Functional parameter tree parameters must be a ModuleNode."
-        )
-    if tree.parameters.module is not model.par:
-        raise ValueError(
-            "Functional parameter tree does not belong to this ParamModule."
-        )
-    if tree.config is not model.config:
-        raise ValueError(
-            "Functional parameter tree uses a different Config object."
-        )
-    if tree.auto_int_level != model.auto_int_level:
-        raise ValueError(
-            "Functional parameter tree has incompatible auto_int_level."
-        )
+    raw = unwrap_functorch_tensor(numbers, allow_vmap=False)
+    if raw is not None and raw.device.type != "meta":
+        if int(raw.min().item()) < 1:
+            raise StructureError("Atomic number smaller than 1 found.")
+        if int(raw.max().item()) > max_element:
+            raise StructureError(
+                f"Atomic number larger than {max_element} found."
+            )
 
-    vals = dict(tree.parameters.params)
-    entries = (*model.par.named_parameters(), *model.par.named_buffers())
-    exp = {k: (tuple(v.shape), v.dtype) for k, v in entries}
-    if vals.keys() != exp.keys():
-        miss = sorted(exp.keys() - vals.keys())
-        unexp = sorted(vals.keys() - exp.keys())
-        raise ValueError(
-            f"Functional parameter tree keys mismatch (missing={miss}, unexpected={unexp})."
-        )
-    s_dev: torch.device | None = None
-    f_dt: torch.dtype | None = None
-    for name, val in vals.items():
-        if not isinstance(val, Tensor):
-            raise TypeError(
-                f"Functional state entry '{name}' must be a Tensor."
-            )
-        s_dev = val.device if s_dev is None else s_dev
-        if normalize_device(val.device) != normalize_device(s_dev):
-            raise ValueError(
-                "Functional parameter tree state tensors must share one device."
-            )
-        e_shp, e_dt = exp[name]
-        if tuple(val.shape) != e_shp:
-            raise ValueError(
-                f"Functional state entry '{name}' shape {tuple(val.shape)} != {e_shp}."
-            )
-        if e_dt.is_floating_point:
-            if not val.is_floating_point() or val.is_complex():
-                raise TypeError(
-                    f"Functional state entry '{name}' must have a real floating dtype."
-                )
-            f_dt = val.dtype if f_dt is None else f_dt
-            if val.dtype != f_dt:
-                raise TypeError(
-                    "Functional parameter tree floating state tensors must share one dtype."
-                )
-        elif val.dtype != e_dt:
-            raise TypeError(
-                f"Functional state entry '{name}' must preserve dtype {e_dt}."
-            )
-    return vals
+
+def _integral_level(
+    par: ParamModule, interactions: list[Interaction], auto: bool
+) -> int:
+    """
+    Integral level the method and the interactions need.
+
+    With ``auto``, this is the method default (see ``_METHOD_INT_LEVEL``) or
+    the level an interaction needs (see ``_required_int_level``), whichever is
+    higher. A custom interaction labelled as a field takes the field's place
+    in the SCF and needs its integrals, also without ``auto``.
+    """
+    req = 0
+    if auto:
+        try:
+            req = _METHOD_INT_LEVEL[_xtb.get_method(par)]
+        except ValueError:
+            pass  # no or unknown method name: no method default
+        req = max((req, *(_required_int_level(i) for i in interactions)))
+
+    names = {i.label for i in interactions}
+    if efield.LABEL_EFIELD in names:
+        req = max(req, labels.INTLEVEL_DIPOLE)
+    if efield_grad.LABEL_EFIELD_GRAD in names:
+        req = max(req, labels.INTLEVEL_QUADRUPOLE)
+    return req
+
+
+def _classical_term(
+    comp: Classical, numbers: Tensor, ihelp: IndexHelper, dd: DD
+) -> Term:
+    """Build the setup of a classical component."""
+    timer.start(comp.label, parent_uid="Classicals")
+    setup = comp.get_cache(numbers, ihelp)
+    custom = type(comp) not in _BUILTIN_CLASSICALS
+    if custom:
+        validate_custom_cache(comp, setup)
+    term = Term(component=comp, setup=setup, label=comp.label)
+    if custom:
+        # The setup of a custom classical may hold tensors of another
+        # dtype or device; convert them like the component.
+        term = term.to(**dd)
+    timer.stop(comp.label)
+    return term
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -484,7 +412,11 @@ class Model:
             raise TypeError("The additional classicals must be a tuple.")
         if not isinstance(self.interaction, tuple):
             raise TypeError("The additional interactions must be a tuple.")
-        _require_instances(self.interaction, Interaction)
+        if None in self.classical or None in self.interaction:
+            raise TypeError("Additional components must not be None.")
+        # The lists check the types and labels of the extra components.
+        ClassicalList(*self.classical)
+        InteractionList(*self.interaction)
         if any(
             type(i) in (efield.ElectricField, efield_grad.ElectricFieldGrad)
             for i in self.interaction
@@ -492,36 +424,7 @@ class Model:
             raise ValueError(
                 "Pass field= or field_grad= instead of storing field interactions on Model."
             )
-        _require_instances(self.classical, Classical)
 
-    @property
-    @_serialize_parameter_setup
-    def parameter_tree(self) -> ModelParameterNode:
-        pnode = ModuleNode.from_module(self.par)
-        return ModelParameterNode(
-            parameters=pnode,
-            config=self.config,
-            auto_int_level=self.auto_int_level,
-        )
-
-    @_serialize_parameter_setup
-    def setup_functional(
-        self,
-        numbers: Tensor,
-        parameter_tree: ModelParameterNode,
-        *,
-        batch_mode: int | None = None,
-        dd: DD | None = None,
-    ) -> System:
-        """Build a 1D ``System`` while substituted parameter leaves are active."""
-        vals = _check_parameter_tree(self, parameter_tree)
-        state = {f"par.{k}": v for k, v in vals.items()}
-        kw = {"batch_mode": batch_mode, "dd": dd}
-        return torch.func.functional_call(
-            _ModelSetupAdapter(self), state, (numbers,), kw, strict=True
-        )
-
-    @_serialize_parameter_setup
     def setup(
         self,
         numbers: Tensor,
@@ -530,100 +433,42 @@ class Model:
         dd: DD | None = None,
     ) -> System:
         """Set up an immutable 1D single-molecule :class:`System` for ``numbers``."""
-        if not isinstance(numbers, Tensor):
-            raise TypeError("Atomic numbers must be a torch.Tensor.")
-        if batch_mode not in (None, 0):
-            raise ValueError(
-                f"Invalid batch mode {batch_mode!r}; Model.setup supports 1D Systems only."
-            )
-        if numbers.ndim != 1 or numbers.numel() == 0:
-            raise ValueError(
-                f"Model.setup requires 1D numbers (nat,), got {tuple(numbers.shape)}."
-            )
-        if (
-            numbers.is_floating_point()
-            or numbers.is_complex()
-            or numbers.dtype is torch.bool
-        ):
-            raise TypeError("Atomic numbers must have an integer dtype.")
+        par, config = self.par, self.config
+        _check_numbers(numbers, batch_mode, config.max_element)
 
-        par = self.par
-        if not torch.is_inference_mode_enabled() and any(
-            t.is_inference() for t in (*par.parameters(), *par.buffers())
-        ):
-            entries = (*par.named_parameters(), *par.named_buffers())
-            for name, val in entries:
-                if val.is_inference() and val.requires_grad:
-                    raise RuntimeError(
-                        f"ParamModule entry '{name}' is an inference tensor with requires_grad."
-                    )
-            state = {
-                f"par.{k}": (v.detach().clone() if v.is_inference() else v)
-                for k, v in entries
-            }
-            kw = {"batch_mode": batch_mode, "dd": dd}
-            return torch.func.functional_call(
-                _ModelSetupAdapter(self), state, (numbers,), kw, strict=True
-            )
-
-        config = self.config
-        raw = unwrap_functorch_tensor(numbers, allow_vmap=False)
-        if raw is not None and raw.device.type != "meta":
-            lo, hi = int(raw.min().item()), int(raw.max().item())
-            if lo < 1:
-                raise StructureError("Atomic number smaller than 1 found.")
-            if hi > config.max_element:
-                raise StructureError(
-                    f"Atomic number larger than {config.max_element} found."
-                )
-
-        r_dev = None if dd is None else dd.get("device")
-        r_dt = None if dd is None else dd.get("dtype")
-        dev = normalize_device(par.device if r_dev is None else r_dev)
-        rdd: DD = {"device": dev, "dtype": par.dtype if r_dt is None else r_dt}
-        if normalize_device(numbers.device) != dev:
+        dd = dd or {}
+        rdd: DD = {
+            "device": normalize_device(dd.get("device") or par.device),
+            "dtype": dd.get("dtype") or par.dtype,
+        }
+        if normalize_device(numbers.device) != rdd["device"]:
             raise ValueError("All input tensors must be on the same device")
 
-        exc = set(config.exclude)
         numbers = numbers.clone()
-
         ihelp = IndexHelper.from_numbers(numbers, par, batch_mode=0)
 
         OutputHandler.write_stdout_nf(" - Interactions      ... ", v=4)
         builtin_cls, builtin_int = assemble_xtb_components(
-            numbers, par, exclude=exc, dd=rdd
+            numbers, par, exclude=set(config.exclude), dd=rdd
         )
-        extra_int = tuple(
-            c.to(device=dev, dtype=rdd["dtype"]) for c in self.interaction
-        )
-        interactions = InteractionList(*builtin_int, *extra_int)
-        validate_unique_interaction_labels(interactions.components)
+        # A component passed twice is kept once; remove repeats before the
+        # conversion creates distinct objects.
+        interactions = InteractionList(
+            *builtin_int,
+            *(c.to(**rdd) for c in dict.fromkeys(self.interaction)),
+        ).components
 
-        ic = interactions.components
         # The integral level is raised (never lowered) to what the method and
         # the interactions need.
-        req = 0
-        if self.auto_int_level:
-            try:
-                req = _METHOD_INT_LEVEL[_xtb.get_method(par)]
-            except ValueError:
-                pass  # no or unknown method name: no method default
-            req = max((req, *(_required_int_level(i) for i in ic)))
-        # A custom interaction labelled as a field takes the field's place in
-        # the SCF and needs its integrals, also without `auto_int_level`.
-        names = {i.label for i in ic}
-        if efield.LABEL_EFIELD in names:
-            req = max(req, labels.INTLEVEL_DIPOLE)
-        if efield_grad.LABEL_EFIELD_GRAD in names:
-            req = max(req, labels.INTLEVEL_QUADRUPOLE)
-        if req > config.ints.level:
-            config = replace(config, ints=replace(config.ints, level=req))
+        level = _integral_level(par, interactions, self.auto_int_level)
+        if level > config.ints.level:
+            config = replace(config, ints=replace(config.ints, level=level))
 
         # Built-in interactions (exact type) build their setup once here; a
         # custom interaction, including a subclass of a built-in, builds its
         # cache for each geometry with its own `get_cache`.
         int_terms = tuple(
-            InteractionTermDescriptor(
+            Term(
                 component=i,
                 setup=(
                     i.get_setup(numbers, ihelp)
@@ -632,50 +477,18 @@ class Model:
                 ),
                 label=i.label,
             )
-            for i in ic
+            for i in interactions
         )
         OutputHandler.write_stdout("done", v=4)
 
         OutputHandler.write_stdout_nf(" - Classicals        ... ", v=4)
-        extra_cls = tuple(
-            c.to(device=dev, dtype=rdd["dtype"])
-            for c in {id(c): c for c in self.classical}.values()
+        classicals = ClassicalList(
+            *builtin_cls,
+            *(c.to(**rdd) for c in dict.fromkeys(self.classical)),
+        ).components
+        cls_terms = tuple(
+            _classical_term(c, numbers, ihelp, rdd) for c in classicals
         )
-        classicals = ClassicalList(*builtin_cls, *extra_cls)
-
-        seen: dict[str, Classical] = {}
-        for comp in classicals.components:
-            if seen.get(comp.label) not in (None, comp):
-                raise ValueError(
-                    f"Distinct classical contributions share label '{comp.label}'."
-                )
-            seen[comp.label] = comp
-        # Every built-in classical except D3 has one setup per System.
-        singletons = (
-            t for t in _BUILTIN_CLASSICALS if t is not _cls.DispersionD3
-        )
-        for cls_type in singletons:
-            if sum(type(c) is cls_type for c in classicals.components) > 1:
-                raise ValueError(
-                    f"A single System supports at most one exact {cls_type.__name__}."
-                )
-
-        cls_terms: list[ClassicalTermDescriptor] = []
-        for comp in classicals.components:
-            timer.start(comp.label, parent_uid="Classicals")
-            setup = comp.get_cache(numbers, ihelp)
-            custom = type(comp) not in _BUILTIN_CLASSICALS
-            if custom:
-                validate_custom_cache(comp, setup)
-            term = ClassicalTermDescriptor(
-                component=comp, setup=setup, label=comp.label
-            )
-            if custom:
-                # The setup of a custom classical may hold tensors of another
-                # dtype or device; convert them like the component.
-                term = term.to(**rdd)
-            timer.stop(comp.label)
-            cls_terms.append(term)
         OutputHandler.write_stdout("done", v=4)
 
         OutputHandler.write_stdout_nf(" - Integrals         ... ", v=4)
@@ -699,6 +512,6 @@ class Model:
             _dtype=rdd["dtype"],
             integral_setup=int_s,
             h0_setup=h0_s,
-            classical_terms=tuple(cls_terms),
+            classical_terms=cls_terms,
             interaction_terms=int_terms,
         )

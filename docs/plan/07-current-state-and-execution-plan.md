@@ -2134,6 +2134,13 @@ metadata and optional-child presence, plus dynamic leaf shape/dtype/device.
 It must not use `repr()` or object identities. Dtype conversion updates the
 effective-dtype metadata and preserves integer/Boolean structural leaves.
 
+> **Superseded.** `Model.parameter_tree`, `ModelParameterNode`,
+> `Model.setup_functional` and the owner-scoped setup lock described in the
+> next two paragraphs were removed. Parameter training uses
+> `ParamModule.set_differentiable` with a `Calculator` and autograd; tests
+> that need `torch.func` over parameters replace the leaf in a copy of the
+> ParamModule (`test/utils.py::setup_with_parameter`).
+
 The production `Model.parameter_tree` is a registered
 `ModelParameterNode` with one `ModuleNode.from_module(par)` child. Its `params`
 dictionary dynamically exposes named parameters and buffers and supports

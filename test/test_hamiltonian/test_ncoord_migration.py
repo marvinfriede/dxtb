@@ -49,6 +49,7 @@ from dxtb.config import Config
 
 from tad_dftd import D4Model
 
+from ..utils import setup_with_parameter
 from .samples import samples
 
 _METHODS = {
@@ -530,17 +531,11 @@ def test_cn_model_callers_compile_fullgraph() -> None:
     )
 
     # Setup creation under differentiation transforms (grad, jvp, jacfwd, jacrev)
-    base_tree = gfn0_model.parameter_tree
     srb_key = "parameter_tree.short_range.srb.prefactor.param"
-    base_prefactor = base_tree.parameters.params[srb_key]
+    base_prefactor = dict(gfn0_model.par.named_parameters())[srb_key]
 
     def functional_gfn0_classical(prefactor_val: torch.Tensor) -> torch.Tensor:
-        updated = dict(base_tree.parameters.params)
-        updated[srb_key] = prefactor_val
-        tree = base_tree.replace(
-            parameters=base_tree.parameters.replace(params=updated)
-        )
-        sys = gfn0_model.setup_functional(numbers, tree)
+        sys = setup_with_parameter(gfn0_model, numbers, srb_key, prefactor_val)
         assert sys.h0_setup is not None
         assert (
             sys.term(IES) is not None and sys.term(ShortRangeBond) is not None

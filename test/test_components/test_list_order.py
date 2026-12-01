@@ -155,7 +155,7 @@ def test_classical_list_preserves_order_and_duplicate_label_guard() -> None:
 
     first = _Classical(label="Repulsion")
     second = _Classical(label="Repulsion")
-    with pytest.raises(ValueError, match="Duplicate repulsion labels"):
+    with pytest.raises(ValueError, match="share the label"):
         ClassicalList(first, second)
 
 
@@ -181,9 +181,7 @@ def test_interaction_list_rejects_distinct_duplicate_label() -> None:
     first = ElectricField(field=torch.zeros(3))
     second = ElectricField(field=torch.ones(3))
 
-    with pytest.raises(
-        ValueError, match="Duplicate migrated interaction labels"
-    ):
+    with pytest.raises(ValueError, match="share the label"):
         InteractionList(first, second)
 
 
@@ -203,6 +201,7 @@ class C:
     def __eq__(self, other):
         return self is other
 class L(ComponentList):
+    component_type = object
     def get_energy(self, *args, **kwargs): pass
     def get_gradient(self, *args, **kwargs): pass
     def get_cache(self, *args, **kwargs): pass

@@ -144,8 +144,14 @@ the example `here <https://github.com/grimme-lab/dxtb/blob/main/examples/forces.
     stateless across calls: you can evaluate the same :class:`~dxtb.Calculator`
     repeatedly with geometry or parameter gradient tracking enabled. A persistent
     :class:`~dxtb.calculators.System` likewise supports repeated geometry
-    differentiation; use :meth:`~dxtb.calculators.Model.setup_functional` when
-    differentiating repeatedly with respect to setup-time parameters.
+    differentiation. To differentiate with respect to the parametrization
+    (e.g., to train parameters), mark the parameters with
+    :meth:`~dxtb.ParamModule.set_differentiable` and evaluate through a
+    :class:`~dxtb.Calculator`. It uses the current parameters after every
+    in-place optimizer step (:mod:`torch.optim`), so one
+    :class:`~dxtb.Calculator` serves a whole training loop. A parameter
+    gradient is shown in
+    `this example <https://github.com/grimme-lab/dxtb/blob/main/examples/optim/param.py>`_.
 
 
 More Properties

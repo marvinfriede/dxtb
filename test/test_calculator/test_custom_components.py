@@ -25,7 +25,7 @@ from typing import Any, ClassVar, NamedTuple
 
 import pytest
 import torch
-from tad_mctc.tree import ModuleNode, Node, child, context
+from tad_mctc.tree import Node, child, context
 from tad_mctc.tree import stack as tree_stack
 from torch.func import grad as func_grad
 from torch.func import hessian, jacrev, vmap
@@ -45,7 +45,7 @@ from dxtb._src.calculators.batch import (
     evaluate_lane_group,
     evaluate_packed_systems,
 )
-from dxtb._src.calculators.model import Model, ModelParameterNode, System
+from dxtb._src.calculators.model import Model, System
 from dxtb._src.components.interactions import (
     Charges,
     InteractionList,
@@ -60,7 +60,7 @@ from dxtb.components.base import (
 from dxtb.config import Config
 from dxtb.typing import DD, Tensor, override
 
-from ..utils import scf_options
+from ..utils import scf_options, setup_with_parameter
 
 DTYPE = torch.float64
 DEVICE = torch.device("cpu")
@@ -505,8 +505,8 @@ def test_custom_multipole_hooks_implicit_matches_unrolled_and_fd(
         )
 
 
-def test_functional_setup_with_custom_components() -> None:
-    """setup_functional preserves exact parameter and geometry gradients."""
+def test_parameter_setup_with_custom_components() -> None:
+    """Implicit and unrolled SCF agree on parameter and geometry gradients."""
     numbers, pos_a = _lih_inputs()
     par = ParamModule(GFN1_XTB, **DD64)
     lgam_key = "parameter_tree.element.H.lgam.param"
@@ -528,22 +528,13 @@ def test_functional_setup_with_custom_components() -> None:
             classical=(HarmonicRestraint(force_constant=cls_k).to(**DD64),),
             interaction=(OnsiteShift(scale=shift_s, hardness=hard_h),),
         )
-        base_tree = model.parameter_tree
         lgam_leaf = (
-            base_tree.parameters.params[lgam_key]
+            dict(par.named_parameters())[lgam_key]
             .detach()
             .clone()
             .requires_grad_(True)
         )
-        new_params = dict(base_tree.parameters.params)
-        new_params[lgam_key] = lgam_leaf
-        tree: ModelParameterNode = replace(
-            base_tree,
-            parameters=ModuleNode(
-                module=base_tree.parameters.module, params=new_params
-            ),
-        )
-        system = model.setup_functional(numbers, tree)
+        system = setup_with_parameter(model, numbers, lgam_key, lgam_leaf)
         loss = system.singlepoint(pos).energy.sum()
         return torch.autograd.grad(
             loss, (pos, lgam_leaf, cls_k, shift_s, hard_h)
@@ -970,7 +961,7 @@ def test_duplicate_interaction_labels_rejected_across_setup_and_eval_modes() -> 
     i1, i2 = make_pair()
     with pytest.raises(
         ValueError,
-        match="Distinct interactions in a single System share the label 'OnsiteShift'",
+        match="Distinct Interaction components share the label 'OnsiteShift'",
     ):
         Model(par=par, config=cfg, interaction=(i1, i2)).setup(numbers)
 
@@ -979,7 +970,7 @@ def test_duplicate_interaction_labels_rejected_across_setup_and_eval_modes() -> 
         i1, i2 = make_pair()
         with pytest.raises(
             ValueError,
-            match="Distinct interactions in a single System share the label 'OnsiteShift'",
+            match="Distinct Interaction components share the label 'OnsiteShift'",
         ):
             Calculator(
                 nums,

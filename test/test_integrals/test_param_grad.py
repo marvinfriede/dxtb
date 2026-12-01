@@ -31,7 +31,7 @@ from dxtb._src.exlibs.available import has_libcint
 from dxtb._src.typing import DD, Literal, Tensor
 
 from ..conftest import DEVICE
-from ..utils import get_param_module
+from ..utils import get_param_module, setup_with_parameter
 from .samples import samples
 
 
@@ -237,20 +237,19 @@ def test_reused_setup_second_parameter_backward_contract(driver: str) -> None:
 
 @pytest.mark.parametrize("driver", ["pytorch", "libcint"])
 @pytest.mark.parametrize("gfn", ["gfn1", "gfn2"])
-def test_functional_setup_repeated_slater_gradients_and_transforms(
+def test_parameter_setup_repeated_slater_gradients_and_transforms(
     driver: str, gfn: Literal["gfn1", "gfn2"]
 ) -> None:
     """Cases C & D: fresh functional setup supports repeated Slater grads and transforms."""
     if driver == "libcint" and not has_libcint:
         pytest.skip("libcint not available")
 
-    from dataclasses import replace
     from functools import partial
 
     from torch.func import jacfwd, jacrev, jvp
 
     from dxtb._src.calculators.config.main import Config
-    from dxtb._src.calculators.model import Model, ModelParameterNode
+    from dxtb._src.calculators.model import Model
     from dxtb._src.calculators.properties.functional import (
         system_energy,
         system_forces,
@@ -270,24 +269,12 @@ def test_functional_setup_repeated_slater_gradients_and_transforms(
         x_atol=1e-11,
     )
     model = Model(par=par, config=cfg)
-    base_tree = model.parameter_tree
-    skey = next(
-        k
-        for k in base_tree.parameters.params
-        if k.endswith("element.H.slater.param") or k == "element.H.slater"
-    )
-    base_slater = base_tree.parameters.params[skey].detach().clone()
+    skey = "parameter_tree.element.H.slater.param"
+    base_slater = dict(par.named_parameters())[skey].detach().clone()
 
     def system_for_slater(slater_val: Tensor):
-        """Functional System setup with the Slater exponents replaced."""
-        updated = dict(base_tree.parameters.params)
-        updated[skey] = slater_val
-        tree = ModelParameterNode(
-            parameters=replace(base_tree.parameters, params=updated),
-            config=base_tree.config,
-            auto_int_level=base_tree.auto_int_level,
-        )
-        return model.setup_functional(numbers, tree)
+        """System setup with the Slater exponents replaced."""
+        return setup_with_parameter(model, numbers, skey, slater_val)
 
     def energy_for_slater_and_geom(slater_val: Tensor, geom: Tensor) -> Tensor:
         """Total SCF energy from a fresh functional System setup."""

@@ -665,11 +665,7 @@ def test_shared_model_parameter_gradients_match_serial_sum() -> None:
     methane = _setup(model, CH4)
     systems = (water, methane, water)
     positions = (_geometry(H2O, 0), _geometry(CH4, 0), _geometry(H2O, 1))
-    params = tuple(
-        tensor
-        for tensor in model.parameter_tree.parameters.params.values()
-        if tensor.requires_grad
-    )
+    params = tuple(p for p in model.par.parameters() if p.requires_grad)
     assert params
 
     packed = evaluate_packed_systems(systems, positions)

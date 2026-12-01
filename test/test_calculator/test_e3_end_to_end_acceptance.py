@@ -24,7 +24,7 @@ import pytest
 import torch
 
 from dxtb import GFN1_XTB, GFN2_XTB, ParamModule, labels
-from dxtb._src.calculators.model import Model, ModelParameterNode
+from dxtb._src.calculators.model import Model
 from dxtb._src.calculators.singlepoint import (
     _build_entries,
     build_integral_matrices,
@@ -36,6 +36,8 @@ from dxtb.scf import (
     SCFDifferentiation,
     SCFVariable,
 )
+
+from ..utils import setup_with_parameter
 
 _DD = {"device": torch.device("cpu"), "dtype": torch.float64}
 
@@ -481,9 +483,8 @@ def test_field_fieldgrad_parameter_and_mixed_derivatives() -> None:
         ],
         **_DD,
     )
-    base_tree = model.parameter_tree
     param_key = "parameter_tree.hamiltonian.xtb.shell.ss.param"
-    base_k_sh = base_tree.parameters.params[param_key]
+    base_k_sh = dict(model.par.named_parameters())[param_key]
 
     def fast_energy_fn(
         pos: torch.Tensor,
@@ -499,14 +500,7 @@ def test_field_fieldgrad_parameter_and_mixed_derivatives() -> None:
         efield: torch.Tensor,
         k_sh_param: torch.Tensor,
     ) -> torch.Tensor:
-        new_params = dict(base_tree.parameters.params)
-        new_params[param_key] = k_sh_param
-        tree = ModelParameterNode(
-            parameters=replace(base_tree.parameters, params=new_params),
-            config=base_tree.config,
-            auto_int_level=base_tree.auto_int_level,
-        )
-        sys = model.setup_functional(numbers, tree)
+        sys = setup_with_parameter(model, numbers, param_key, k_sh_param)
         res = sys.singlepoint(pos, field=efield, field_grad=field_grad0)
         return res.energy.sum()
 

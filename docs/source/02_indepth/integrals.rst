@@ -37,8 +37,7 @@ Integrals
    independent position backward passes without ``retain_graph=True``. Repeated
    independent backward passes or :mod:`torch.func` transforms with respect to
    basis parameters (e.g. ``element.*.slater``) must rebuild a fresh setup per
-   evaluation via :meth:`~dxtb.calculators.Model.setup_functional`,
-   :class:`~dxtb.Calculator`, or :func:`~dxtb._src.integral.evaluation.setup_integral_evaluation`.
+   evaluation via :meth:`~dxtb.calculators.Model.setup` or :func:`~dxtb._src.integral.evaluation.setup_integral_evaluation`.
 
 For all available keywords and settings, see
 :ref:`here <indepth_calculators_config_labels>`.

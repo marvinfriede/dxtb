@@ -1279,10 +1279,7 @@ def test_complete_packed_result_adapter_all_fields_and_model_param_gradients() -
     field_tensor = torch.stack((f0, torch.zeros(3, dtype=DTYPE), f2))
     fg_tensor = torch.stack((fg0, torch.zeros((3, 3), dtype=DTYPE), fg2))
 
-    ptree = model_gfn2.parameter_tree
-    systems = tuple(
-        model_gfn2.setup_functional(nums, ptree) for nums in compositions
-    )
+    systems = tuple(model_gfn2.setup(nums) for nums in compositions)
     packed = evaluate_packed_systems(
         systems,
         positions,
@@ -1415,7 +1412,7 @@ def test_complete_packed_result_adapter_all_fields_and_model_param_gradients() -
         per_lane_fields[2],
         per_lane_fgs[0],
         per_lane_fgs[2],
-        *tuple(t for t in ptree.parameters.params.values() if t.requires_grad),
+        *tuple(p for p in model_gfn2.par.parameters() if p.requires_grad),
     )
     packed_grads = torch.autograd.grad(
         packed.energy.sum(),

@@ -32,30 +32,15 @@ from dxtb._src.typing import (
 )
 
 from ..list import ComponentList, ComponentListCache
-from .base import Interaction, validate_unique_interaction_labels
+from .base import Interaction
 from .container import Charges, Potential
-from .coulomb.multipole import AES2
 from .coulomb.secondorder import ES2
 from .coulomb.thirdorder import ES3
 from .dispersion.d4sc import DispersionD4SC
 from .field.efield import ElectricField
 from .field.efieldgrad import ElectricFieldGrad
-from .solvation.alpb import GeneralizedBorn
 
 __all__ = ["InteractionList", "InteractionListCache"]
-
-_SCF_INTERACTION_TYPES = (
-    ES2,
-    ES3,
-    AES2,
-    DispersionD4SC,
-    GeneralizedBorn,
-    ElectricField,
-    ElectricFieldGrad,
-)
-_SCF_INTERACTION_LABELS = tuple(
-    interaction_type.__name__ for interaction_type in _SCF_INTERACTION_TYPES
-)
 
 
 class InteractionListCache(ComponentListCache):
@@ -70,32 +55,7 @@ class InteractionList(ComponentList[Interaction]):
     List of interactions.
     """
 
-    def __init__(
-        self,
-        *components: Interaction | None,
-    ) -> None:
-        """Create a list and reject duplicate migrated interaction labels."""
-        for component in components:
-            if component is not None and not isinstance(component, Interaction):
-                raise TypeError(
-                    "Interaction components must inherit from Interaction; got "
-                    f"{type(component).__module__}.{type(component).__qualname__}."
-                )
-        for label in _SCF_INTERACTION_LABELS:
-            matching = [
-                component
-                for component in components
-                if component is not None and component.label == label
-            ]
-            if len({id(component) for component in matching}) > 1:
-                raise ValueError(
-                    f"Multiple interactions use the label '{label}'. "
-                    "Duplicate migrated interaction labels are ambiguous."
-                )
-        validate_unique_interaction_labels(
-            [c for c in components if c is not None]
-        )
-        super().__init__(*components)
+    component_type = Interaction
 
     @override
     def get_energy(

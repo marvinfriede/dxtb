@@ -281,7 +281,7 @@ def test_duplicate_repulsion_labels_are_rejected() -> None:
     par = ParamModule(GFN1_XTB, device=DEVICE, dtype=torch.double)
     custom = new_repulsion(torch.unique(numbers), par)
     assert custom is not None
-    with pytest.raises(ValueError, match="Duplicate repulsion labels"):
+    with pytest.raises(ValueError, match="share the label"):
         Model(par=par, classical=(custom,)).setup(numbers)
 
     class RepulsionExtension(Repulsion):
@@ -294,5 +294,5 @@ def test_duplicate_repulsion_labels_are_rejected() -> None:
         cutoff=custom.cutoff,
     ).to(dtype=torch.double)
     extension = extension.replace(label="Repulsion")
-    with pytest.raises(ValueError, match="Duplicate repulsion labels"):
+    with pytest.raises(ValueError, match="share the label"):
         Model(par=par, classical=(extension,)).setup(numbers)

@@ -402,8 +402,8 @@ def test_single_system_d3_labels_preserve_order_and_identity() -> None:
     assert second_term.label == "D3:second"
 
 
-def test_single_system_rejects_multiple_exact_single_setup_families() -> None:
-    """One family-owned setup field cannot represent two exact instances."""
+def test_two_terms_of_one_type_need_distinct_labels() -> None:
+    """Two Repulsion terms with distinct labels give two terms of that type."""
     numbers = torch.tensor([3, 1], device=DEVICE)
     par = ParamModule(GFN1_XTB, **DD)
     first = new_repulsion(numbers.unique(), par, **DD)
@@ -412,12 +412,45 @@ def test_single_system_rejects_multiple_exact_single_setup_families() -> None:
     first = first.replace(label="Repulsion:first")
     second = second.replace(label="Repulsion:second")
 
-    with pytest.raises(ValueError, match="at most one exact Repulsion"):
-        Model(
-            par=par,
-            config=Config.create(exclude="all"),
-            classical=(first, second),
-        ).setup(numbers)
+    system = Model(
+        par=par,
+        config=Config.create(exclude="all"),
+        classical=(first, second),
+    ).setup(numbers)
+    assert [t.label for t in system.terms(Repulsion)] == [
+        "Repulsion:first",
+        "Repulsion:second",
+    ]
+    with pytest.raises(ValueError, match="use System.terms"):
+        system.term(Repulsion)
+
+    with pytest.raises(ValueError, match="share the label 'Repulsion'"):
+        builtin_twin = new_repulsion(numbers.unique(), par, **DD)
+        Model(par=par, classical=(builtin_twin,)).setup(numbers)
+
+
+def test_repeated_component_is_kept_once_after_conversion() -> None:
+    """A component passed twice is one term, also if setup converts it."""
+    numbers = torch.tensor([3, 1], device=DEVICE)
+    par = ParamModule(GFN1_XTB, **DD)
+    rep = new_repulsion(
+        numbers.unique(), par, device=DEVICE, dtype=torch.float32
+    )
+    assert rep is not None
+    system = Model(
+        par=par, config=Config.create(exclude="all"), classical=(rep, rep)
+    ).setup(numbers)
+    assert len(system.terms(Repulsion)) == 1
+    assert system.term(Repulsion).component.dtype == torch.float64
+
+
+def test_none_component_is_rejected() -> None:
+    """``None`` is not an additional component."""
+    par = ParamModule(GFN1_XTB, **DD)
+    with pytest.raises(TypeError, match="must not be None"):
+        Model(par=par, classical=(None,))  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="must not be None"):
+        Model(par=par, interaction=(None,))  # type: ignore[arg-type]
 
 
 def test_custom_ordinary_es2_replaces_excluded_builtin() -> None:
@@ -555,9 +588,7 @@ def test_duplicate_migrated_interaction_labels_rejected(label: str) -> None:
         interaction1 = new_es3(torch.unique(numbers), par, dtype=torch.double)
         interaction2 = new_es3(torch.unique(numbers), par, dtype=torch.double)
     assert interaction1 is not None and interaction2 is not None
-    with pytest.raises(
-        ValueError, match="Duplicate migrated interaction labels"
-    ):
+    with pytest.raises(ValueError, match=f"share the label '{label}'"):
         Model(par=par, interaction=(interaction1,)).setup(numbers)
 
 

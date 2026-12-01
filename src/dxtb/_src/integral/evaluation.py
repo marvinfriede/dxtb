@@ -172,8 +172,7 @@ def setup_integral_evaluation(
     :mod:`torch.func` transforms (``jvp``, ``jacfwd``, ``jacrev``) with respect
     to basis parameters (such as ``element.*.slater``), rebuild a fresh setup
     from the active parameter tensors on each evaluation (for example via
-    :meth:`~dxtb._src.calculators.model.Model.setup_functional` or
-    :class:`~dxtb.Calculator`).
+    :meth:`~dxtb._src.calculators.model.Model.setup`).
     """
     if not isinstance(par, ParamModule):
         raise TypeError(

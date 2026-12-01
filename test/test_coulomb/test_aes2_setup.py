@@ -366,7 +366,7 @@ def test_aes2_exact_replacement_and_duplicate_label_rejection() -> None:
         rad=custom_base.rad,
         vcn=custom_base.vcn,
     ).to(**DD)
-    with pytest.raises(ValueError, match="AES2.*ambiguous"):
+    with pytest.raises(ValueError, match="share the label"):
         InteractionList(custom, duplicate)
 
     class Extension(AES2):
@@ -384,7 +384,7 @@ def test_aes2_exact_replacement_and_duplicate_label_rejection() -> None:
         vcn=custom_base.vcn,
     ).to(**DD)
     subclass = subclass.replace(label="AES2")
-    with pytest.raises(ValueError, match="AES2.*ambiguous"):
+    with pytest.raises(ValueError, match="share the label"):
         InteractionList(custom, subclass)
 
 

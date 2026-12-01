@@ -144,12 +144,12 @@ def test_duplicate_canonical_d3_labels_are_rejected() -> None:
     numbers = torch.tensor([6, 1], dtype=torch.int64)
     built_in = _component(numbers)
     replacement = _component(numbers)
-    with pytest.raises(ValueError, match="Duplicate DispersionD3 labels"):
+    with pytest.raises(ValueError, match="share the label"):
         ClassicalList(built_in, replacement)
 
     from dxtb.config import Config
 
-    with pytest.raises(ValueError, match="Duplicate DispersionD3 labels"):
+    with pytest.raises(ValueError, match="share the label"):
         Model(
             par=ParamModule(GFN1_XTB),
             config=Config.create(exclude=("scf",)),
@@ -160,7 +160,7 @@ def test_duplicate_canonical_d3_labels_are_rejected() -> None:
     second = _component(numbers)
     first.param["s6"] = torch.tensor(0.1, dtype=torch.double)
     second.param["s6"] = torch.tensor(0.9, dtype=torch.double)
-    with pytest.raises(ValueError, match="Duplicate DispersionD3 labels"):
+    with pytest.raises(ValueError, match="share the label"):
         ClassicalList(first, second)
 
     first = first.replace(label="D3:custom")
@@ -464,55 +464,39 @@ def test_classical_list_evaluates_system_owned_d3_core() -> None:
     )
 
 
-def test_d3_custom_label_validation_preserves_extension_collisions() -> None:
-    """Keep non-exact D3 and cross-family labels on existing policy."""
+def test_d3_label_collisions_are_rejected_across_types() -> None:
+    """Exact D3, D3 subclasses and other types cannot share a label."""
     numbers = samples["LiH"]["numbers"]
 
     class D3Extension(DispersionD3):
         pass
 
-    exact = _component(numbers)
-    exact = exact.replace(label="D3:shared")
-    extension = D3Extension(numbers=numbers, param=exact.param).to(
-        dtype=torch.double
+    exact = _component(numbers).replace(label="D3:shared")
+    extension = (
+        D3Extension(numbers=numbers, param=exact.param)
+        .to(dtype=torch.double)
+        .replace(label=exact.label)
     )
-    extension = extension.replace(label=exact.label)
-    assert ClassicalList(exact, extension).components == [exact, extension]
-
-    other = _component(numbers)
-    other = other.replace(label="D3:extension-only")
-    extension2 = D3Extension(numbers=numbers, param=other.param).to(
-        dtype=torch.double
+    second_extension = (
+        D3Extension(numbers=numbers, param=exact.param)
+        .to(dtype=torch.double)
+        .replace(label=exact.label)
     )
-    extension2 = extension2.replace(label=other.label)
-    assert ClassicalList(other, extension2).components == [other, extension2]
-
-    first_extension = D3Extension(numbers=numbers, param=exact.param).to(
-        dtype=torch.double
-    )
-    second_extension = D3Extension(numbers=numbers, param=exact.param).to(
-        dtype=torch.double
-    )
-    first_extension = first_extension.replace(label="D3:two-extensions")
-    second_extension = second_extension.replace(label="D3:two-extensions")
-    assert ClassicalList(first_extension, second_extension).components == [
-        first_extension,
-        second_extension,
-    ]
-
     repulsion = new_repulsion(
         numbers.unique(),
         ParamModule(GFN1_XTB, dtype=torch.double),
         dtype=torch.double,
     )
     assert repulsion is not None
-    repulsion = repulsion.replace(label="D3:cross-family")
-    cross_family = _component(numbers)
-    cross_family = cross_family.replace(label=repulsion.label)
-    assert ClassicalList(cross_family, repulsion).components == [
-        cross_family,
-        repulsion,
-    ]
+    repulsion = repulsion.replace(label=exact.label)
+
+    for pair in (
+        (exact, extension),
+        (extension, second_extension),
+        (exact, repulsion),
+    ):
+        with pytest.raises(ValueError, match="share the label 'D3:shared'"):
+            ClassicalList(*pair)
 
 
 def test_legacy_cache_api_and_distinct_custom_labels() -> None:
