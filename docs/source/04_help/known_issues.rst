@@ -45,9 +45,9 @@ acquisition and physical validation happen eagerly; the prepared-root CPSCF solv
 supports ordinary ``torch.autograd`` and its documented ``torch.func``
 transforms. Batched evaluations partition a batch into unpadded per-Composition
 single-``System`` lanes: lanes sharing the same ``System`` (and optional input
-presence) run together under ``torch.func.vmap`` over the fixed-trip kernel,
-while all other lanes use independent evaluation, padding heterogeneous shapes
-only when packing ``Result``. Custom :class:`~dxtb.components.base.Interaction`
+presence) run together under ``torch.func.vmap``, while all other lanes use
+independent evaluation, padding heterogeneous shapes only when packing
+``Result``. Custom :class:`~dxtb.components.base.Interaction`
 subclasses are supported in both ``differentiation="unrolled"`` and
 ``differentiation="implicit"``; non-``Interaction`` objects and retired solver
 overrides fail explicitly instead of selecting another engine. The experimental

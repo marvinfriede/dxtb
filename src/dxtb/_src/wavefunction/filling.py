@@ -244,6 +244,43 @@ def spin_electron_violations(nel: Tensor, uhf: Tensor) -> tuple[Tensor, Tensor]:
     return too_many, parity_mismatch
 
 
+def _check_spin(nel: Tensor, uhf: Tensor) -> None:
+    """
+    Raise if ``uhf`` does not fit ``nel`` (see :func:`spin_electron_violations`).
+
+    The values are read on the host, also under ``vmap``. The message names
+    the values of the first failing lane.
+    """
+    with torch.no_grad():
+        too_many, parity_mismatch = spin_electron_violations(nel, uhf)
+        # One row per lane and element: too_many, parity_mismatch, nel, uhf.
+        rows = torch.stack(
+            (too_many.to(nel.dtype), parity_mismatch.to(nel.dtype), nel, uhf),
+            dim=-1,
+        )
+    raw = unwrap_functorch_tensor(rows, allow_vmap=True)
+    if raw is None or raw.device.type == "meta":
+        return
+    with disable_functorch():
+        raw = raw.reshape(-1, 4)
+        if not bool(raw[:, :2].any()):
+            return
+        # Too many unpaired electrons are reported before a parity mismatch.
+        too_many = bool(raw[:, 0].any())
+        bad = raw[:, 0] if too_many else raw[:, 1]
+        n_val, u_val = raw[int(bad.nonzero()[0]), 2:].split(1)
+    if too_many:
+        raise ValueError(
+            f"Number of unpaired electrons ({u_val}) larger than "
+            f"number of electrons ({n_val})."
+        )
+    # odd/even spin and even/odd number of electrons
+    raise ValueError(
+        f"Odd (even) number of unpaired electrons ({u_val}) but "
+        f"even (odd) number of electrons ({n_val}) given."
+    )
+
+
 def get_alpha_beta_occupation(
     nel: Tensor,
     uhf: Tensor | float | int | list[int] | None = None,
@@ -298,48 +335,7 @@ def get_alpha_beta_occupation(
             )
 
         if validate:
-            with torch.no_grad():
-                too_many, parity_mismatch = spin_electron_violations(nel, uhf)
-                raw_tm = unwrap_functorch_tensor(too_many, allow_vmap=True)
-                raw_pm = unwrap_functorch_tensor(
-                    parity_mismatch, allow_vmap=True
-                )
-                if (
-                    raw_tm is not None
-                    and raw_pm is not None
-                    and raw_tm.device.type != "meta"
-                ):
-                    with disable_functorch():
-                        if bool((raw_tm | raw_pm).any()):
-                            raw_nel = unwrap_functorch_tensor(
-                                nel, allow_vmap=True
-                            )
-                            raw_uhf = unwrap_functorch_tensor(
-                                uhf, allow_vmap=True
-                            )
-                            assert raw_nel is not None and raw_uhf is not None
-                            b_nel, b_uhf = torch.broadcast_tensors(
-                                raw_nel, raw_uhf
-                            )
-                            bad_tm = bool(raw_tm.any())
-                            mask = raw_tm if bad_tm else raw_pm
-                            if mask.ndim > 1:
-                                idx = int(mask.reshape(-1).nonzero()[0].item())
-                                u_val = b_uhf.reshape(-1)[idx : idx + 1]
-                                n_val = b_nel.reshape(-1)[idx : idx + 1]
-                            else:
-                                u_val, n_val = raw_uhf, raw_nel
-                            if bad_tm:
-                                raise ValueError(
-                                    f"Number of unpaired electrons ({u_val}) "
-                                    f"larger than number of electrons ({n_val})."
-                                )
-                            # odd/even spin and even/odd number of electrons
-                            raise ValueError(
-                                f"Odd (even) number of unpaired electrons "
-                                f"({u_val}) but even (odd) number of electrons "
-                                f"({n_val}) given."
-                            )
+            _check_spin(nel, uhf)
     else:
         # set to zero and figure out via remainder
         uhf = torch.zeros_like(nel)

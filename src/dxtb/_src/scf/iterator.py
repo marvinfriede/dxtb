@@ -18,7 +18,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -103,26 +105,47 @@ def _raise_failure_code(code: Tensor) -> None:
         raise RuntimeError("Number of electrons changed during Fermi smearing.")
 
 
+def _host_view(t: Tensor | None) -> Tensor | None:
+    """Unwrap ``t`` for a host read (also under ``vmap``), or ``None``."""
+    raw = None if t is None else unwrap_functorch_tensor(t, allow_vmap=True)
+    return None if raw is None or raw.device.type == "meta" else raw
+
+
 def _check_mask(
-    ok: Tensor, msg: str, *codes: Tensor, allow_vmap: bool = True
+    ok: Tensor | None,
+    msg: str | Callable[[int], str],
+    *codes: Tensor,
+    warn: bool = False,
 ) -> None:
-    raw_ok = unwrap_functorch_tensor(ok, allow_vmap=allow_vmap)
-    if raw_ok is None:
-        return
-    raw_codes = [
-        unwrap_functorch_tensor(c, allow_vmap=allow_vmap) for c in codes
-    ]
+    """
+    Raise on Fermi failure ``codes`` and report elements where ``ok`` is false.
+
+    The values are read on the host, also under ``vmap``, and all checks share
+    one host read when nothing failed. A false element of ``ok`` raises
+    :class:`SCFConvergenceError`, or with ``warn``, every false element warns.
+    ``msg`` may be a callable of the element index, so that the message is
+    only built on failure.
+    """
+    raw_ok = _host_view(ok)
+    raw_codes = [rc for c in codes if (rc := _host_view(c)) is not None]
     with disable_functorch():
-        ok_all = raw_ok.all()
-        for rc in raw_codes:
-            if rc is not None:
-                ok_all = ok_all & (rc == FERMI_FAILURE_NONE).all()
-        if bool(ok_all):
+        checks = [(rc == FERMI_FAILURE_NONE).all() for rc in raw_codes]
+        if raw_ok is not None:
+            checks.append(raw_ok.all())
+        if not checks or bool(torch.stack(checks).all()):
             return
         for rc in raw_codes:
-            if rc is not None and bool((rc != FERMI_FAILURE_NONE).any()):
+            if bool((rc != FERMI_FAILURE_NONE).any()):
                 _raise_failure_code(rc)
-        raise SCFConvergenceError(msg)
+        # Every failure code raised above, so `ok` has a false element.
+        assert raw_ok is not None
+        for k, bad in enumerate((~raw_ok).reshape(-1).tolist()):
+            if not bad:
+                continue
+            text = msg if isinstance(msg, str) else msg(k)
+            if not warn:
+                raise SCFConvergenceError(text)
+            OutputHandler.warn(text, SCFConvergenceWarning)
 
 
 def _variable_problem(
@@ -421,9 +444,10 @@ def solve(
     refocc : Tensor
         Reference shell occupations.
     eager : bool, optional
-        Eager evaluation: stop once converged and raise or warn on failures
-        (host reads). Otherwise, run fixed-trip and transform-safe, reporting
-        failures only in the result. Defaults to ``True``.
+        Raise on Fermi failures and an invalid guess, and warn about (or, with
+        ``config.force_convergence``, raise on) non-convergence of each
+        element. These host reads also work under ``vmap``. Otherwise,
+        failures are only reported in the result. Defaults to ``True``.
 
     Returns
     -------
@@ -468,60 +492,33 @@ def solve(
     res, final_step, first_ff, damp = _solve_scf_with_meta(
         x0, prob, settings, config.converger
     )
-    raw_ff = unwrap_functorch_tensor(first_ff, allow_vmap=True)
-    raw_final_ff = (
-        None
+    final_ff = (
+        ()
         if final_step.fermi_status is None
-        else unwrap_functorch_tensor(
-            fermi_failure_code(final_step.fermi_status, like=res.converged),
-            allow_vmap=True,
-        )
+        else (fermi_failure_code(final_step.fermi_status, like=res.converged),)
     )
-    raw_conv = unwrap_functorch_tensor(res.converged, allow_vmap=True)
-    if raw_conv is not None and raw_conv.device.type != "meta":
-        with disable_functorch():
-            ok_all = (
-                raw_conv.all()
-                if config.maxiter > 0
-                else raw_conv.new_tensor(True)
-            )
-            if raw_ff is not None:
-                ok_all = ok_all & (raw_ff == FERMI_FAILURE_NONE).all()
-            if raw_final_ff is not None:
-                ok_all = ok_all & (raw_final_ff == FERMI_FAILURE_NONE).all()
-            if not bool(ok_all):
-                if raw_ff is not None and bool(
-                    (raw_ff != FERMI_FAILURE_NONE).any()
-                ):
-                    _raise_failure_code(raw_ff)
-                if raw_final_ff is not None and bool(
-                    (raw_final_ff != FERMI_FAILURE_NONE).any()
-                ):
-                    _raise_failure_code(raw_final_ff)
-                if config.maxiter > 0:
-                    raw_damp = unwrap_functorch_tensor(
-                        damp.value, allow_vmap=True
-                    )
-                    damps = (
-                        None
-                        if raw_damp is None
-                        else raw_damp.reshape(-1).tolist()
-                    )
-                    for k, bad in enumerate((~raw_conv).reshape(-1).tolist()):
-                        if not bad:
-                            continue
-                        d_str = (
-                            ""
-                            if damps is None
-                            else f", damping {float(damps[k if k < len(damps) else 0]):.2f}"
-                        )
-                        msg = (
-                            f"SCF did not converge after {config.maxiter} iterations "
-                            f"(mixer={config.mixer_name}{d_str})."
-                        )
-                        if config.force_convergence:
-                            raise SCFConvergenceError(msg)
-                        OutputHandler.warn(msg, SCFConvergenceWarning)
+
+    @cache
+    def _damping() -> list[float]:
+        raw = _host_view(damp.value)
+        return [] if raw is None else raw.reshape(-1).tolist()
+
+    def _message(k: int) -> str:
+        d = _damping()
+        # The damping is shared by all elements when it is not batched.
+        d_str = f", damping {d[k] if k < len(d) else d[0]:.2f}" if d else ""
+        return (
+            f"SCF did not converge after {config.maxiter} iterations "
+            f"(mixer={config.mixer_name}{d_str})."
+        )
+
+    _check_mask(
+        res.converged if config.maxiter > 0 else None,
+        _message,
+        first_ff,
+        *final_ff,
+        warn=not config.force_convergence,
+    )
     return res
 
 

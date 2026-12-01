@@ -270,7 +270,7 @@ class System(Node):
         field: Tensor | None = None,
         field_grad: Tensor | None = None,
     ) -> Result:
-        """Evaluate this System through the fixed-trip transform-safe core."""
+        """Evaluate this System, reporting SCF failures only in the result."""
         from dxtb._src.calculators.singlepoint import system_singlepoint
 
         return system_singlepoint(

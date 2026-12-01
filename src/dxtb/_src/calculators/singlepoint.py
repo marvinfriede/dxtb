@@ -329,7 +329,7 @@ def singlepoint(
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Result:
-    """Evaluate one 1D ``System`` with eager convergence diagnostics."""
+    """Evaluate one 1D ``System`` and raise or warn on SCF failures."""
     norm = _validate_inputs(system, positions, chrg, spin, field, field_grad)
     return _singlepoint_core(system, positions, *norm, eager=True)
 
@@ -342,6 +342,6 @@ def system_singlepoint(
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Result:
-    """Evaluate one 1D ``System`` with fixed-trip transform-safe semantics."""
+    """Evaluate one 1D ``System``, reporting SCF failures only in the result."""
     norm = _validate_inputs(system, positions, chrg, spin, field, field_grad)
     return _singlepoint_core(system, positions, *norm, eager=False)
