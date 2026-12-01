@@ -42,7 +42,6 @@ from dxtb._src.integral.evaluation import IntegralSetup, evaluate_integrals
 from dxtb._src.scf.data import InteractionEntry
 from dxtb._src.timing import timer
 from dxtb._src.typing import Any, Tensor
-from dxtb._src.utils.tensors import normalize_device
 from dxtb._src.xtb.h0 import H0Setup, build_hcore
 
 __all__ = [
@@ -145,16 +144,17 @@ def _call_scalar(name: str, val: Scalar, pos: Tensor) -> Tensor:
     if isinstance(val, Tensor):
         if val.dtype is torch.bool or val.is_complex():
             raise TypeError(f"{name} must be a real numeric tensor.")
-        if normalize_device(val.device) != normalize_device(pos.device):
+        if val.device != pos.device:
             raise DeviceError(
                 f"Device mismatch for {name}: '{val.device}' vs '{pos.device}'."
             )
-        if val.dtype != pos.dtype:
+        if val.is_floating_point() and val.dtype != pos.dtype:
             raise DtypeError(
                 f"Dtype mismatch for {name}: '{val.dtype}' vs '{pos.dtype}'."
             )
         if val.ndim == 0 or val.shape == (1,):
-            return val.reshape(1)
+            t = val if val.dtype == pos.dtype else val.to(dtype=pos.dtype)
+            return t.reshape(1)
         raise ValueError(
             f"Core singlepoint expects {name} to be a scalar or a one-element tensor."
         )
@@ -174,7 +174,7 @@ def _call_tensor(
         raise ValueError(
             f"{name} must have shape {shp}, got {tuple(val.shape)}."
         )
-    if normalize_device(val.device) != normalize_device(pos.device):
+    if val.device != pos.device:
         raise DeviceError(
             f"Device mismatch for {name}: '{val.device}' vs '{pos.device}'."
         )
@@ -202,7 +202,7 @@ def _validate_inputs(
         raise ValueError(
             "Core singlepoint expects positions with shape (nat, 3)."
         )
-    if normalize_device(pos.device) != normalize_device(sys.device):
+    if pos.device != sys.device:
         raise DeviceError(
             f"Device mismatch: System '{sys.device}', positions '{pos.device}'."
         )
@@ -215,12 +215,22 @@ def _validate_inputs(
     ft, fgt = _call_tensor("field", f, pos, (3,)), _call_tensor(
         "field_grad", fg, pos, (3, 3)
     )
-    if ft is not None and sys.config.ints.level < labels.INTLEVEL_DIPOLE:
-        raise RuntimeError("An electric field requires dipole integrals.")
-    if fgt is not None and sys.config.ints.level < labels.INTLEVEL_QUADRUPOLE:
-        raise RuntimeError(
-            "An electric field gradient requires quadrupole integrals."
-        )
+    if ft is not None:
+        if sys.config.ints.level < labels.INTLEVEL_DIPOLE:
+            raise RuntimeError("An electric field requires dipole integrals.")
+        if any(t.label == LABEL_EFIELD for t in sys.interaction_terms):
+            raise ValueError(
+                f"Explicit field= conflicts with '{LABEL_EFIELD}'."
+            )
+    if fgt is not None:
+        if sys.config.ints.level < labels.INTLEVEL_QUADRUPOLE:
+            raise RuntimeError(
+                "An electric field gradient requires quadrupole integrals."
+            )
+        if any(t.label == LABEL_EFIELD_GRAD for t in sys.interaction_terms):
+            raise ValueError(
+                f"Explicit field_grad= conflicts with '{LABEL_EFIELD_GRAD}'."
+            )
     return c, s, ft, fgt
 
 

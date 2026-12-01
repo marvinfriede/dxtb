@@ -229,12 +229,17 @@ def test_repeated_compositions_share_one_setup_per_composition(
     assert systems[1] is systems[4]
     assert systems[0] is not systems[1]
 
-    # Subsequent evaluations and dtype conversions do not re-run Model.setup.
+    # Subsequent evaluations reuse cached setups without re-running Model.setup.
     calls.clear()
     _ = calc.singlepoint(_packed_positions(compositions, range(5)))
-    calc.type(torch.float32)
-    calc.type(DTYPE)
     assert calls == []
+
+    # Dtype conversion rebuilds once per unique composition (not per lane).
+    calc.type(torch.float32)
+    assert sorted(calls) == sorted([H2O, CH4])
+    systems_f32 = calc.plan.lane_systems
+    assert systems_f32[0] is systems_f32[2] is systems_f32[3]
+    assert systems_f32[1] is systems_f32[4]
 
 
 def test_plan_groups_keep_heterogeneous_source_order() -> None:
@@ -670,10 +675,10 @@ def test_valid_non_vmap_systems_are_evaluated_independently() -> None:
             )
 
 
-def test_invalid_configuration_raises_instead_of_falling_back() -> None:
-    """Configuration errors are not hidden by the independent route."""
+def test_invalid_configuration_raises_under_vmap() -> None:
+    """Invalid SCF configs raise the same error under vmap as serially."""
     calc = _calculator((H2O, H2O), fermi_maxiter=-1)
-    assert not calc.plan.groups[0].use_vmap
+    assert calc.plan.groups[0].use_vmap
     with pytest.raises(ValueError, match="Fermi maxiter"):
         calc.singlepoint(_packed_positions((H2O, H2O), (0, 1)))
 

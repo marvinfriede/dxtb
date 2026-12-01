@@ -110,7 +110,6 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
     """Underlying stateless xTB :class:`Model` definition."""
 
     _plan: BatchPlan
-    _canonical_plan: BatchPlan
     _plan_sig: tuple[Any, ...]
     _ncalcs: int
 
@@ -119,7 +118,6 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
         "opts",
         "model",
         "_plan",
-        "_canonical_plan",
         "_plan_sig",
         "_ncalcs",
     ]
@@ -211,7 +209,7 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
         with init_ctx:
             if numbers.is_inference():
                 numbers = numbers.clone()
-            dev = normalize_device(numbers.device if device is None else device)
+            dev = numbers.device if device is None else normalize_device(device)
             par_mod = as_param_module(par, device=dev, dtype=dtype)
             super().__init__(dev, dtype or par_mod.dtype)
 
@@ -234,19 +232,8 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
                 interaction=int_tuple,
                 auto_int_level=auto_int_level,
             )
-            canon_dt = (
-                par_mod.dtype if par_mod.dtype == torch.float64 else self.dtype
-            )
-            self._canonical_plan = build_batch_plan(
-                numbers,
-                self.model,
-                batch_mode=batch_mode,
-                dd={"device": self.device, "dtype": canon_dt},
-            )
-            self._plan = (
-                self._canonical_plan
-                if canon_dt == self.dtype
-                else self._canonical_plan.to(dtype=self.dtype)
+            self._plan = build_batch_plan(
+                numbers, self.model, batch_mode=batch_mode, dd=self.dd
             )
             self._plan_sig = self._param_sig()
             self.numbers = self._plan.numbers
@@ -292,30 +279,16 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
         """Read-only :class:`InteractionList` view of configured interaction terms."""
         return self._plan.groups[0].system.interactions
 
-    def _refresh_canonical_plan(self) -> None:
-        canon_dt = (
-            self.model.par.dtype
-            if self.model.par.dtype == torch.float64
-            else self._canonical_plan.groups[0].system.dtype
-        )
-        self._canonical_plan = self._canonical_plan.with_live_parameters(
-            self.model, {"device": self.device, "dtype": canon_dt}
-        )
-        self._plan = (
-            self._canonical_plan
-            if canon_dt == self.dtype
-            else self._canonical_plan.to(dtype=self.dtype)
-        )
+    def _refresh_plan(self) -> None:
+        self._plan = self._plan.rebuild(self.model, self.dd)
         self._plan_sig = self._param_sig()
 
     def _active_plan(self) -> BatchPlan:
         """Return ``self._plan`` or refresh when ``model`` / ``par`` changes."""
         if torch.is_grad_enabled() and self.model.par.has_grad_parameters():
-            return self._canonical_plan.with_live_parameters(
-                self.model, self.dd
-            )
+            return self._plan.rebuild(self.model, self.dd)
         if self._param_sig() != self._plan_sig:
-            self._refresh_canonical_plan()
+            self._refresh_plan()
         return self._plan
 
     @abstractmethod
@@ -414,15 +387,8 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
             raise DtypeError(
                 f"Only '{self.allowed_dtypes}' allowed (got '{dtype}')."
             )
-        if self._param_sig() != self._plan_sig:
-            self._refresh_canonical_plan()
-        canon_dt = self._canonical_plan.groups[0].system.dtype
-        self._plan = (
-            self._canonical_plan
-            if dtype == canon_dt
-            else self._canonical_plan.to(dtype=dtype)
-        )
         self.override_dtype(dtype)
+        self._refresh_plan()
         return self
 
     @override
@@ -447,20 +413,11 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
                 f"Only '{self.allowed_dtypes}' allowed (got '{dt}')."
             )
 
-        if self._param_sig() != self._plan_sig:
-            self._refresh_canonical_plan()
         obj = self.__class__.__new__(self.__class__)
         obj.override_device(dev)
         obj.override_dtype(dt)
         obj.model = self.model
-        canon = (
-            self._canonical_plan
-            if dev == self.device
-            else self._canonical_plan.to(device=dev)
-        )
-        obj._canonical_plan = canon
-        canon_dt = canon.groups[0].system.dtype
-        obj._plan = canon if dt == canon_dt else canon.to(dtype=dt)
+        obj._plan = self._plan.rebuild(self.model, obj.dd)
         obj.numbers = obj._plan.numbers
         obj.opts = self.opts
         obj._ncalcs = self._ncalcs

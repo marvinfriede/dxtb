@@ -23,6 +23,7 @@ import torch
 from dxtb import IndexHelper
 from dxtb._src.constants import labels
 from dxtb._src.typing import Tensor
+from dxtb._src.utils.tensors import disable_functorch, unwrap_functorch_tensor
 
 __all__ = ["get_guess"]
 
@@ -105,9 +106,16 @@ def spread_charges_atomic_to_orbital(
         zero,
     )
     tot_old, tot_new = charges.sum(-1), orb_charges.sum(-1)
-    if validate and torch.any(torch.abs(tot_new - tot_old) > torch.sqrt(eps)):
-        raise RuntimeError(
-            "Total charge changed during spreading from atomic to orbital "
-            f"charges ({tot_old:.6f} -> {tot_new:.6f})."
-        )
+    if validate:
+        bad = torch.abs(tot_new - tot_old) > torch.sqrt(eps)
+        raw_bad = unwrap_functorch_tensor(bad, allow_vmap=True)
+        if raw_bad is not None and raw_bad.device.type != "meta":
+            with disable_functorch():
+                if bool(raw_bad.any()):
+                    ro = unwrap_functorch_tensor(tot_old, allow_vmap=True)
+                    rn = unwrap_functorch_tensor(tot_new, allow_vmap=True)
+                    raise RuntimeError(
+                        "Total charge changed during spreading from atomic to "
+                        f"orbital charges ({ro} -> {rn})."
+                    )
     return orb_charges

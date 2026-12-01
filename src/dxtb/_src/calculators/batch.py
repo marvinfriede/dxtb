@@ -14,7 +14,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Precomputed ``BatchPlan``, boundary input normalization, and ``vmap`` dispatch."""
+"""Precomputed ``BatchPlan`` and unified 1D / conformer / padded-batch dispatch."""
 
 from __future__ import annotations
 
@@ -25,50 +25,33 @@ from typing import Any, TypeVar
 
 import torch
 import torch.nn.functional as F
-from tad_mctc.exceptions import DeviceError, DtypeError, StructureError
+from tad_mctc.exceptions import DeviceError, StructureError
 from torch.utils import _pytree as pytree
 
-from dxtb import OutputHandler, labels
+from dxtb import labels
 from dxtb._src.calculators.model import Model, System
 from dxtb._src.calculators.result import Charges, Potential, Result
-from dxtb._src.calculators.singlepoint import Scalar, _singlepoint_core
-from dxtb._src.components.interactions.field.efield import LABEL_EFIELD
-from dxtb._src.components.interactions.field.efieldgrad import LABEL_EFIELD_GRAD
+from dxtb._src.calculators.singlepoint import Scalar
 from dxtb._src.constants import defaults
-from dxtb._src.scf.iterator import get_refocc, reference_electron_count
 from dxtb._src.typing import DD, Tensor
-from dxtb._src.typing.exceptions import (
-    SCFConvergenceError,
-    SCFConvergenceWarning,
-)
-from dxtb._src.utils.tensors import normalize_device, unwrap_functorch_tensor
-from dxtb._src.wavefunction.filling import spin_electron_violations
+from dxtb._src.utils.tensors import normalize_device
 
 __all__ = [
     "BatchPlan",
     "LaneGroup",
     "build_batch_plan",
-    "evaluate_batch_plan",
-    "evaluate_batch_singlepoint",
-    "normalize_batch_inputs",
+    "evaluate_batch",
     "pack_lane_results",
     "pad_atom_axes",
 ]
 
 _T = TypeVar("_T")
-_sp_fixed = partial(_singlepoint_core, eager=False)
-_sp_eager = partial(_singlepoint_core, eager=True)
 
 
 def _is_vmap_eligible(sys: System) -> bool:
     """Return whether ``sys`` can evaluate homogeneous lanes under ``vmap``."""
-    c = sys.config.scf
-    # Implicit SCF with maxiter == 0 raises immediately and is handled serially.
-    imp0 = (
-        c.requires_iterations
-        and c.differentiation.value == "implicit"
-        and c.maxiter == 0
-    )
+    # Invalid SCF settings need no check here: `scf.solve` raises the same
+    # error under `vmap` as in serial evaluation.
     terms = (*sys.classical_terms, *sys.interaction_terms)
     comps_ok = all(getattr(t.component, "vmap_compatible", True) for t in terms)
     return (
@@ -78,10 +61,6 @@ def _is_vmap_eligible(sys: System) -> bool:
         and sys.h0_setup is not None
         and sys.config.ints.level >= labels.INTLEVEL_HCORE
         and sys.integral_setup.driver_type == labels.INTDRIVER_PYTORCH
-        and c.maxiter >= 0
-        and c.fermi.etemp >= 0.0
-        and c.fermi.maxiter >= 0
-        and not imp0
     )
 
 
@@ -97,24 +76,6 @@ class LaneGroup:
     @property
     def nat(self) -> int:
         return int(self.system.numbers.shape[0])
-
-    @cached_property
-    def ref_nel(self) -> Tensor:
-        assert self.system.h0_setup is not None
-        return reference_electron_count(
-            self.system.h0_setup.refocc, self.system.ihelp
-        ).reshape(())
-
-    def to(
-        self,
-        device: torch.device | str | None = None,
-        dtype: torch.dtype | None = None,
-    ) -> LaneGroup:
-        sys = self.system.to(device=device, dtype=dtype)
-        idx = self.index_tensor.to(device=sys.device)
-        if sys is self.system and idx is self.index_tensor:
-            return self
-        return replace(self, system=sys, index_tensor=idx)
 
 
 @dataclass(frozen=True)
@@ -146,40 +107,18 @@ class BatchPlan:
                 out[li] = g.system
         return tuple(s for s in out if s is not None)
 
-    def to(
-        self,
-        device: torch.device | str | None = None,
-        dtype: torch.dtype | None = None,
-    ) -> BatchPlan:
-        gs = tuple(g.to(device=device, dtype=dtype) for g in self.groups)
-        nums = self.numbers.to(device=gs[0].system.device)
-        if nums is self.numbers and all(
-            ng is og for ng, og in zip(gs, self.groups)
-        ):
-            return self
-        return BatchPlan(nums, self.batch_mode, gs, self.nats)
-
-    def with_live_parameters(self, model: Model, dd: DD) -> BatchPlan:
-        """Rebuild group setups when ``model`` parameters change or track grad."""
-        # Build H0/CGTO setups at model.par's dtype first (e.g. float64) before
-        # casting to a lower calculator precision such as float32.
-        sdev = normalize_device(model.par.device)
-        sdd: DD = {"device": sdev, "dtype": model.par.dtype}
-        tdev = normalize_device(dd.get("device") or model.par.device)
-        tdt = dd.get("dtype") or model.par.dtype
+    def rebuild(self, model: Model, dd: DD) -> BatchPlan:
+        """Set up all groups again from ``model`` on ``dd``."""
+        dev = dd.get("device") or model.par.device
         gs = tuple(
-            replace(g, system=model.setup(g.system.numbers.to(sdev), dd=sdd))
+            replace(
+                g,
+                system=model.setup(g.system.numbers.to(dev), dd=dd),
+                index_tensor=g.index_tensor.to(dev),
+            )
             for g in self.groups
         )
-        plan = BatchPlan(self.numbers, self.batch_mode, gs, self.nats)
-        if (
-            tdev == sdev
-            and tdt == model.par.dtype
-            and normalize_device(self.numbers.device) == tdev
-            and all(normalize_device(g.index_tensor.device) == tdev for g in gs)
-        ):
-            return plan
-        return plan.to(device=tdev, dtype=tdt)
+        return BatchPlan(self.numbers.to(dev), self.batch_mode, gs, self.nats)
 
 
 def build_batch_plan(
@@ -211,9 +150,10 @@ def build_batch_plan(
         raise TypeError("Atomic numbers must have an integer dtype.")
 
     dd = dd or {}
-    dev = normalize_device(dd.get("device") or model.par.device)
+    raw_dev = dd.get("device")
+    dev = model.par.device if raw_dev is None else normalize_device(raw_dev)
     rdd: DD = {"device": dev, "dtype": dd.get("dtype") or model.par.dtype}
-    if normalize_device(numbers.device) != dev:
+    if numbers.device != dev:
         raise ValueError("All input tensors must be on the same device")
 
     mode = 1 if batch_mode is None else batch_mode
@@ -270,180 +210,49 @@ def build_batch_plan(
     return BatchPlan(numbers.clone(), mode, tuple(groups), tuple(nats))
 
 
-def _check_dd(
-    name: str,
-    val: Tensor,
-    dev: torch.device,
-    dt: torch.dtype,
-    *,
-    allow_int: bool,
-) -> None:
-    if val.dtype is torch.bool or val.is_complex():
-        raise TypeError(f"{name} must be a real numeric tensor.")
-    if normalize_device(val.device) != normalize_device(dev):
-        raise DeviceError(
-            f"Device mismatch: expected '{dev}', got '{val.device}' for {name}."
-        )
-    if (val.is_floating_point() or not allow_int) and val.dtype != dt:
-        raise DtypeError(
-            f"Dtype mismatch: expected '{dt}', got '{val.dtype}' for {name}."
-        )
-
-
-def _norm_scalar(
-    name: str, val: Any, B: int, bat: bool, dev: torch.device, dt: torch.dtype
-) -> Tensor:
-    if isinstance(val, (list, tuple, bool)) or not isinstance(
-        val, (int, float, Tensor)
-    ):
-        raise TypeError(
-            f"{name} must be a Tensor or Python number, not {type(val).__name__}."
-        )
-    if isinstance(val, (int, float)):
-        return torch.full((B, 1), float(val), device=dev, dtype=dt)
-    _check_dd(name, val, dev, dt, allow_int=True)
-    t = val if val.dtype == dt else val.to(dtype=dt)
-    if not bat:
-        if t.ndim == 0 or t.shape == (1,):
-            return t.reshape(1, 1)
-        raise ValueError(
-            f"{name} must be scalar or shape (1,), got {tuple(val.shape)}."
-        )
-    if t.ndim == 0 or t.shape in ((1,), (1, 1)):
-        return t.reshape(1, 1).expand(B, 1)
-    if t.shape in ((B,), (B, 1)):
-        return t.reshape(B, 1)
-    raise ValueError(
-        f"Batched {name} shape {tuple(val.shape)} incompatible with length {B}."
-    )
-
-
-def _norm_field(
+def _batch_arg(
     name: str,
     val: Any,
-    shp: tuple[int, ...],
     B: int,
-    bat: bool,
     dev: torch.device,
-    dt: torch.dtype,
-) -> Tensor | None:
+    shp: tuple[int, ...] | None = None,
+) -> tuple[Any, bool]:
+    """Classify one batched perturbation as shared (``False``) or per-lane (``True``)."""
     if val is None:
-        return None
-    if isinstance(val, (list, tuple)) or not isinstance(val, Tensor):
+        return None, False
+    if shp is None:
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return val, False
+        if not isinstance(val, Tensor):
+            raise TypeError(
+                f"{name} must be a Tensor or Python number, not {type(val).__name__}."
+            )
+        if val.device != dev:
+            raise DeviceError(
+                f"Device mismatch: expected '{dev}', got '{val.device}' for {name}."
+            )
+        if val.ndim == 0 or val.shape in ((1,), (1, 1)):
+            return val.reshape(1), False
+        if val.shape in ((B,), (B, 1)):
+            return val.reshape(B, 1), True
+        raise ValueError(
+            f"Batched {name} shape {tuple(val.shape)} incompatible with length {B}."
+        )
+    if not isinstance(val, Tensor):
         raise TypeError(
             f"{name} must be a Tensor or None, not {type(val).__name__}."
         )
-    _check_dd(name, val, dev, dt, allow_int=False)
-    if not bat:
-        if val.shape != shp:
-            raise ValueError(
-                f"{name} must have shape {shp}, got {tuple(val.shape)}."
-            )
-        return val.unsqueeze(0)
+    if val.device != dev:
+        raise DeviceError(
+            f"Device mismatch: expected '{dev}', got '{val.device}' for {name}."
+        )
     if val.shape == shp:
-        return val.unsqueeze(0).expand(B, *shp)
+        return val, False
     if val.shape == (B, *shp):
-        return val
+        return val, True
     raise ValueError(
         f"{name} must have shape {shp} or {(B, *shp)}, got {tuple(val.shape)}."
     )
-
-
-def _mapped_nel(grp: LaneGroup, rc: Tensor) -> Tensor:
-    return grp.ref_nel - rc.index_select(0, grp.index_tensor).reshape(-1)
-
-
-def _validate_mapped_spin(grp: LaneGroup, cb: Tensor, sb: Tensor) -> None:
-    """Validate spin/electron parity outside ``vmap`` (where host reads fail)."""
-    rc = unwrap_functorch_tensor(cb, allow_vmap=False)
-    rs = unwrap_functorch_tensor(sb, allow_vmap=False)
-    if rc is None or rs is None or rc.device.type == "meta":
-        return
-    sys = grp.system
-    assert sys.h0_setup is not None
-    with torch.no_grad():
-        nel = _mapped_nel(grp, rc)
-        tm, par = spin_electron_violations(
-            nel, rs.index_select(0, grp.index_tensor).reshape(-1).to(nel.dtype)
-        )
-        bad_mask = tm | par
-        if not bool(bad_mask.any()):
-            return
-        bad = bad_mask.tolist()
-    for lid, is_bad in zip(grp.lane_indices, bad):
-        if is_bad:
-            get_refocc(
-                sys.h0_setup.refocc,
-                rc[lid].reshape(1),
-                rs[lid].reshape(1),
-                sys.ihelp,
-                validate_spin=True,
-            )
-
-
-def normalize_batch_inputs(
-    plan: BatchPlan,
-    positions: Tensor,
-    chrg: Scalar = defaults.CHRG,
-    spin: Scalar | None = defaults.SPIN,
-    field: Tensor | None = None,
-    field_grad: Tensor | None = None,
-) -> tuple[Tensor, Tensor, Tensor | None, Tensor | None, Tensor | None]:
-    """Validate and normalize ``positions`` and perturbations once at the boundary."""
-    if not isinstance(positions, Tensor):
-        raise TypeError("positions must be a torch.Tensor.")
-    sys0 = plan.groups[0].system
-    dev, dt = sys0.device, sys0.dtype
-    _check_dd("positions", positions, dev, dt, allow_int=False)
-    exp = (
-        (plan.batch_size, plan.max_nat, 3)
-        if plan.is_batched
-        else (plan.max_nat, 3)
-    )
-    if positions.shape != exp:
-        raise ValueError(
-            f"positions shape {tuple(positions.shape)} != expected {exp}."
-        )
-
-    B, bat = plan.batch_size, plan.is_batched
-    pb = positions if bat else positions.unsqueeze(0)
-    cb = _norm_scalar("charge", chrg, B, bat, dev, dt)
-    sb = None if spin is None else _norm_scalar("spin", spin, B, bat, dev, dt)
-    fb = _norm_field("field", field, (3,), B, bat, dev, dt)
-    fgb = _norm_field("field_grad", field_grad, (3, 3), B, bat, dev, dt)
-
-    # All groups in a BatchPlan share one Model, so integral level and
-    # interaction labels are identical across groups.
-    lvl = sys0.config.ints.level
-    lbls = {t.label for t in sys0.interaction_terms}
-    if fb is not None:
-        if lvl < labels.INTLEVEL_DIPOLE:
-            raise RuntimeError("An electric field requires dipole integrals.")
-        if LABEL_EFIELD in lbls:
-            raise ValueError(
-                f"Explicit field= conflicts with '{LABEL_EFIELD}'."
-            )
-    if fgb is not None:
-        if lvl < labels.INTLEVEL_QUADRUPOLE:
-            raise RuntimeError(
-                "An electric field gradient requires quadrupole integrals."
-            )
-        if LABEL_EFIELD_GRAD in lbls:
-            raise ValueError(
-                f"Explicit field_grad= conflicts with '{LABEL_EFIELD_GRAD}'."
-            )
-
-    if sb is not None:
-        for grp in plan.groups:
-            if grp.use_vmap:
-                _validate_mapped_spin(grp, cb, sb)
-    return pb, cb, sb, fb, fgb
-
-
-def _idx(t: Tensor | None, idx: Tensor | int) -> Tensor | None:
-    if t is None:
-        return None
-    return t.index_select(0, idx) if isinstance(idx, Tensor) else t[idx]
 
 
 def _take_lane(mapped: Any, k: int) -> Any:
@@ -459,76 +268,80 @@ def _take_lane(mapped: Any, k: int) -> Any:
 def _vmap_group(
     grp: LaneGroup,
     kernel: Callable[..., _T],
-    pb: Tensor,
-    cb: Tensor,
-    sb: Tensor | None,
-    fb: Tensor | None,
-    fgb: Tensor | None,
+    pos: Tensor,
+    args: tuple[tuple[Any, bool], ...],
     *,
     direct: bool = False,
 ) -> _T:
     """Evaluate ``kernel(system, ...)`` across ``grp`` under ``torch.func.vmap``."""
     if direct:
-        gp, gc, gs, gf, gfg = pb, cb, sb, fb, fgb
+        gp = pos
+        gargs = tuple(v for v, _ in args)
     else:
         it = grp.index_tensor
-        gp = pb.index_select(0, it)[:, : grp.nat, :]
-        gc = cb.index_select(0, it)
-        gs, gf, gfg = _idx(sb, it), _idx(fb, it), _idx(fgb, it)
-    dims = (
-        0,
-        0,
-        None if gs is None else 0,
-        None if gf is None else 0,
-        None if gfg is None else 0,
+        gp = pos.index_select(0, it)[:, : grp.nat, :]
+        gargs = tuple(v.index_select(0, it) if bat else v for v, bat in args)
+    dims = (0, *(0 if bat else None for _, bat in args))
+    return torch.func.vmap(partial(kernel, grp.system), in_dims=dims)(
+        gp, *gargs
     )
-    bound = partial(kernel, grp.system)
-    return torch.func.vmap(bound, in_dims=dims)(gp, gc, gs, gf, gfg)
 
 
-def _run_batch(
+def evaluate_batch(
     plan: BatchPlan,
-    mapped_fn: Callable[..., _T],
-    serial_fn: Callable[..., _T],
-    pack_fn: Callable[[list[_T], int], _T],
-    pb: Tensor,
-    cb: Tensor,
-    sb: Tensor | None,
-    fb: Tensor | None,
-    fgb: Tensor | None,
+    kernel: Callable[..., _T],
+    positions: Tensor,
+    chrg: Scalar = defaults.CHRG,
+    spin: Scalar | None = defaults.SPIN,
+    field: Tensor | None = None,
+    field_grad: Tensor | None = None,
     *,
-    on_mapped: Callable[[LaneGroup, _T], None] | None = None,
+    pack: Callable[[list[_T], int], _T] | None = None,
+    atom_axes: tuple[int, ...] = (),
 ) -> _T:
+    """Evaluate ``kernel(system, ...)`` over 1D, homogeneous, or padded 2D batches."""
     g0 = plan.groups[0]
     if not plan.is_batched:
-        return serial_fn(
-            g0.system, pb[0], cb[0], _idx(sb, 0), _idx(fb, 0), _idx(fgb, 0)
-        )
-    if len(plan.groups) == 1 and g0.use_vmap and g0.nat == plan.max_nat:
-        out = _vmap_group(g0, mapped_fn, pb, cb, sb, fb, fgb, direct=True)
-        if on_mapped is not None:
-            on_mapped(g0, out)
-        return out
+        return kernel(g0.system, positions, chrg, spin, field, field_grad)
 
-    by_lane: list[_T | None] = [None] * plan.batch_size
+    B, dev = plan.batch_size, g0.system.device
+    if not isinstance(positions, Tensor):
+        raise TypeError("positions must be a torch.Tensor.")
+    if positions.device != dev:
+        raise DeviceError(
+            f"Device mismatch: expected '{dev}', got '{positions.device}' for positions."
+        )
+    if positions.shape != (B, plan.max_nat, 3):
+        raise ValueError(
+            f"positions shape {tuple(positions.shape)} != expected {(B, plan.max_nat, 3)}."
+        )
+    args = (
+        _batch_arg("charge", chrg, B, dev),
+        _batch_arg("spin", spin, B, dev),
+        _batch_arg("field", field, B, dev, (3,)),
+        _batch_arg("field_grad", field_grad, B, dev, (3, 3)),
+    )
+
+    if len(plan.groups) == 1 and g0.use_vmap and g0.nat == plan.max_nat:
+        return _vmap_group(g0, kernel, positions, args, direct=True)
+
+    by_lane: list[_T | None] = [None] * B
     for grp in plan.groups:
         if grp.use_vmap:
-            grouped = _vmap_group(grp, mapped_fn, pb, cb, sb, fb, fgb)
-            if on_mapped is not None:
-                on_mapped(grp, grouped)
+            grouped = _vmap_group(grp, kernel, positions, args)
             for k, li in enumerate(grp.lane_indices):
                 by_lane[li] = _take_lane(grouped, k)
         else:
             nat = grp.nat
             for li in grp.lane_indices:
-                by_lane[li] = serial_fn(
-                    grp.system,
-                    pb[li, :nat],
-                    cb[li],
-                    _idx(sb, li),
-                    _idx(fb, li),
-                    _idx(fgb, li),
-                )
+                largs = tuple(v[li] if bat else v for v, bat in args)
+                by_lane[li] = kernel(grp.system, positions[li, :nat], *largs)
+
+    pack_fn = (
+        pack
+        if pack is not None
+        else partial(pad_atom_axes, atom_axes=atom_axes)
+    )
     return pack_fn([x for x in by_lane if x is not None], plan.max_nat)
 
 
@@ -549,22 +362,6 @@ def pad_atom_axes(
         ]
         out.append(F.pad(t, spec) if any(spec) else t)
     return torch.stack(out, dim=0)
-
-
-def evaluate_batch_plan(
-    plan: BatchPlan,
-    kernel: Callable[..., Tensor],
-    pb: Tensor,
-    cb: Tensor,
-    sb: Tensor | None,
-    fb: Tensor | None,
-    fgb: Tensor | None,
-    *,
-    atom_axes: tuple[int, ...] = (),
-) -> Tensor:
-    """Evaluate a tensor-returning ``kernel`` over ``plan`` and right-pad to ``max_nat``."""
-    pack = partial(pad_atom_axes, atom_axes=atom_axes)
-    return _run_batch(plan, kernel, kernel, pack, pb, cb, sb, fb, fgb)
 
 
 def _pad_to(
@@ -656,61 +453,3 @@ def pack_lane_results(
     ch = _pack_multipole(Charges, [r.charges for r in results], mao, mat)
     pt = _pack_multipole(Potential, [r.potential for r in results], mao, mat)
     return Result(classical=cls_p, charges=ch, potential=pt, **pad)  # type: ignore[arg-type]
-
-
-def _check_mapped_capacity(grp: LaneGroup, cb: Tensor) -> None:
-    """Ensure mapped singlepoint rejects excess electrons like eager serial SCF."""
-    rc = unwrap_functorch_tensor(cb, allow_vmap=False)
-    if rc is None or rc.device.type == "meta":
-        return
-    with torch.no_grad():
-        if bool((_mapped_nel(grp, rc) > 2.0 * grp.system.ihelp.nao).any()):
-            raise ValueError(
-                "Number of electrons exceeds the number of orbitals."
-            )
-
-
-def _enforce_mapped_convergence(grp: LaneGroup, res: Result) -> None:
-    cfg = grp.system.config.scf
-    if res.converged is None or not cfg.requires_iterations or cfg.maxiter == 0:
-        return
-    raw = unwrap_functorch_tensor(res.converged, allow_vmap=False)
-    if raw is None or raw.device.type == "meta" or bool(raw.all()):
-        return
-    for k, bad in enumerate((~raw).reshape(-1).tolist()):
-        if not bad:
-            continue
-        lid = grp.lane_indices[k]
-        msg = (
-            f"SCF did not converge after {cfg.maxiter} iterations "
-            f"(mixer={cfg.mixer_name}, lane={lid})."
-        )
-        if cfg.force_convergence:
-            raise SCFConvergenceError(msg)
-        OutputHandler.warn(msg, SCFConvergenceWarning)
-
-
-def evaluate_batch_singlepoint(
-    plan: BatchPlan,
-    pb: Tensor,
-    cb: Tensor,
-    sb: Tensor | None,
-    fb: Tensor | None,
-    fgb: Tensor | None,
-) -> Result:
-    """Evaluate singlepoint over ``plan`` and return a 1D or right-padded ``Result``."""
-    for grp in plan.groups:
-        if grp.use_vmap:
-            _check_mapped_capacity(grp, cb)
-    return _run_batch(
-        plan,
-        _sp_fixed,
-        _sp_eager,
-        pack_lane_results,
-        pb,
-        cb,
-        sb,
-        fb,
-        fgb,
-        on_mapped=_enforce_mapped_convergence,
-    )

@@ -30,10 +30,7 @@ from collections.abc import Callable
 import torch
 
 from dxtb import OutputHandler, timer
-from dxtb._src.calculators.batch import (
-    evaluate_batch_plan,
-    normalize_batch_inputs,
-)
+from dxtb._src.calculators.batch import evaluate_batch
 from dxtb._src.calculators.properties import functional as _fn
 from dxtb._src.constants import defaults
 from dxtb._src.typing import Any, Tensor
@@ -100,10 +97,9 @@ class AutogradCalculator(EnergyCalculator):
         try:
             with ctx:
                 plan = self._active_plan()
-                norm = normalize_batch_inputs(
-                    plan, pos, chrg, spin, field, fgrad
+                out = evaluate_batch(
+                    plan, kernel, pos, chrg, spin, field, fgrad, atom_axes=axes
                 )
-                out = evaluate_batch_plan(plan, kernel, *norm, atom_axes=axes)
         finally:
             timer.cuda_sync = old
         self._ncalcs += 1

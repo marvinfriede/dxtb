@@ -162,9 +162,10 @@ class System(Node):
 
     def _validate(self) -> None:
         super()._validate()
-        if self.integral_setup is not None and normalize_device(
-            self.integral_setup.logical_device
-        ) != normalize_device(self.numbers.device):
+        if (
+            self.integral_setup is not None
+            and self.integral_setup.logical_device != self.numbers.device
+        ):
             raise RuntimeError(
                 "System and IntegralSetup are on different devices."
             )
@@ -432,30 +433,46 @@ class Model:
         batch_mode: int | None = None,
         dd: DD | None = None,
     ) -> System:
-        """Set up an immutable 1D single-molecule :class:`System` for ``numbers``."""
+        """
+        Set up an immutable 1D single-molecule :class:`System` for ``numbers``.
+
+        The setup is built at the higher precision of the parameters and
+        ``dd["dtype"]`` and then cast to ``dd["dtype"]``. Float64 parameters
+        therefore give the same float32 :class:`System` as a float64 setup
+        converted with :meth:`System.to`.
+        """
         par, config = self.par, self.config
         _check_numbers(numbers, batch_mode, config.max_element)
 
         dd = dd or {}
+        raw_dev = dd.get("device")
         rdd: DD = {
-            "device": normalize_device(dd.get("device") or par.device),
+            "device": (
+                par.device if raw_dev is None else normalize_device(raw_dev)
+            ),
             "dtype": dd.get("dtype") or par.dtype,
         }
-        if normalize_device(numbers.device) != rdd["device"]:
+        if numbers.device != rdd["device"]:
             raise ValueError("All input tensors must be on the same device")
+        # Build at the higher precision first (e.g. float64 H0/CGTO setups for
+        # a float32 System), then cast at the end.
+        bdd: DD = {
+            "device": rdd["device"],
+            "dtype": torch.promote_types(par.dtype, rdd["dtype"]),
+        }
 
         numbers = numbers.clone()
         ihelp = IndexHelper.from_numbers(numbers, par, batch_mode=0)
 
         OutputHandler.write_stdout_nf(" - Interactions      ... ", v=4)
         builtin_cls, builtin_int = assemble_xtb_components(
-            numbers, par, exclude=set(config.exclude), dd=rdd
+            numbers, par, exclude=set(config.exclude), dd=bdd
         )
         # A component passed twice is kept once; remove repeats before the
         # conversion creates distinct objects.
         interactions = InteractionList(
             *builtin_int,
-            *(c.to(**rdd) for c in dict.fromkeys(self.interaction)),
+            *(c.to(**bdd) for c in dict.fromkeys(self.interaction)),
         ).components
 
         # The integral level is raised (never lowered) to what the method and
@@ -484,10 +501,10 @@ class Model:
         OutputHandler.write_stdout_nf(" - Classicals        ... ", v=4)
         classicals = ClassicalList(
             *builtin_cls,
-            *(c.to(**rdd) for c in dict.fromkeys(self.classical)),
+            *(c.to(**bdd) for c in dict.fromkeys(self.classical)),
         ).components
         cls_terms = tuple(
-            _classical_term(c, numbers, ihelp, rdd) for c in classicals
+            _classical_term(c, numbers, ihelp, bdd) for c in classicals
         )
         OutputHandler.write_stdout("done", v=4)
 
@@ -495,23 +512,26 @@ class Model:
         h0_s: H0Setup | None = None
         int_s: IntegralSetup | None = None
         if config.ints.level >= labels.INTLEVEL_OVERLAP:
-            h0_s = _xtb.setup_h0(numbers, par, ihelp, **rdd)
+            h0_s = _xtb.setup_h0(numbers, par, ihelp, **bdd)
             ikw = {
                 "driver_type": config.ints.driver,
                 "intlevel": config.ints.level,
                 "algorithm": config.ints.algorithm,
-                **rdd,
+                **bdd,
             }
             int_s = setup_integral_evaluation(numbers, par, ihelp, **ikw)
         OutputHandler.write_stdout("done\n", v=4)
 
-        return System(
+        system = System(
             numbers=numbers,
             ihelp=ihelp,
             config=config,
-            _dtype=rdd["dtype"],
+            _dtype=bdd["dtype"],
             integral_setup=int_s,
             h0_setup=h0_s,
             classical_terms=cls_terms,
             interaction_terms=int_terms,
         )
+        if bdd["dtype"] == rdd["dtype"]:
+            return system
+        return system.to(dtype=rdd["dtype"])

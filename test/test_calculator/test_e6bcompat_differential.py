@@ -1267,13 +1267,13 @@ def test_option_ownership_and_side_effects_contract(
         assert (dir_default / fname).exists()
 
     observed_sync: list[bool] = []
-    orig_eval = energy_mod.evaluate_batch_singlepoint
+    orig_eval = energy_mod.evaluate_batch
 
     def spy_eval(*args, **kwargs):
         observed_sync.append(bool(timer.cuda_sync))
         return orig_eval(*args, **kwargs)
 
-    monkeypatch.setattr(energy_mod, "evaluate_batch_singlepoint", spy_eval)
+    monkeypatch.setattr(energy_mod, "evaluate_batch", spy_eval)
     old_sync = timer.cuda_sync
     timer.cuda_sync = False
     try:

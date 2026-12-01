@@ -244,13 +244,10 @@ def _validate_h0_inputs(
     dtype: torch.dtype | None = None,
 ) -> DD:
     """Validate the H0 setup inputs of `method` and resolve the target dd."""
-    target_device = normalize_device(
-        numbers.device if device is None else device
+    target_device = (
+        numbers.device if device is None else normalize_device(device)
     )
-    if (
-        normalize_device(numbers.device) != target_device
-        or normalize_device(ihelp.device) != target_device
-    ):
+    if numbers.device != target_device or ihelp.device != target_device:
         raise ValueError("All input tensors must be on the same device")
     if get_method(par) != method:
         raise ValueError(

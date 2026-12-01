@@ -333,9 +333,11 @@ def test_negative_outer_maxiter_keeps_functional_error_policy() -> None:
     system = Model(
         par=ParamModule(GFN1_XTB, device=DEVICE, dtype=DTYPE), config=config
     ).setup(torch.tensor([1, 1], device=DEVICE))
-    assert not _is_vmap_eligible(system)
+    pos = _positions([1, 1])
     with pytest.raises(ValueError, match="maxiter >= 0"):
-        singlepoint(system, _positions([1, 1]))
+        singlepoint(system, pos)
+    with pytest.raises(ValueError, match="maxiter >= 0"):
+        torch.func.vmap(system.singlepoint)(torch.stack((pos, pos)))
 
 
 def test_classical_only_calculation_retains_separate_route() -> None:

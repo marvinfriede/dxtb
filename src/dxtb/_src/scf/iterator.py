@@ -151,7 +151,7 @@ def _variable_problem(
     raise ValueError(f"Unsupported SCF variable {config.variable!r}.")
 
 
-def _solve_noniterative(inputs: SCFInputs) -> SCFResult:
+def _solve_noniterative(inputs: SCFInputs, *, eager: bool = True) -> SCFResult:
     step = evaluate_hamiltonian(
         inputs.integrals.hcore,
         inputs,
@@ -161,11 +161,12 @@ def _solve_noniterative(inputs: SCFInputs) -> SCFResult:
     conv = torch.ones(b, dtype=torch.bool, device=dev)
     if step.fermi_status is not None:
         raw = unwrap_functorch_tensor(
-            fermi_failure_code(step.fermi_status, like=conv), allow_vmap=False
+            fermi_failure_code(step.fermi_status, like=conv), allow_vmap=eager
         )
-        if raw is not None:
+        if raw is not None and raw.device.type != "meta":
             with disable_functorch():
-                _raise_failure_code(raw)
+                if bool((raw != FERMI_FAILURE_NONE).any()):
+                    _raise_failure_code(raw)
     ch = step.charges
     assert ch.mono is not None
     pot = Potential(
@@ -437,13 +438,7 @@ def solve(
         Eager SCF did not converge and ``config.force_convergence`` is set.
     """
     _check_scf_cfg(config)
-    check_spin = eager or (
-        not config.requires_iterations
-        and unwrap_functorch_tensor(chrg, allow_vmap=False) is not None
-    )
-    n0, occ, nel = get_refocc(
-        refocc, chrg, spin, ihelp, validate_spin=check_spin
-    )
+    n0, occ, nel = get_refocc(refocc, chrg, spin, ihelp, validate_spin=True)
     inputs = setup_scf_inputs(
         numbers, integrals, n0, occ, nel, entries, ihelp, config
     )
@@ -454,7 +449,7 @@ def solve(
                 "Non-self-consistent GFN0 does not support charge-dependent "
                 f"Interaction components (received: {names})."
             )
-        return _solve_noniterative(inputs)
+        return _solve_noniterative(inputs, eager=eager)
     guess = get_guess(
         numbers, positions, chrg, ihelp, config.guess, validate=eager
     )
@@ -473,20 +468,60 @@ def solve(
     res, final_step, first_ff, damp = _solve_scf_with_meta(
         x0, prob, settings, config.converger
     )
-    if bool((first_ff != FERMI_FAILURE_NONE).any()):
-        _raise_failure_code(first_ff)
-    if final_step.fermi_status is not None:
-        _raise_failure_code(
-            fermi_failure_code(final_step.fermi_status, like=res.converged)
+    raw_ff = unwrap_functorch_tensor(first_ff, allow_vmap=True)
+    raw_final_ff = (
+        None
+        if final_step.fermi_status is None
+        else unwrap_functorch_tensor(
+            fermi_failure_code(final_step.fermi_status, like=res.converged),
+            allow_vmap=True,
         )
-    if config.maxiter > 0 and not bool(res.converged):
-        msg = (
-            f"SCF did not converge after {config.maxiter} iterations "
-            f"(mixer={config.mixer_name}, damping {float(damp.value):.2f})."
-        )
-        if config.force_convergence:
-            raise SCFConvergenceError(msg)
-        OutputHandler.warn(msg, SCFConvergenceWarning)
+    )
+    raw_conv = unwrap_functorch_tensor(res.converged, allow_vmap=True)
+    if raw_conv is not None and raw_conv.device.type != "meta":
+        with disable_functorch():
+            ok_all = (
+                raw_conv.all()
+                if config.maxiter > 0
+                else raw_conv.new_tensor(True)
+            )
+            if raw_ff is not None:
+                ok_all = ok_all & (raw_ff == FERMI_FAILURE_NONE).all()
+            if raw_final_ff is not None:
+                ok_all = ok_all & (raw_final_ff == FERMI_FAILURE_NONE).all()
+            if not bool(ok_all):
+                if raw_ff is not None and bool(
+                    (raw_ff != FERMI_FAILURE_NONE).any()
+                ):
+                    _raise_failure_code(raw_ff)
+                if raw_final_ff is not None and bool(
+                    (raw_final_ff != FERMI_FAILURE_NONE).any()
+                ):
+                    _raise_failure_code(raw_final_ff)
+                if config.maxiter > 0:
+                    raw_damp = unwrap_functorch_tensor(
+                        damp.value, allow_vmap=True
+                    )
+                    damps = (
+                        None
+                        if raw_damp is None
+                        else raw_damp.reshape(-1).tolist()
+                    )
+                    for k, bad in enumerate((~raw_conv).reshape(-1).tolist()):
+                        if not bad:
+                            continue
+                        d_str = (
+                            ""
+                            if damps is None
+                            else f", damping {float(damps[k if k < len(damps) else 0]):.2f}"
+                        )
+                        msg = (
+                            f"SCF did not converge after {config.maxiter} iterations "
+                            f"(mixer={config.mixer_name}{d_str})."
+                        )
+                        if config.force_convergence:
+                            raise SCFConvergenceError(msg)
+                        OutputHandler.warn(msg, SCFConvergenceWarning)
     return res
 
 

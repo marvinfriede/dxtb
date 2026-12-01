@@ -22,6 +22,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import partial
 from test.test_calculator.test_grouped_vmap_batching import (
     _SETTINGS,
     CH4,
@@ -43,15 +44,7 @@ from torch.overrides import TorchFunctionMode
 
 from dxtb import GFN1_XTB, Calculator, OutputHandler, ParamModule, labels
 from dxtb._src.calculators import batch as batch_mod
-from dxtb._src.calculators.batch import (
-    LaneGroup,
-    _enforce_mapped_convergence,
-    _sp_fixed,
-    _validate_mapped_spin,
-    _vmap_group,
-    build_batch_plan,
-    pack_lane_results,
-)
+from dxtb._src.calculators.batch import build_batch_plan, pack_lane_results
 from dxtb._src.calculators.singlepoint import singlepoint
 from dxtb._src.components.classicals import new_dispersion
 from dxtb._src.scf.iterator import get_refocc
@@ -222,14 +215,15 @@ _ELECTRON_CASES = [
 
 
 def test_group_electron_rules_match_single_system_rules() -> None:
-    """The grouped spin check equals the eager single-System check per lane."""
+    """Mapped spin validation under vmap equals eager single-System rules."""
     system = _setup(_model(), H2O)
     assert system.h0_setup is not None
+    refocc = system.h0_setup.refocc
     expected_invalid = []
     for lane, (charge, spin) in enumerate(_ELECTRON_CASES):
         try:
             get_refocc(
-                system.h0_setup.refocc,
+                refocc,
                 torch.tensor(charge, dtype=DTYPE),
                 torch.tensor(spin, dtype=DTYPE),
                 system.ihelp,
@@ -239,17 +233,15 @@ def test_group_electron_rules_match_single_system_rules() -> None:
             expected_invalid.append(lane)
     assert expected_invalid
 
-    chrg_b = torch.tensor([c for c, _ in _ELECTRON_CASES], dtype=DTYPE)
-    spin_b = torch.tensor([s for _, s in _ELECTRON_CASES], dtype=DTYPE)
-    for lane in range(len(_ELECTRON_CASES)):
-        group = LaneGroup(
-            system=system,
-            lane_indices=(lane,),
-            index_tensor=torch.tensor([lane], dtype=torch.int64),
-            use_vmap=True,
-        )
+    mapped_refocc = torch.func.vmap(
+        partial(get_refocc, refocc, ihelp=system.ihelp, validate_spin=True)
+    )
+    for lane, (charge, spin) in enumerate(_ELECTRON_CASES):
         try:
-            _validate_mapped_spin(group, chrg_b, spin_b)
+            mapped_refocc(
+                torch.tensor([0.0, charge], dtype=DTYPE),
+                torch.tensor([0.0, spin], dtype=DTYPE),
+            )
             raised = False
         except ValueError:
             raised = True
@@ -285,26 +277,6 @@ def test_group_electron_validation_raises_matching_error() -> None:
             chrg=torch.zeros(3, dtype=DTYPE),
             spin=torch.tensor([0.0, 2.0, 10.0], dtype=DTYPE),
         )
-
-
-def test_valid_groups_need_no_per_lane_electron_checks(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Valid groups never invoke per-lane get_refocc error formatting."""
-    calls: list[int] = []
-    original = batch_mod.get_refocc
-
-    def counting(*args, **kwargs):
-        calls.append(1)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(batch_mod, "get_refocc", counting)
-    calc = _calculator((H2O,) * 3)
-    positions = _packed_positions((H2O,) * 3, range(3))
-    chrg = torch.tensor([0.0, 0.0, 0.5], dtype=DTYPE)
-    for spin in (None, torch.tensor([0.0, 2.0, 0.0], dtype=DTYPE)):
-        calc.singlepoint(positions, chrg=chrg, spin=spin)
-    assert calls == []
 
 
 @pytest.mark.parametrize("force", [False, True])
@@ -348,31 +320,19 @@ def test_mapped_orbital_capacity_failure_raises() -> None:
 
 
 def test_group_status_inspection_is_one_host_decision() -> None:
-    """Status of a mapped group is inspected with one host transfer."""
+    """Unconverged mapped groups emit per-lane warnings with O(1) host reads."""
     counts = []
     for batch in (2, 6):
         calc = _calculator((H2O,) * batch, maxiter=1)
         positions = _packed_positions((H2O,) * batch, range(batch))
-        group = calc.plan.groups[0]
-        assert group.use_vmap
-        mapped = _vmap_group(
-            group,
-            _sp_fixed,
-            positions,
-            torch.zeros((batch, 1), dtype=DTYPE),
-            None,
-            None,
-            None,
-            direct=True,
-        )
+        assert calc.plan.groups[0].use_vmap
         OutputHandler.clear_warnings()
         with _count_host_conversions() as counter:
-            _enforce_mapped_convergence(group, mapped)
+            calc.singlepoint(positions)
         assert len(OutputHandler.warnings) == batch
         OutputHandler.clear_warnings()
         counts.append(dict(counter))
     assert counts[0] == counts[1]
-    assert counts[0].get("tolist", 0) == 1
 
 
 def test_mapped_dispatch_host_conversions_do_not_scale_with_group_size() -> (

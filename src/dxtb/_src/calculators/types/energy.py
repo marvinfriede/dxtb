@@ -30,11 +30,12 @@ import torch
 
 from dxtb import OutputHandler, labels, timer
 from dxtb._src.calculators.batch import (
-    evaluate_batch_singlepoint,
-    normalize_batch_inputs,
+    evaluate_batch,
+    pack_lane_results,
     pad_atom_axes,
 )
 from dxtb._src.calculators.model import System
+from dxtb._src.calculators.singlepoint import singlepoint
 from dxtb._src.constants import defaults
 from dxtb._src.typing import Any, Tensor
 from dxtb._src.wavefunction.wiberg import get_bond_order
@@ -233,10 +234,16 @@ class EnergyCalculator(BaseCalculator):
             timer.cuda_sync = bool(kwargs["cuda_sync_in_scf"])
         try:
             plan = self._active_plan()
-            norm = normalize_batch_inputs(
-                plan, positions, chrg, spin, field, field_grad
+            res = evaluate_batch(
+                plan,
+                singlepoint,
+                positions,
+                chrg,
+                spin,
+                field,
+                field_grad,
+                pack=pack_lane_results,
             )
-            res = evaluate_batch_singlepoint(plan, *norm)
             if kwargs:
                 _write_integrals(res, plan.groups[0].system, kwargs)
         finally:
