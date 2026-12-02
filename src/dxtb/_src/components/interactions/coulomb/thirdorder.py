@@ -187,11 +187,7 @@ class ES3(Interaction):
 
     @override
     def build_cache(
-        self,
-        setup: ES3Setup,
-        positions: Tensor | None,
-        *,
-        energy_only: bool = False,
+        self, setup: ES3Setup, positions: Tensor | None
     ) -> ES3Cache:
         """
         Build the ES3 cache. It does not depend on the geometry.
@@ -202,9 +198,6 @@ class ES3(Interaction):
             Setup from :meth:`get_setup`.
         positions : Tensor | None
             Cartesian coordinates of all atoms. Not used.
-        energy_only : bool, optional
-            Not used; the cache is the same for energies and potentials.
-            Defaults to ``False``.
 
         Returns
         -------

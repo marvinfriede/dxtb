@@ -65,13 +65,11 @@ def _build_entries(
     pos: Tensor,
     field: Tensor | None,
     fgrad: Tensor | None,
-    *,
-    energy_only: bool = False,
 ) -> tuple[InteractionEntry, ...]:
     out: list[InteractionEntry] = []
     for t in sys.interaction_terms:
         c = (
-            t.component.build_cache(t.setup, pos, energy_only=energy_only)
+            t.component.build_cache(t.setup, pos)
             if t.setup is not None
             else _custom_cache(sys, t.component, pos)
         )

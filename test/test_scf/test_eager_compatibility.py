@@ -233,25 +233,6 @@ def test_iterative_eager_false_skips_spin_host_sync() -> None:
         assert torch.isfinite(jac_e(sys, pos, 0.0, 0.0)).all()
 
 
-@pytest.mark.parametrize("prop", ["forces", "hessian", "dipole"])
-@pytest.mark.parametrize("spin", [1.0, 20.0])
-def test_vmap_fast_response_validates_spin(prop: str, spin: float) -> None:
-    """Homogeneous 2D vmap fast-response properties reject invalid spin."""
-    dtype = torch.float64
-    numbers = torch.tensor([[1, 1], [1, 1]], dtype=torch.int64)
-    pos1 = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], dtype=dtype)
-    pos2 = torch.stack((pos1, pos1 * 1.05))
-    calc = Calculator(
-        numbers,
-        GFN2_XTB,
-        dtype=dtype,
-        opts={"verbosity": 0, "int_driver": labels.INTDRIVER_PYTORCH},
-    )
-
-    with pytest.raises(ValueError, match="unpaired electrons"):
-        getattr(calc, prop)(pos2, spin=spin)
-
-
 def test_gfn0_fermi_failure_eager_raises_and_non_eager_matches_vmap() -> None:
     """GFN0 eager=False matches vmap on Fermi failure while eager=True raises."""
     dtype = torch.float64

@@ -25,11 +25,7 @@ from .multipole import (
     build_dipole,
     build_overlap,
     build_quadrupole,
-    contract_pytorch_grad_and_hessian,
-    contract_pytorch_gradients,
-    contract_pytorch_hessian,
     evaluate_moments,
-    evaluate_pytorch_moments_with_derivatives,
 )
 from .setup import PytorchIntegralSetup, setup_integrals
 
@@ -39,9 +35,5 @@ __all__ = [
     "build_overlap",
     "build_dipole",
     "build_quadrupole",
-    "contract_pytorch_grad_and_hessian",
-    "contract_pytorch_gradients",
-    "contract_pytorch_hessian",
     "evaluate_moments",
-    "evaluate_pytorch_moments_with_derivatives",
 ]

@@ -451,11 +451,7 @@ class GeneralizedBorn(Interaction):
 
     @override
     def build_cache(
-        self,
-        setup: GeneralizedBornSetup,
-        positions: Tensor | None,
-        *,
-        energy_only: bool = False,
+        self, setup: GeneralizedBornSetup, positions: Tensor | None
     ) -> GeneralizedBornCache:
         """
         Build the Born radii and the Born matrix for one geometry.
@@ -466,9 +462,6 @@ class GeneralizedBorn(Interaction):
             Setup from :meth:`get_setup`.
         positions : Tensor
             Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-        energy_only : bool, optional
-            Not used; the cache is the same for energies and potentials.
-            Defaults to ``False``.
 
         Returns
         -------

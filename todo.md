@@ -32,5 +32,5 @@ If GPU training on heterogeneous molecular datasets (e.g., QM9, SPICE, ANI-1x—
 ### Key Considerations When Revisiting
 
 - **PyTorch integrals (`integral/driver/pytorch/`)**: Support padded shell/pair blocks cleanly without excessive memory blowup across heterogeneous atom counts.
-- **Eigensolver, SCF mixers, and implicit AD / CPSCF (`scf/`, `properties/response.py`)**: Mask artificial degenerate padded eigenvalues out of $1 / (\varepsilon_i - \varepsilon_a)$ denominators in Daleckii-Krein / CPSCF, mask padded entries out of Anderson/CDIIS residuals and Gram matrices, and freeze converged molecules cleanly inside mixed batches.
+- **Eigensolver, SCF mixers, and implicit AD (`scf/`)**: Mask artificial degenerate padded eigenvalues out of $1 / (\varepsilon_i - \varepsilon_a)$ denominators in implicit spectral derivatives, mask padded entries out of Anderson/CDIIS residuals and Gram matrices, and freeze converged molecules cleanly inside mixed batches.
 - **Benchmark first**: Only take on the masking complexity if real GPU training profiles show the `batch_mode=1` compatibility loop is the actual bottleneck.

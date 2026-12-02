@@ -23,14 +23,11 @@ DFT-D4 dispersion model.
 The numbers-dependent data is gathered once into a :class:`DispersionD4Setup`
 (:func:`setup_dispersion_d4`); :func:`dispersion_d4_energy` then evaluates the
 energy for given positions with the D4 model of :mod:`tad_dftd`
-(:class:`tad_dftd.D4Model`). The nuclear Hessian of a three-body-only D4 term
-(as in GFN2-xTB) takes a faster, sparse route
-(:func:`dispersion_d4_hessian`, :mod:`._d4_atm_derivatives`).
+(:class:`tad_dftd.D4Model`).
 """
 
 from __future__ import annotations
 
-from functools import partial
 from typing import Any
 
 import torch
@@ -38,16 +35,13 @@ from tad_mctc import Structure
 from tad_mctc.autograd import is_functorch_tensor
 from tad_mctc.convert import any_to_tensor
 from tad_mctc.tree import Node, child, context
-from tad_mctc.ncoord import erf_count
-from tad_mctc.tools import is_compiling
 from tad_mctc.typing import Tensor, override
-from torch.utils._pytree import tree_leaves, tree_map
+from torch.utils._pytree import tree_map
 
 from dxtb import IndexHelper
 from dxtb._src.scf.guess import get_eeq_guess
 from tad_dftd import D4Model, Damping, defaults
 
-from ._d4_atm_derivatives import atm_hessian
 from .base import Dispersion
 
 __all__ = [
@@ -55,7 +49,6 @@ __all__ = [
     "DispersionD4",
     "DispersionD4Setup",
     "dispersion_d4_energy",
-    "dispersion_d4_hessian",
     "setup_dispersion_d4",
 ]
 
@@ -202,70 +195,6 @@ def _needs_twobody(param: dict[str, Tensor]) -> bool:
     )
 
 
-_MODELLED_PARAM = frozenset(("a1", "a2", "s6", "s8", "s9", "s10", "alp"))
-"""
-Damping parameters that the sparse three-body Hessian models. Others (e.g.,
-``rs9`` or ``alp3``) change the three-body damping.
-"""
-
-
-def _tensor_tracks_ad(tensor: Tensor) -> bool:
-    """Check if ``tensor`` takes part in autograd or a ``torch.func`` transform."""
-    return tensor.requires_grad or is_functorch_tensor(tensor)
-
-
-def _is_default_model(model: D4Model) -> bool:
-    """
-    Check if ``model`` is the plain D4 model with default element tables,
-    cutoffs, and counting function, which the sparse Hessian assumes.
-    """
-    return (
-        type(model) is D4Model
-        and model.counting_function is erf_count
-        and model.cutoff == D4Model().cutoff
-        and model.ref is None
-        and all(
-            table is None
-            for table in (
-                model.rcov_table,
-                model.en_table,
-                model.r4r2_table,
-                model.zeff_table,
-                model.gam_table,
-            )
-        )
-    )
-
-
-def _is_standard_atm_only(
-    setup: DispersionD4Setup, positions: Tensor, q: Tensor | None
-) -> bool:
-    """
-    Check if the sparse three-body Hessian (:mod:`._d4_atm_derivatives`)
-    applies: a single system, a three-body-only term with the plain default
-    model and only modelled parameters, and nothing that must stay
-    differentiable (positions, parameters, model tensors).
-    """
-    if q is not None or _needs_twobody(setup.param):
-        return False
-    if "s9" not in setup.param or not set(setup.param) <= _MODELLED_PARAM:
-        return False
-    if setup.numbers.ndim != 1 or positions.shape != (
-        setup.numbers.numel(),
-        3,
-    ):
-        return False
-    if is_compiling() or _tensor_tracks_ad(positions):
-        return False
-    if any(
-        _tensor_tracks_ad(leaf)
-        for leaf in tree_leaves(setup)
-        if isinstance(leaf, Tensor)
-    ):
-        return False
-    return setup.damping is None and _is_default_model(setup.model)
-
-
 def _eval_d4_general(
     setup: DispersionD4Setup,
     positions: Tensor,
@@ -308,17 +237,6 @@ def _eval_d4_general(
     return setup.model(structure, setup.param, q=q, damping=setup.damping)
 
 
-def _eval_d4_total_energy(
-    pos: Tensor,
-    *,
-    setup: DispersionD4Setup,
-    charge_tensor: Tensor,
-    q: Tensor | None,
-) -> Tensor:
-    """Evaluate scalar total D4 energy at ``pos`` for generic Hessian AD."""
-    return _eval_d4_general(setup, pos, charge_tensor, q).sum()
-
-
 def dispersion_d4_energy(
     setup: DispersionD4Setup,
     positions: Tensor,
@@ -349,54 +267,6 @@ def dispersion_d4_energy(
         charge, device=positions.device, dtype=positions.dtype
     )
     return _eval_d4_general(setup, positions, charge_tensor, q)
-
-
-def dispersion_d4_hessian(
-    setup: DispersionD4Setup,
-    positions: Tensor,
-    charge: Tensor | float | int = 0.0,
-    *,
-    q: Tensor | None = None,
-) -> Tensor:
-    """
-    Calculate the nuclear Hessian of the D4 dispersion energy.
-
-    A three-body-only term with the default model uses the sparse analytical
-    Hessian (:func:`._d4_atm_derivatives.atm_hessian`), unless the positions
-    or any input take part in a derivative. All others use
-    ``torch.func.jacrev(torch.func.grad(...))``, which stays differentiable.
-
-    Parameters
-    ----------
-    setup : DispersionD4Setup
-        Numbers-dependent data of the D4 dispersion.
-    positions : Tensor
-        Cartesian coordinates of shape ``(nat, 3)``.
-    charge : Tensor | float | int, optional
-        Total system charge. Default is ``0.0``.
-    q : Tensor | None, optional
-        Explicit atomic partial charges of shape ``(nat,)``.
-
-    Returns
-    -------
-    Tensor
-        Nuclear Hessian of shape ``(nat, 3, nat, 3)``.
-    """
-
-    charge_ad = isinstance(charge, Tensor) and _tensor_tracks_ad(charge)
-    if not charge_ad and _is_standard_atm_only(setup, positions, q):
-        return atm_hessian(setup, positions)
-
-    charge_tensor = any_to_tensor(
-        charge, device=positions.device, dtype=positions.dtype
-    )
-    total_fn = partial(
-        _eval_d4_total_energy,
-        setup=setup,
-        charge_tensor=charge_tensor,
-        q=q,
-    )
-    return torch.func.jacrev(torch.func.grad(total_fn))(positions)
 
 
 class DispersionD4(Dispersion):

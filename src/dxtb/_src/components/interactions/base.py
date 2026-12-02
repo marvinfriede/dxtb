@@ -194,11 +194,7 @@ class Interaction(Component):
         return None
 
     def build_cache(
-        self,
-        setup: Any,
-        positions: Tensor | None,
-        *,
-        energy_only: bool = False,
+        self, setup: Any, positions: Tensor | None
     ) -> InteractionCache:
         """
         Build the cache for one geometry from the setup of :meth:`get_setup`.
@@ -209,10 +205,6 @@ class Interaction(Component):
             Setup of the interaction from :meth:`get_setup`.
         positions : Tensor | None
             Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-        energy_only : bool, optional
-            Whether the cache is only used for energies (no potentials).
-            Interactions may then skip data that only potentials need.
-            Defaults to ``False``.
 
         Returns
         -------

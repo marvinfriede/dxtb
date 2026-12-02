@@ -157,11 +157,6 @@ class AngularGroupPlan(Node):
     atom_k: Tensor = child(keep_dtype=True)
     idx_flat: Tensor = child(keep_dtype=True)
     weight: Tensor = child()
-    inter_sel: Tensor = child(keep_dtype=True)
-    inter_atom_b: Tensor = child(keep_dtype=True)
-    inter_atom_k: Tensor = child(keep_dtype=True)
-    inter_rows: Tensor = child(keep_dtype=True)
-    inter_cols: Tensor = child(keep_dtype=True)
     ix: Tensor = child(keep_dtype=True)
     jx: Tensor = child(keep_dtype=True)
     iy: Tensor = child(keep_dtype=True)
@@ -298,8 +293,6 @@ def prepare(
                 np.ndarray,
                 np.ndarray,
                 np.ndarray,
-                np.ndarray,
-                np.ndarray,
                 int,
                 int,
             ]
@@ -340,27 +333,22 @@ def prepare(
         # Fold into canonical l_first >= l_second group: when lb < lk, swap
         # shell centers and transpose the (2*lb+1, 2*lk+1) block axes in idx_g
         # so index_copy still writes to the original lower-triangular AO slots
-        # row_orig * nao + col_orig, while inter_rows/inter_cols track the AOs
-        # belonging to canonical centers inter_atom_b and inter_atom_k.
+        # row_orig * nao + col_orig.
         at_b_orig = atom_np[ib_np]
         at_k_orig = atom_np[jk_np]
         if lb >= lk:
             g_key = (lb, lk)
             at_b_g, at_k_g = at_b_orig, at_k_orig
             idx_g = idx
-            rows_g = np.broadcast_to(rows, idx_g.shape)
-            cols_g = np.broadcast_to(cols, idx_g.shape)
             ub_g, uk_g = ub, uk
         else:
             g_key = (lk, lb)
             at_b_g, at_k_g = at_k_orig, at_b_orig
             idx_g = np.swapaxes(idx, -1, -2)
-            rows_g = np.broadcast_to(np.swapaxes(cols, -1, -2), idx_g.shape)
-            cols_g = np.broadcast_to(np.swapaxes(rows, -1, -2), idx_g.shape)
             ub_g, uk_g = uk, ub
 
         group_buckets.setdefault(g_key, []).append(
-            (at_b_g, at_k_g, idx_g, w_np, rows_g, cols_g, ub_g, uk_g)
+            (at_b_g, at_k_g, idx_g, w_np, ub_g, uk_g)
         )
 
     groups: list[AngularGroupPlan] = []
@@ -373,21 +361,17 @@ def prepare(
         w_all = np.concatenate([it[3] for it in items], axis=0)[
             :, None, None, None
         ]
-        rows_all = np.concatenate([it[4] for it in items], axis=0)
-        cols_all = np.concatenate([it[5] for it in items], axis=0)
         ub_pair_all = np.concatenate(
-            [np.full(it[0].shape[0], it[6], dtype=np.int64) for it in items],
+            [np.full(it[0].shape[0], it[4], dtype=np.int64) for it in items],
             axis=0,
         )
         uk_pair_all = np.concatenate(
-            [np.full(it[0].shape[0], it[7], dtype=np.int64) for it in items],
+            [np.full(it[0].shape[0], it[5], dtype=np.int64) for it in items],
             axis=0,
         )
         ub_uniq_np, ub_loc_np = np.unique(ub_pair_all, return_inverse=True)
         uk_uniq_np, uk_loc_np = np.unique(uk_pair_all, return_inverse=True)
 
-        inter_mask = (at_b_all != at_k_all) & (at_b_all >= 0) & (at_k_all >= 0)
-        inter_sel_np = np.nonzero(inter_mask)[0]
         nlmi = torch.as_tensor(NLM_CART[lb_g], dtype=torch.long, device=dev)
         nlmj = torch.as_tensor(NLM_CART[lk_g], dtype=torch.long, device=dev)
         itrafo = (
@@ -421,21 +405,6 @@ def prepare(
                     idx_flat_all, dtype=torch.long, device=dev
                 ),
                 weight=torch.as_tensor(w_all, dtype=dtype, device=dev),
-                inter_sel=torch.as_tensor(
-                    inter_sel_np, dtype=torch.long, device=dev
-                ),
-                inter_atom_b=torch.as_tensor(
-                    at_b_all[inter_sel_np], dtype=torch.long, device=dev
-                ),
-                inter_atom_k=torch.as_tensor(
-                    at_k_all[inter_sel_np], dtype=torch.long, device=dev
-                ),
-                inter_rows=torch.as_tensor(
-                    rows_all[inter_sel_np], dtype=torch.long, device=dev
-                ),
-                inter_cols=torch.as_tensor(
-                    cols_all[inter_sel_np], dtype=torch.long, device=dev
-                ),
                 ix=nlmi[:, 0, None],
                 jx=nlmj[None, :, 0],
                 iy=nlmi[:, 1, None],

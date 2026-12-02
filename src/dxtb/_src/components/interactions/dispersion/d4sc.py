@@ -46,11 +46,9 @@ from dxtb._src.param import Param, ParamModule, as_param_module
 from dxtb._src.utils.tensors import disable_functorch, normalize_device
 from tad_dftd import D4Model, Environment
 from tad_dftd import defaults as d4_defaults
-from tad_dftd.damping import DampingParam, RationalTwoBody
 from tad_dftd.data import GAM, ZEFF
 from tad_dftd.data.table import element_table
 from tad_dftd.model.d4 import (
-    _eval_dispersion2,
     _validate_d4_numbers,
     d4sc_atom_energy,
     d4sc_atom_potential,
@@ -68,7 +66,6 @@ __all__ = [
     "DispersionD4SCCache",
     "LABEL_DISPERSIOND4SC",
     "build_d4sc_cache",
-    "build_d4sc_energy_cache",
     "new_d4sc",
     "setup_d4sc",
 ]
@@ -392,78 +389,6 @@ def _table_fields(tables: _ReferenceTables | None) -> dict[str, Tensor | None]:
     }
 
 
-def build_d4sc_energy_cache(
-    setup: DispersionD4SCSetup, positions: Tensor
-) -> DispersionD4SCCache:
-    """
-    Build a D4SC cache for energy derivatives (not for the SCF).
-
-    The damped two-body interactions are evaluated with unit C6 coefficients,
-    giving an ``(nat, nat)`` matrix. Contracting the reference C6
-    coefficients with the weights first and multiplying afterwards gives the
-    same energies as :func:`build_d4sc_cache`, but avoids the 49 times larger
-    ``(nat, nat, nref, nref)`` dispersion matrix in nested derivatives (e.g.,
-    ``jacrev(grad)``).
-
-    Parameters
-    ----------
-    setup : DispersionD4SCSetup
-        Setup for the self-consistent D4 dispersion.
-    positions : Tensor
-        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-
-    Returns
-    -------
-    DispersionD4SCCache
-        Cache for the self-consistent D4 dispersion. Models without the
-        precomputed reference tables get the cache of :func:`build_d4sc_cache`.
-    """
-    tables = _d4sc_reference_tables(
-        setup.numbers, setup.model, setup.rcov.dtype
-    )
-    if tables is None:
-        return build_d4sc_cache(setup, positions)
-    cn, gwk = _d4sc_cn_and_gwk(setup, positions, tables)
-    numbers = _validate_d4_numbers(setup.numbers)
-
-    # parameters left out take the D4 defaults
-    dparam = DampingParam.from_dict(
-        {
-            "a1": d4_defaults.A1,
-            "a2": d4_defaults.A2,
-            "s6": d4_defaults.D4_S6,
-            "s8": 0.0,
-            **setup.param,
-        }
-    )
-
-    # unit C6: the weighted reference C6 coefficients enter in the energy
-    nat = int(numbers.shape[-1])
-    unit_c6 = positions.new_ones((*positions.shape[:-2], nat, nat))
-    edisp_unit = _eval_dispersion2(
-        Structure(
-            numbers=numbers.expand(positions.shape[:-1]), positions=positions
-        ),
-        dparam,
-        unit_c6,
-        None,
-        RationalTwoBody(),
-        r4r2=setup.r4r2,
-        cutoff=d4_defaults.D4_DISP2_CUTOFF,
-        as_matrix=True,
-    )
-    return DispersionD4SCCache(
-        cn=cn,
-        dispmat=edisp_unit,
-        numbers=setup.numbers,
-        rc6=setup.rc6,
-        model=setup.model,
-        gwk=gwk,
-        edisp_unit=edisp_unit,
-        **_table_fields(tables),
-    )
-
-
 class DispersionD4SCCache(InteractionCache):
     """
     Restart data for the :class:`.DispersionD4SC` interaction.
@@ -503,12 +428,6 @@ class DispersionD4SCCache(InteractionCache):
 
     disp_2d: Tensor | None = child(default=None)
     """``dispmat`` as a ``(..., nat * nref, nat * nref)`` matrix."""
-
-    edisp_unit: Tensor | None = child(default=None)
-    """
-    Damped two-body interactions with unit C6 (shape: ``(..., nat, nat)``),
-    only in the cache of :func:`build_d4sc_energy_cache`.
-    """
 
     valid_ref: Tensor | None = child(default=None, keep_dtype=True)
     """Mask of the references of every atom."""
@@ -604,11 +523,7 @@ class DispersionD4SC(Interaction):
 
     @override
     def build_cache(
-        self,
-        setup: DispersionD4SCSetup,
-        positions: Tensor | None,
-        *,
-        energy_only: bool = False,
+        self, setup: DispersionD4SCSetup, positions: Tensor | None
     ) -> DispersionD4SCCache:
         """
         Build the D4SC cache for one geometry.
@@ -619,9 +534,6 @@ class DispersionD4SC(Interaction):
             Setup from :meth:`get_setup`.
         positions : Tensor
             Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-        energy_only : bool, optional
-            Build only the data the energy needs (see
-            :func:`build_d4sc_energy_cache`). Defaults to ``False``.
 
         Returns
         -------
@@ -637,8 +549,6 @@ class DispersionD4SC(Interaction):
             raise ValueError(
                 "Positions are required for the DispersionD4SC cache."
             )
-        if energy_only:
-            return build_d4sc_energy_cache(setup, positions)
         return build_d4sc_cache(setup, positions)
 
     @override
@@ -667,6 +577,7 @@ class DispersionD4SC(Interaction):
 
         if (
             cache.gwk is not None
+            and cache.disp_2d is not None
             and cache.valid_ref is not None
             and cache.zeff_i is not None
             and cache.gi is not None
@@ -682,20 +593,10 @@ class DispersionD4SC(Interaction):
                 mask=cache.valid_ref,
             )
             weights = cache.gwk * z
-
-            # energy cache: C6 from the weighted reference C6 coefficients
-            if cache.edisp_unit is not None:
-                rw = (cache.rc6 @ weights.unsqueeze(-3).unsqueeze(-1)).squeeze(
-                    -1
-                )
-                c6 = (rw * weights.unsqueeze(-2)).sum(dim=-1)
-                return 0.5 * (cache.edisp_unit * c6).sum(dim=-1)
-            # SCF cache: contract the dispersion matrix with the weights
-            if cache.disp_2d is not None:
-                lead = weights.shape[:-2]
-                w_flat = weights.reshape(*lead, -1, 1)
-                v_ref = (cache.disp_2d.mT @ w_flat).reshape_as(weights)
-                return 0.5 * (v_ref * weights).sum(dim=-1)
+            lead = weights.shape[:-2]
+            w_flat = weights.reshape(*lead, -1, 1)
+            v_ref = (cache.disp_2d.mT @ w_flat).reshape_as(weights)
+            return 0.5 * (v_ref * weights).sum(dim=-1)
 
         # other models: reference weights from the model itself
         weights = _reference_weights(cache.model, cache.numbers, cache.cn, qat)

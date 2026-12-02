@@ -18,8 +18,8 @@
 Calculators: Autograd
 =====================
 
-Calculator for the extended tight-binding Method evaluating analytical and
-response properties via :mod:`torch.func` and variational response.
+Calculator for the extended tight-binding Method evaluating properties via
+:mod:`torch.func` automatic differentiation.
 """
 
 from __future__ import annotations
@@ -92,7 +92,7 @@ class AutogradCalculator(EnergyCalculator):
     Parametrized calculator defining the extended tight-binding Method.
 
     This class provides molecular properties and vibrational spectra via
-    automatic differentiation and variational SCF response.
+    automatic differentiation.
     """
 
     # Names of implemented methods of the Calculator.

@@ -287,11 +287,7 @@ class ES2(Interaction):
 
     @override
     def build_cache(
-        self,
-        setup: ES2Setup,
-        positions: Tensor | None,
-        *,
-        energy_only: bool = False,
+        self, setup: ES2Setup, positions: Tensor | None
     ) -> ES2Cache:
         """
         Build the Coulomb matrix for one geometry.
@@ -302,9 +298,6 @@ class ES2(Interaction):
             Setup from :meth:`get_setup`.
         positions : Tensor
             Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-        energy_only : bool, optional
-            Not used; the cache is the same for energies and potentials.
-            Defaults to ``False``.
 
         Returns
         -------

@@ -31,7 +31,6 @@ from torch.func import jacrev
 from dxtb import GFN1_XTB, GFN2_XTB, ParamModule
 from dxtb._src.components.classicals.dispersion import (
     dispersion_d4_energy,
-    dispersion_d4_hessian,
     new_dispersion,
 )
 from dxtb._src.typing import DD, Tensor
@@ -165,7 +164,7 @@ def _numhess(numbers: Tensor, positions: Tensor) -> Tensor:
 
 
 def test_gfn2_d4_fast_hessian_transforms_and_vpt2() -> None:
-    """Verify fast GFN2 D4 ATM Hessian, jacrev/jacfwd parity, VPT2, and param AD."""
+    """Verify GFN2 D4 ATM Hessian jacrev/jacfwd parity, VPT2, and param AD."""
     from torch.func import grad, jacfwd, jvp
 
     dd: DD = {"dtype": torch.double, "device": DEVICE}
@@ -182,13 +181,12 @@ def test_gfn2_d4_fast_hessian_transforms_and_vpt2() -> None:
         return dispersion_d4_energy(setup, pos, 0.0).sum()
 
     grad_fn = grad(total_energy)
-    h_direct = dispersion_d4_hessian(setup, positions)
-    h_rev = jacrev(grad_fn)(positions)
+    hess_fn = jacrev(grad_fn)
+    h_rev = hess_fn(positions)
     h_fwd = jacfwd(grad_fn)(positions)
-    torch.testing.assert_close(h_direct, h_rev, atol=1e-13, rtol=1e-13)
-    torch.testing.assert_close(h_direct, h_fwd, atol=1e-13, rtol=1e-13)
+    torch.testing.assert_close(h_rev, h_fwd, atol=1e-13, rtol=1e-13)
 
-    # 3rd-order VPT2 directional derivative matches FD of analytical Hessian
+    # 3rd-order VPT2 directional derivative matches FD of Hessian
     direction = torch.linspace(-0.2, 0.25, positions.numel(), **dd).reshape_as(
         positions
     )
@@ -199,8 +197,8 @@ def test_gfn2_d4_fast_hessian_transforms_and_vpt2() -> None:
 
     _, d3_ad = jvp(hvp_fn, (positions,), (direction,))
     eps = 1.0e-5
-    h_plus = dispersion_d4_hessian(setup, positions + eps * direction)
-    h_minus = dispersion_d4_hessian(setup, positions - eps * direction)
+    h_plus = hess_fn(positions + eps * direction)
+    h_minus = hess_fn(positions - eps * direction)
     dh_dir = (h_plus - h_minus) / (2.0 * eps)
     d3_fd = torch.einsum("iajb,jb->ia", dh_dir, direction)
     torch.testing.assert_close(d3_ad, d3_fd, atol=1e-8, rtol=1e-7)
@@ -274,9 +272,6 @@ def test_gfn2_d4_nested_jacrev_jacfwd_and_small_nat(
     h_ref = jacrev(grad(e_sum_ref))(positions)
     hv_ref = jacrev(jacrev(e_vec_ref))(positions)
 
-    torch.testing.assert_close(
-        dispersion_d4_hessian(setup, positions), h_ref, atol=tol, rtol=tol
-    )
     torch.testing.assert_close(
         jacrev(jacrev(e_sum))(positions), h_ref, atol=tol, rtol=tol
     )

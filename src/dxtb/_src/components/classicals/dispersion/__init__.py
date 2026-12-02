@@ -29,7 +29,6 @@ from .d4 import (
     DispersionD4,
     DispersionD4Setup,
     dispersion_d4_energy,
-    dispersion_d4_hessian,
     setup_dispersion_d4,
 )
 from .factory import new_dispersion
