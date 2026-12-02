@@ -154,19 +154,22 @@ def quantity(calc, res, pos: torch.Tensor, name: str) -> torch.Tensor:
     if name == "E":
         return res.energy.sum(-1)
 
-    if calc.plan.is_batched:
-        max_nat = calc.plan.max_nat
+    if calc.batch_mode != 0:
+        max_nat = int(calc.numbers.shape[-1])
+        systems = (
+            calc.systems
+            if calc.batch_mode == 1
+            else (calc.system,) * int(calc.numbers.shape[0])
+        )
         q = torch.stack(
             [
                 torch.nn.functional.pad(
                     sys_b.ihelp.reduce_orbital_to_atom(
                         res.charges.mono[b, : sys_b.ihelp.nao]
                     ),
-                    (0, max_nat - nat_b),
+                    (0, max_nat - int(sys_b.numbers.shape[0])),
                 )
-                for b, (sys_b, nat_b) in enumerate(
-                    zip(calc.plan.lane_systems, calc.plan.nats)
-                )
+                for b, sys_b in enumerate(systems)
             ]
         )
     else:

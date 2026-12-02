@@ -112,15 +112,6 @@ class NumericalCalculator(EnergyCalculator):
     )
     """Names of implemented methods of the Calculator."""
 
-    def _f0(self, field: Tensor | None) -> Tensor:
-        if field is None:
-            return torch.zeros((*self.numbers.shape[:-1], 3), **self.dd)
-        if not isinstance(field, Tensor):
-            raise TypeError(
-                f"field must be a Tensor or None, not {type(field).__name__}."
-            )
-        return field
-
     @_numerical
     def forces_numerical(
         self,
@@ -173,7 +164,7 @@ class NumericalCalculator(EnergyCalculator):
         )
         # (..., nat, 3)
         return -_fd_pos(
-            positions, self._plan.max_nat, step_size, fn, (), self.dd
+            positions, int(self.numbers.shape[-1]), step_size, fn, (), self.dd
         )
 
     @_numerical
@@ -221,7 +212,7 @@ class NumericalCalculator(EnergyCalculator):
             Hessian of shape ``(..., nat, 3, nat, 3)`` or
             ``(..., nat*3, nat*3)``.
         """
-        nat = self._plan.max_nat
+        nat = int(self.numbers.shape[-1])
         forces_fn = getattr(self, "forces", None)
         if callable(forces_fn):
             fn = partial(
@@ -298,7 +289,9 @@ class NumericalCalculator(EnergyCalculator):
             "project_translational": project_translational,
             "project_rotational": project_rotational,
         }
-        return _fn.batch_vibration_from_hessian(self._plan, positions, h, **pkw)
+        return _fn.batch_vibration_from_hessian(
+            self.systems, positions, h, **pkw
+        )
 
     # PROPERTIES (FIELD)
 
@@ -344,7 +337,12 @@ class NumericalCalculator(EnergyCalculator):
         fn = partial(self.energy, positions, chrg, spin, field_grad=field_grad)
         # (..., 3)
         return -_fd_field(
-            self._f0(field), self.numbers.shape[:-1], step_size, fn, (), self.dd
+            self._f0(field),
+            positions.shape[:-2],
+            step_size,
+            fn,
+            (),
+            self.dd,
         )
 
     @_numerical
@@ -392,7 +390,7 @@ class NumericalCalculator(EnergyCalculator):
         """
         _require_field_grad(field_grad)
         assert field_grad is not None
-        out = torch.zeros((*self.numbers.shape[:-1], 6), **self.dd)
+        out = torch.zeros((*positions.shape[:-2], 6), **self.dd)
         rows, cols = torch.tril_indices(3, 3).unbind()
         with OutputHandler.with_verbosity(0):
             for k, (i, j) in enumerate(zip(rows.tolist(), cols.tolist())):
@@ -460,7 +458,7 @@ class NumericalCalculator(EnergyCalculator):
         )
         # (..., 3, nat, 3)
         return _fd_pos(
-            positions, self._plan.max_nat, step_size, fn, (3,), self.dd
+            positions, int(self.numbers.shape[-1]), step_size, fn, (3,), self.dd
         )
 
     dipole_derivatives_numerical = dipole_deriv_numerical
@@ -516,7 +514,7 @@ class NumericalCalculator(EnergyCalculator):
         # (..., 3, 3)
         return _fd_field(
             self._f0(field),
-            self.numbers.shape[:-1],
+            positions.shape[:-2],
             step_size,
             fn,
             (3,),
@@ -576,7 +574,12 @@ class NumericalCalculator(EnergyCalculator):
         )
         # (..., 3, 3, nat, 3)
         return _fd_pos(
-            positions, self._plan.max_nat, step_size, fn, (3, 3), self.dd
+            positions,
+            int(self.numbers.shape[-1]),
+            step_size,
+            fn,
+            (3, 3),
+            self.dd,
         )
 
     polarizability_derivatives_numerical = pol_deriv_numerical
@@ -634,7 +637,7 @@ class NumericalCalculator(EnergyCalculator):
         # (..., 3, 3, 3)
         return _fd_field(
             self._f0(field),
-            self.numbers.shape[:-1],
+            positions.shape[:-2],
             step_size,
             fn,
             (3, 3),
@@ -685,9 +688,14 @@ class NumericalCalculator(EnergyCalculator):
         )
         # calculate nuclear dipole derivative dmu/dR: (..., 3, nat, 3)
         dmu = self.dipole_deriv_numerical(
-            positions, chrg, spin, step_size, self._f0(field), field_grad
+            positions,
+            chrg,
+            spin,
+            step_size,
+            self._f0(field),
+            field_grad,
         )
-        return _fn.batch_ir_from_tensors(self._plan, vr, dmu)
+        return _fn.batch_ir_from_tensors(self.systems, vr, dmu)
 
     @_numerical
     def raman_numerical(
@@ -736,9 +744,14 @@ class NumericalCalculator(EnergyCalculator):
         ps = 2e-4 if step_size == defaults.STEP_SIZE else step_size
         # d(..., 3, 3) / d(..., nat, 3) -> (..., 3, 3, nat, 3)
         da = self.pol_deriv_numerical(
-            positions, chrg, spin, ps, self._f0(field), field_grad
+            positions,
+            chrg,
+            spin,
+            ps,
+            self._f0(field),
+            field_grad,
         )
-        return _fn.batch_raman_from_tensors(self._plan, vr, da)
+        return _fn.batch_raman_from_tensors(self.systems, vr, da)
 
     def _calculate_methods(self, properties: list[str]) -> list[str]:
         req = set(properties)

@@ -102,3 +102,77 @@ def test_calculate_rejects_keyword_arguments_no_property_takes(
         TypeError, match=f"unexpected keyword argument '{name}'"
     ):
         calc.calculate(properties, positions, **{name: True})
+
+
+def test_singlepoint_write_integrals_and_cuda_sync_options(
+    tmp_path: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify write_*/cuda_sync_in_scf side effects on singlepoint."""
+    from dxtb import labels
+    from dxtb._src.calculators.batch import PaddedBatch
+    from dxtb._src.timing import timer
+
+    numbers = torch.tensor([[1, 1, 0], [8, 1, 1]], device=DEVICE)
+    positions = torch.tensor(
+        [
+            [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4], [0.0, 0.0, 0.0]],
+            [[0.0, 0.0, 0.0], [0.0, 1.43, 1.11], [0.0, -1.43, 1.11]],
+        ],
+        **DD,
+    )
+    opts = {**OPTS, "int_level": labels.INTLEVEL_QUADRUPOLE}
+    calc = Calculator(numbers, GFN1_XTB, opts=opts, **DD)
+
+    explicit_paths = {
+        "write_overlap": tmp_path / "ovlp.pt",
+        "write_dipole": tmp_path / "dip.pt",
+        "write_quadrupole": tmp_path / "quad.pt",
+        "write_hcore": tmp_path / "hcore.pt",
+    }
+    res = calc.singlepoint(positions, **explicit_paths)
+    for key, attr in (
+        ("write_overlap", "overlap"),
+        ("write_dipole", "dipole_integrals"),
+        ("write_quadrupole", "quadrupole_integrals"),
+        ("write_hcore", "hcore"),
+    ):
+        saved = torch.load(explicit_paths[key], weights_only=True)
+        expected = getattr(res, attr)
+        assert expected is not None
+        torch.testing.assert_close(saved, expected, atol=0.0, rtol=0.0)
+
+    dir_default = tmp_path / "default_paths"
+    dir_default.mkdir()
+    monkeypatch.chdir(dir_default)
+    calc.singlepoint(
+        positions,
+        write_overlap=True,
+        write_dipole=True,
+        write_quadrupole=True,
+        write_hcore=True,
+    )
+    for fname in (
+        "overlappytorch.pt",
+        "dipolepytorch.pt",
+        "quadrupolepytorch.pt",
+        "gfn1hamiltonian.pt",
+    ):
+        assert (dir_default / fname).exists()
+
+    observed_sync: list[bool] = []
+    orig_run = PaddedBatch.run
+
+    def spy_run(self, *args, **kwargs):
+        observed_sync.append(bool(timer.cuda_sync))
+        return orig_run(self, *args, **kwargs)
+
+    monkeypatch.setattr(PaddedBatch, "run", spy_run)
+    old_sync = timer.cuda_sync
+    timer.cuda_sync = False
+    try:
+        calc.singlepoint(positions, cuda_sync_in_scf=True)
+        assert observed_sync and all(observed_sync)
+        assert timer.cuda_sync is False
+    finally:
+        timer.cuda_sync = old_sync

@@ -629,10 +629,10 @@ assert "tad_libcint" not in sys.modules
 
 
 @pytest.mark.parametrize("batch_mode", [1, 2])
-def test_batched_calculator_uses_batch_plan_1d_integral_setups(
+def test_batched_calculator_uses_1d_integral_setups(
     batch_mode: int,
 ) -> None:
-    """Batched Calculators own 1D System integral setups in calc.plan."""
+    """Batched Calculators own 1D System integral setups in calc.systems."""
     positions = torch.tensor(
         [
             [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]],
@@ -648,7 +648,7 @@ def test_batched_calculator_uses_batch_plan_1d_integral_setups(
         opts={"verbosity": 0, "int_driver": labels.INTDRIVER_PYTORCH},
         batch_mode=batch_mode,
     )
-    assert calc.plan.groups[0].system.integral_setup is not None
+    assert all(s.integral_setup is not None for s in calc.systems)
     assert not hasattr(calc, "integrals")
 
     charges = torch.tensor([0.0, 1.0], dtype=positions.dtype)

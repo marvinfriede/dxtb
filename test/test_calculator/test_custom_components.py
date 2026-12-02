@@ -689,7 +689,6 @@ def test_vmap_compatible_flag_for_data_dependent_custom_component() -> None:
         },
         **DD64,
     )
-    assert not calc_extra.plan.groups[0].use_vmap
     ref_pa = pos_a.clone().requires_grad_(True)
     ref_loss = calc_extra.energy(torch.stack([ref_pa, pos_b], dim=0)).sum()
     ref_g_pa, ref_g_scale = torch.autograd.grad(ref_loss, (ref_pa, ref_scale))
@@ -1372,9 +1371,8 @@ def test_duplicate_custom_classical_labels_rejected_and_unique_labels_preserved(
         },
         **DD64,
     )
-    lanes_bm2 = calc_bm2.plan.lane_systems
-    assert lanes_bm2[0] is lanes_bm2[1]
-    assert len(lanes_bm2[0].classical_terms) == 2
+    assert len(calc_bm2.systems) == 1
+    assert len(calc_bm2.system.classical_terms) == 2
 
     res_bm2 = calc_bm2.singlepoint(pos_bm2)
     assert set(seen_labels) == {"LabelA", "LabelB"}
@@ -1399,8 +1397,8 @@ def test_duplicate_custom_classical_labels_rejected_and_unique_labels_preserved(
 
 def test_vmap_fallback_and_user_errors() -> None:
     """
-    A custom component with vmap_compatible = False runs per lane; a
-    vmap-compatible user error propagates once from vmap.
+    A custom component using ``.item()`` works in a padded batch; a user error
+    under external ``torch.func.vmap`` propagates once from ``vmap``.
     """
     numbers, pos_a = _lih_inputs()
     pos_b = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 3.3]], **DD64)
@@ -1437,10 +1435,9 @@ def test_vmap_fallback_and_user_errors() -> None:
         torch.stack([numbers, numbers]),
         par,
         classical=(ThresholdItemClassical(k=torch.tensor(0.05, **DD64)),),
-        opts=opts,
+        opts={**opts, "batch_mode": 2},
         **DD64,
     )
-    assert not calc_thresh.plan.groups[0].use_vmap
     with pytest.raises(ValueError, match="bond stretched"):
         calc_thresh.singlepoint(torch.stack([pos_a, pos_b]))
 
@@ -1475,15 +1472,14 @@ def test_vmap_fallback_and_user_errors() -> None:
             )
 
     calc_uerr = Calculator(
-        torch.stack([numbers, numbers]),
+        numbers,
         par,
         interaction=(UserErrorInteraction(k=torch.tensor(0.02, **DD64)),),
         opts=opts,
         **DD64,
     )
-    assert calc_uerr.plan.groups[0].use_vmap
     with pytest.raises(RuntimeError, match="custom domain validation"):
-        calc_uerr.singlepoint(torch.stack([pos_a, pos_b]))
+        torch.func.vmap(calc_uerr.singlepoint)(torch.stack([pos_a, pos_b]))
     assert len(user_calls) == 1
 
 

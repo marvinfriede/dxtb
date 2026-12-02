@@ -788,8 +788,8 @@ def test_calculator_model_parameter_updates_and_repeated_gradients_single_and_ba
     calc_conf = Calculator(
         numbers_conf, par, opts={"verbosity": 0, "batch_mode": 2}, **DD
     )
-    conf_lanes = calc_conf.plan.lane_systems
-    assert conf_lanes[0] is conf_lanes[1]
+    assert len(calc_conf.systems) == 1
+    assert calc_conf.system is calc_conf.systems[0]
 
     eb1 = calc_2d.energy(pos_2d).sum()
     (gb_1,) = torch.autograd.grad(eb1, gam_param)
@@ -804,7 +804,7 @@ def test_calculator_model_parameter_updates_and_repeated_gradients_single_and_ba
 def test_batched_calculator_captures_classical_cache_once_per_composition(
     batch_mode: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """BatchPlan captures classical setups once per unique composition in __init__."""
+    """Calculator captures classical setups once per System in __init__."""
     cache_calls: list[str] = []
     original_get_cache = DispersionD3.get_cache
 
@@ -828,7 +828,7 @@ def test_batched_calculator_captures_classical_cache_once_per_composition(
     )
     expected_count = 2 if batch_mode == 1 else 1
     assert len(cache_calls) == expected_count
-    sys0 = calc.plan.groups[0].system
+    sys0 = calc.systems[0]
     assert [t.label for t in sys0.classical_terms] == [
         component.label for component in sys0.classicals.components
     ]

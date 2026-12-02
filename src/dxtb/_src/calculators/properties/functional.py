@@ -18,9 +18,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import partial
-from typing import TYPE_CHECKING
 
 import torch
 import torch.nn.functional as F
@@ -54,9 +53,6 @@ from dxtb._src.utils.tensors import (
     unwrap_functorch_tensor,
 )
 from dxtb._src.wavefunction.wiberg import get_bond_order
-
-if TYPE_CHECKING:
-    from dxtb._src.calculators.batch import BatchPlan
 
 __all__ = [
     "batch_ir_from_tensors",
@@ -476,31 +472,44 @@ def _pad_1d(items: list[Tensor], width: int) -> Tensor:
     )
 
 
+def _systems_for_batch(systems: Sequence[System], nb: int) -> list[System]:
+    if len(systems) == 1:
+        return [systems[0]] * nb
+    if len(systems) == nb:
+        return list(systems)
+    raise ValueError(
+        f"Expected 1 or {nb} systems for batch of size {nb}, got {len(systems)}."
+    )
+
+
 def batch_vibration_from_hessian(
-    plan: BatchPlan,
+    systems: Sequence[System],
     positions: Tensor,
     hessian: Tensor,
     *,
     project_translational: bool = True,
     project_rotational: bool = True,
 ) -> VibResult:
-    """Run ``vib_analysis`` for 1D or right-padded 2D structures."""
+    """Run ``vib_analysis`` for 1D, conformer, or right-padded 2D structures."""
     kw = {
         "project_translational": project_translational,
         "project_rotational": project_rotational,
     }
-    if not plan.is_batched:
-        return vib_analysis(plan.numbers, positions, hessian, **kw)
-    vrs = [
-        vib_analysis(
-            plan.lane_systems[b].numbers,
-            positions[b, : plan.nats[b]],
-            hessian[b, : plan.nats[b], :, : plan.nats[b], :],
-            **kw,
+    if positions.ndim == 2:
+        return vib_analysis(systems[0].numbers, positions, hessian, **kw)
+    nb, max_nat = int(positions.shape[0]), int(positions.shape[-2])
+    vrs = []
+    for b, sys_b in enumerate(_systems_for_batch(systems, nb)):
+        nat_b = int(sys_b.numbers.shape[0])
+        vrs.append(
+            vib_analysis(
+                sys_b.numbers,
+                positions[b, :nat_b],
+                hessian[b, :nat_b, :, :nat_b, :],
+                **kw,
+            )
         )
-        for b in range(plan.batch_size)
-    ]
-    mm, md = max(int(v.freqs.shape[-1]) for v in vrs), 3 * plan.max_nat
+    mm, md = max(int(v.freqs.shape[-1]) for v in vrs), 3 * max_nat
     modes = torch.stack(
         [
             F.pad(
@@ -513,35 +522,35 @@ def batch_vibration_from_hessian(
 
 
 def batch_ir_from_tensors(
-    plan: BatchPlan, vr: VibResult, dmu: Tensor
+    systems: Sequence[System], vr: VibResult, dmu: Tensor
 ) -> IRResult:
     """Compute IR intensities from 1D or batched ``VibResult`` and ``dmu_dr``."""
-    if not plan.is_batched:
+    if vr.freqs.ndim == 1:
         return IRResult(vr.freqs, ir_ints(dmu, vr.modes))
-    mm = int(vr.freqs.shape[-1])
-    ints = [
-        ir_ints(
-            dmu[b, :, : plan.nats[b], :], vr.modes[b, : 3 * plan.nats[b], :]
-        )
-        for b in range(plan.batch_size)
-    ]
+    nb, mm = int(vr.freqs.shape[0]), int(vr.freqs.shape[-1])
+    ints = []
+    for b, sys_b in enumerate(_systems_for_batch(systems, nb)):
+        nat_b = int(sys_b.numbers.shape[0])
+        ints.append(ir_ints(dmu[b, :, :nat_b, :], vr.modes[b, : 3 * nat_b, :]))
     return IRResult(vr.freqs, _pad_1d(ints, mm))
 
 
 def batch_raman_from_tensors(
-    plan: BatchPlan, vr: VibResult, da: Tensor
+    systems: Sequence[System], vr: VibResult, da: Tensor
 ) -> RamanResult:
     """Compute Raman intensities and depolarization ratios for 1D or 2D batches."""
-    if not plan.is_batched:
+    if vr.freqs.ndim == 1:
         ints, depol = raman_ints_depol(da, vr.modes)
         return RamanResult(vr.freqs, ints, depol)
-    mm = int(vr.freqs.shape[-1])
-    ps = [
-        raman_ints_depol(
-            da[b, :, :, : plan.nats[b], :], vr.modes[b, : 3 * plan.nats[b], :]
+    nb, mm = int(vr.freqs.shape[0]), int(vr.freqs.shape[-1])
+    ps = []
+    for b, sys_b in enumerate(_systems_for_batch(systems, nb)):
+        nat_b = int(sys_b.numbers.shape[0])
+        ps.append(
+            raman_ints_depol(
+                da[b, :, :, :nat_b, :], vr.modes[b, : 3 * nat_b, :]
+            )
         )
-        for b in range(plan.batch_size)
-    ]
     return RamanResult(
         vr.freqs,
         _pad_1d([p[0] for p in ps], mm),

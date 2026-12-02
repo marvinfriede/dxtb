@@ -18,8 +18,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, fields
 
+import torch
+import torch.nn.functional as F
 from tad_mctc.tree import Node, child
 from torch.utils import _pytree
 
@@ -182,6 +185,101 @@ class Result:
             v=v,
             precision=precision,
         )
+
+    @classmethod
+    def pack(
+        cls, results: Sequence[Result], target_atoms: int | None = None
+    ) -> Result:
+        """Right-pad and stack per-structure 1D :class:`Result` instances."""
+        if not results:
+            raise ValueError("Result.pack requires at least one Result.")
+        r0 = results[0]
+        mat = max(int(r.energy.shape[-1]) for r in results)
+        if target_atoms is not None:
+            if target_atoms < mat:
+                raise ValueError(f"target_atoms ({target_atoms}) < {mat}.")
+            mat = target_atoms
+        mao = max(
+            (
+                int(r.charges.mono.shape[-1])
+                if r.charges is not None
+                else (int(r.overlap.shape[-1]) if r.overlap is not None else 0)
+            )
+            for r in results
+        )
+        mmo = max(
+            (
+                int(r.emo.shape[-1])
+                if r.emo is not None
+                else (
+                    int(r.coefficients.shape[-1])
+                    if r.coefficients is not None
+                    else mao
+                )
+            )
+            for r in results
+        )
+
+        cls_p = tuple(
+            (lbl, _pad_to([r.classical[i][1] for r in results], (mat,)))
+            for i, (lbl, _) in enumerate(r0.classical)
+        )
+        tails = (
+            ("energy", (mat,)),
+            ("scf", (mat,)),
+            ("fenergy", (mat,)),
+            ("density", (mao, mao)),
+            ("coefficients", (mao, mmo)),
+            ("emo", (mmo,)),
+            ("occupation", (mmo,)),
+            ("hamiltonian", (mao, mao)),
+            ("overlap", (mao, mao)),
+            ("hcore", (mao, mao)),
+            ("dipole_integrals", (mao, mao)),
+            ("quadrupole_integrals", (mao, mao)),
+            ("iterations", ()),
+            ("converged", ()),
+            ("residual", ()),
+        )
+        pad = {
+            n: _pad_to([getattr(r, n) for r in results], tl) for n, tl in tails
+        }
+        ch = _pack_multipole(Charges, [r.charges for r in results], mao, mat)
+        pt = _pack_multipole(
+            Potential, [r.potential for r in results], mao, mat
+        )
+        return cls(classical=cls_p, charges=ch, potential=pt, **pad)  # type: ignore[arg-type]
+
+
+def _pad_to(
+    items: Sequence[Tensor | None], tail: tuple[int, ...]
+) -> Tensor | None:
+    if items[0] is None:
+        return None
+    if not tail:
+        shp = items[0].shape
+        return torch.stack([t.reshape(shp) for t in items])  # type: ignore[union-attr]
+    nt = len(tail)
+    out = []
+    for t in items:
+        assert t is not None
+        spec = [
+            x
+            for cur, tgt in zip(reversed(t.shape[-nt:]), reversed(tail))
+            for x in (0, tgt - cur)
+        ]
+        out.append(F.pad(t, spec) if any(spec) else t)
+    return torch.stack(out, dim=0)
+
+
+def _pack_multipole(cls: type, items: Sequence[Any], mao: int, mat: int) -> Any:
+    if items[0] is None:
+        return None
+    return cls(
+        mono=_pad_to([x.mono for x in items], (mao,)),
+        dipole=_pad_to([x.dipole for x in items], (mat, 3)),
+        quadrupole=_pad_to([x.quadrupole for x in items], (mat, 6)),
+    )
 
 
 def _flatten_result(

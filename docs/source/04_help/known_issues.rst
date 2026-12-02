@@ -43,11 +43,13 @@ Implicit SCF uses a prepared physical-root boundary
 ``differentiation="implicit"`` uses the functional physical-root derivative. Root
 acquisition and physical validation happen eagerly; the prepared-root CPSCF solve
 supports ordinary ``torch.autograd`` and its documented ``torch.func``
-transforms. Batched evaluations partition a batch into unpadded per-Composition
-single-``System`` lanes: lanes sharing the same ``System`` (and optional input
-presence) run together under ``torch.func.vmap``, while all other lanes use
-independent evaluation, padding heterogeneous shapes only when packing
-``Result``. Custom :class:`~dxtb.components.base.Interaction`
+transforms. Core singlepoint evaluation always operates on an unpadded 1D
+:class:`~dxtb.calculators.System`: conformer/CREST batches run via external
+``torch.func.vmap`` over a 1D :class:`~dxtb.Calculator` or
+:class:`~dxtb.calculators.System` (with PyTorch integrals), while right-padded
+2D batches (``batch_mode=1`` / ``batch_mode=2``) are evaluated per structure
+and right-padded only when packing ``Result``. Custom
+:class:`~dxtb.components.base.Interaction`
 subclasses are supported in both ``differentiation="unrolled"`` and
 ``differentiation="implicit"``; non-``Interaction`` objects and retired solver
 overrides fail explicitly instead of selecting another engine. The experimental
@@ -124,9 +126,10 @@ intentionally retired the following stateful legacy APIs:
 - Component cache-control and batch-culling methods (``cache_disable``,
   ``cache_enable``, ``cache_invalidate``, ``cache_is_setup``,
   ``cache_is_latest``, ``IndexHelper.cull`` / ``restore``, and cache ``cull`` /
-  ``restore``): ``Model.setup`` captures immutable setup data on ``System``,
-  and batched evaluations partition batches into unpadded single-``System``
-  lanes rather than culling padded batches.
+  ``restore``): ``Model.setup`` captures immutable setup data on a 1D
+  ``System``; conformer batches use external ``torch.func.vmap`` over a 1D
+  :class:`~dxtb.Calculator` / ``System``, and 2D right-padded batches are
+  evaluated per structure rather than culling padded batches.
 - Component mutation (``Component.update`` / ``reset``, the list methods
   ``update``, ``reset``, ``reset_all``, ``update_halogen`` and
   ``reset_halogen``, and ``Calculator.reset``): components are immutable
@@ -183,9 +186,9 @@ intentionally retired the following stateful legacy APIs:
   ``strict_e6bcompat``, low-level ``scf_results`` override kwargs,
   ``LegacyCompositionResult``, ``LegacySystemRoute``, ``classify_legacy_system``):
   configure SCF via :class:`~dxtb.config.Config` / :class:`~dxtb.config.ConfigSCF`,
-  and use :func:`dxtb._src.calculators.packed_result.evaluate_packed_systems`
-  and :func:`dxtb._src.calculators.lane_evaluation.can_vmap_system` for
-  internal multi-System routing.
+  and use :class:`~dxtb.Calculator` (or direct ``torch.func.vmap`` over a 1D
+  :class:`~dxtb.calculators.System`) for single-system, conformer/CREST, and
+  right-padded heterogeneous batch evaluations.
 
 
 Batched calculations hang with several CPU threads (fixed)

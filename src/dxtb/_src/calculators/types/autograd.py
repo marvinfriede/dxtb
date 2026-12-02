@@ -31,7 +31,6 @@ import torch
 from tad_mctc.exceptions import DeviceError, DtypeError
 
 from dxtb import OutputHandler, timer
-from dxtb._src.calculators.batch import evaluate_batch
 from dxtb._src.calculators.properties import functional as _fn
 from dxtb._src.constants import defaults
 from dxtb._src.typing import Any, Tensor
@@ -101,9 +100,6 @@ class AutogradCalculator(EnergyCalculator):
         EnergyCalculator.implemented_properties + DERIVATIVE_PROPERTIES
     )
 
-    def _f0(self, field: Tensor | None) -> Tensor:
-        return torch.zeros(3, **self.dd) if field is None else field
-
     def _eval(
         self,
         kernel: Callable[..., Tensor],
@@ -131,9 +127,9 @@ class AutogradCalculator(EnergyCalculator):
         ctx = contextlib.nullcontext() if keep_grad else torch.no_grad()
         try:
             with ctx:
-                plan = self._active_plan()
-                out = evaluate_batch(
-                    plan, kernel, pos, chrg, spin, field, fgrad, atom_axes=axes
+                runner = self._active_runner()
+                out = runner.run(
+                    kernel, pos, chrg, spin, field, fgrad, atom_axes=axes
                 )
         finally:
             timer.cuda_sync = old
@@ -264,7 +260,7 @@ class AutogradCalculator(EnergyCalculator):
             kw=kwargs,
         )
         # reshape (..., nat, 3, nat, 3) to (..., nat*3, nat*3) when requested
-        dof = 3 * self._plan.max_nat
+        dof = 3 * int(self.numbers.shape[-1])
         return h.reshape(*h.shape[:-4], dof, dof) if matrix else h
 
     def vibration(
@@ -324,7 +320,9 @@ class AutogradCalculator(EnergyCalculator):
             "project_translational": project_translational,
             "project_rotational": project_rotational,
         }
-        return _fn.batch_vibration_from_hessian(self._plan, positions, h, **pkw)
+        return _fn.batch_vibration_from_hessian(
+            self.systems, positions, h, **pkw
+        )
 
     def dipole(
         self,
@@ -708,7 +706,7 @@ class AutogradCalculator(EnergyCalculator):
             create_graph=False,
             **kwargs,
         )
-        return _fn.batch_ir_from_tensors(self._plan, vr, dmu)
+        return _fn.batch_ir_from_tensors(self.systems, vr, dmu)
 
     def raman(
         self,
@@ -780,7 +778,7 @@ class AutogradCalculator(EnergyCalculator):
             create_graph=False,
             **kwargs,
         )
-        return _fn.batch_raman_from_tensors(self._plan, vr, da)
+        return _fn.batch_raman_from_tensors(self.systems, vr, da)
 
     def _calculate_methods(self, properties: list[str]) -> list[str]:
         req = set(properties)

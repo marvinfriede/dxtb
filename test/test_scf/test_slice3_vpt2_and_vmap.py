@@ -296,7 +296,7 @@ def test_vpt2_implicit_matches_unrolled_to_4th_order_on_degenerate_ch4() -> (
     [("broyden", "potential"), ("cdiis", "fock")],
 )
 def test_implicit_vmap_conformer_batching(mixer: str, variable: str) -> None:
-    """Implicit SCF executes under LaneGroup vmap and matches serial grad/jacfwd/hessian."""
+    """Implicit SCF executes under conformer vmap and matches serial grad/jacfwd/hessian."""
     numbers, pos0 = _symmetric_molecule("H2O")
     sys_imp = _setup_system(
         numbers,
@@ -318,8 +318,8 @@ def test_implicit_vmap_conformer_batching(mixer: str, variable: str) -> None:
         GFN1_XTB,
         opts=sys_imp.config,
         dtype=torch.float64,
+        batch_mode=2,
     )
-    assert calc.plan.groups[0].use_vmap
     packed = calc.singlepoint(batch_pos)
     for idx, p in enumerate(conformers):
         ref = sys_imp.singlepoint(p)

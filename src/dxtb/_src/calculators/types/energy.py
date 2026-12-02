@@ -29,11 +29,7 @@ import inspect
 import torch
 
 from dxtb import OutputHandler, labels, timer
-from dxtb._src.calculators.batch import (
-    evaluate_batch,
-    pack_lane_results,
-    pad_atom_axes,
-)
+from dxtb._src.calculators.batch import pad_atom_axes
 from dxtb._src.calculators.model import System
 from dxtb._src.calculators.singlepoint import singlepoint
 from dxtb._src.constants import defaults
@@ -233,19 +229,18 @@ class EnergyCalculator(BaseCalculator):
         if "cuda_sync_in_scf" in kwargs:
             timer.cuda_sync = bool(kwargs["cuda_sync_in_scf"])
         try:
-            plan = self._active_plan()
-            res = evaluate_batch(
-                plan,
+            runner = self._active_runner()
+            res = runner.run(
                 singlepoint,
                 positions,
                 chrg,
                 spin,
                 field,
                 field_grad,
-                pack=pack_lane_results,
+                pack=Result.pack,
             )
             if kwargs:
-                _write_integrals(res, plan.groups[0].system, kwargs)
+                _write_integrals(res, runner.systems[0], kwargs)
         finally:
             timer.cuda_sync = old
         self._ncalcs += 1
@@ -293,30 +288,33 @@ class EnergyCalculator(BaseCalculator):
         )
         return res.energy.sum(-1, keepdim=keepdim)
 
+    def _f0(self, field: Tensor | None) -> Tensor:
+        if field is None:
+            return torch.zeros(3, **self.dd)
+        if not isinstance(field, Tensor):
+            raise TypeError(
+                f"field must be a Tensor or None, not {type(field).__name__}."
+            )
+        return field
+
     def _bond_orders_from_result(self, result: Result) -> Tensor:
         if result.overlap is None or result.density is None:
             raise RuntimeError(
                 "Bond orders require overlap and density matrices."
             )
-        plan = self._plan
-        if not plan.is_batched or (
-            len(plan.groups) == 1 and plan.groups[0].nat == plan.max_nat
-        ):
+        if self.batch_mode in (0, 2):
             return get_bond_order(
-                result.overlap, result.density, plan.groups[0].system.ihelp
+                result.overlap, result.density, self._runner.systems[0].ihelp
             )
-        lanes = []
-        for b in range(plan.batch_size):
-            ih = plan.lane_systems[b].ihelp
-            nao = ih.nao
-            lanes.append(
-                get_bond_order(
-                    result.overlap[b, :nao, :nao],
-                    result.density[b, :nao, :nao],
-                    ih,
-                )
+        items = [
+            get_bond_order(
+                result.overlap[b, : sys_b.ihelp.nao, : sys_b.ihelp.nao],
+                result.density[b, : sys_b.ihelp.nao, : sys_b.ihelp.nao],
+                sys_b.ihelp,
             )
-        return pad_atom_axes(lanes, plan.max_nat, (0, 1))
+            for b, sys_b in enumerate(self._runner.systems)
+        ]
+        return pad_atom_axes(items, int(self.numbers.shape[-1]), (0, 1))
 
     def bond_orders(
         self,

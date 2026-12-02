@@ -119,10 +119,9 @@ def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
 
     result = calc.singlepoint(positions)
     assert result.charges is not None
-    lane_edisp: list[torch.Tensor] = []
-    for b in range(calc.plan.batch_size):
-        sys_b = calc.plan.lane_systems[b]
-        nat_b = calc.plan.nats[b]
+    per_sys_edisp: list[torch.Tensor] = []
+    for b, sys_b in enumerate(calc.systems):
+        nat_b = int(sys_b.numbers.shape[0])
         nao_b = sys_b.ihelp.nao
         d4sc_b = sys_b.interactions.get_interaction("DispersionD4SC")
         cache_b = d4sc_b.get_cache(
@@ -130,8 +129,8 @@ def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
         )
         assert result.charges.mono is not None
         ch_b = Charges(mono=result.charges.mono[b, :nao_b])
-        lane_edisp.append(d4sc_b.get_energy(cache_b, ch_b, sys_b.ihelp))
-    edisp = pack(lane_edisp)
+        per_sys_edisp.append(d4sc_b.get_energy(cache_b, ch_b, sys_b.ihelp))
+    edisp = pack(per_sys_edisp)
     assert pytest.approx(ref.cpu(), abs=10 * tol, rel=tol) == edisp.cpu()
 
 

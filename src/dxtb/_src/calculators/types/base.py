@@ -18,9 +18,9 @@
 Calculators: Base Class
 =======================
 
-A base class for all calculators owning a fixed :class:`Model` and a
-precomputed :class:`BatchPlan`. All calculators inherit from this class and
-implement :meth:`calculate`, the corresponding property methods, and
+A base class for all calculators owning a fixed :class:`Model` and its
+precomputed 1D :class:`System` tuple. All calculators inherit from this class
+and implement :meth:`calculate`, the corresponding property methods, and
 :attr:`implemented_properties`.
 """
 
@@ -35,7 +35,7 @@ from tad_mctc.exceptions import DtypeError
 from tad_mctc.typing import TensorLike
 
 from dxtb import IndexHelper, OutputHandler, labels
-from dxtb._src.calculators.batch import BatchPlan, build_batch_plan
+from dxtb._src.calculators.batch import BatchRunner, make_runner
 from dxtb._src.calculators.model import Model, System
 from dxtb._src.calculators.properties.vibration import (
     IRResult,
@@ -109,16 +109,16 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
     model: Model
     """Underlying stateless xTB :class:`Model` definition."""
 
-    _plan: BatchPlan
-    _plan_sig: tuple[Any, ...]
+    _runner: BatchRunner
+    _runner_sig: tuple[Any, ...]
     _ncalcs: int
 
     __slots__ = [
         "numbers",
         "opts",
         "model",
-        "_plan",
-        "_plan_sig",
+        "_runner",
+        "_runner_sig",
         "_ncalcs",
     ]
 
@@ -232,12 +232,11 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
                 interaction=int_tuple,
                 auto_int_level=auto_int_level,
             )
-            self._plan = build_batch_plan(
+            self.numbers, self._runner = make_runner(
                 numbers, self.model, batch_mode=batch_mode, dd=self.dd
             )
-            self._plan_sig = self._param_sig()
-            self.numbers = self._plan.numbers
-            self.opts = self._plan.groups[0].system.config
+            self._runner_sig = self._param_sig()
+            self.opts = self._runner.systems[0].config
 
         self._ncalcs = 0
         timer.stop("Calculator")
@@ -246,50 +245,47 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
         return (id(self.model), self.model.par.state_signature())
 
     @property
-    def plan(self) -> BatchPlan:
-        """Precomputed :class:`BatchPlan` for this Calculator."""
-        return self._plan
-
-    @property
     def batch_mode(self) -> int:
         """Batch mode (``0`` for 1D, ``1`` for padded 2D, ``2`` for conformers)."""
-        return self._plan.batch_mode
+        return self._runner.batch_mode
+
+    @property
+    def systems(self) -> tuple[System, ...]:
+        """Precomputed 1D :class:`System` tuple for this Calculator."""
+        return self._runner.systems
 
     @property
     def system(self) -> System:
-        """Single-molecule 1D :class:`System` (only defined when ``batch_mode == 0``)."""
-        if self._plan.is_batched:
+        """Single 1D :class:`System` (defined when ``batch_mode in (0, 2)``)."""
+        if self.batch_mode == 1:
             raise AttributeError(
-                "Batched Calculator holds per-composition 1D Systems in `calc.plan`."
+                "Heterogeneous batched Calculator holds per-structure 1D Systems in `calc.systems`."
             )
-        return self._plan.groups[0].system
+        return self._runner.systems[0]
 
     @property
     def ihelp(self) -> IndexHelper:
-        """Single-molecule :class:`IndexHelper` (only defined when ``batch_mode == 0``)."""
+        """Single-molecule :class:`IndexHelper` (defined when ``batch_mode in (0, 2)``)."""
         return self.system.ihelp
 
     @property
     def classicals(self) -> ClassicalList:
         """Read-only :class:`ClassicalList` view of configured classical terms."""
-        return self._plan.groups[0].system.classicals
+        return self._runner.systems[0].classicals
 
     @property
     def interactions(self) -> InteractionList:
         """Read-only :class:`InteractionList` view of configured interaction terms."""
-        return self._plan.groups[0].system.interactions
+        return self._runner.systems[0].interactions
 
-    def _refresh_plan(self) -> None:
-        self._plan = self._plan.rebuild(self.model, self.dd)
-        self._plan_sig = self._param_sig()
-
-    def _active_plan(self) -> BatchPlan:
-        """Return ``self._plan`` or refresh when ``model`` / ``par`` changes."""
+    def _active_runner(self) -> BatchRunner:
+        """Return ``self._runner`` or rebuild when ``model`` / ``par`` changes."""
         if torch.is_grad_enabled() and self.model.par.has_grad_parameters():
-            return self._plan.rebuild(self.model, self.dd)
-        if self._param_sig() != self._plan_sig:
-            self._refresh_plan()
-        return self._plan
+            return self._runner.rebuild(self.model, self.dd)
+        if self._param_sig() != self._runner_sig:
+            self._runner = self._runner.rebuild(self.model, self.dd)
+            self._runner_sig = self._param_sig()
+        return self._runner
 
     @abstractmethod
     def calculate(
@@ -376,7 +372,7 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
 
     @override
     def type(self, dtype: torch.dtype) -> Self:
-        """Convert the calculator and its ``BatchPlan`` in place to ``dtype``."""
+        """Convert the calculator and its systems in place to ``dtype``."""
         if self.dtype == dtype:
             return self
         if not self.__slots__:
@@ -388,15 +384,15 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
                 f"Only '{self.allowed_dtypes}' allowed (got '{dtype}')."
             )
         if self.device.type == "meta":
-            plan = self._plan.to(dtype=dtype)
-            sig = self._plan_sig
+            runner = self._runner.to(dtype=dtype)
+            sig = self._runner_sig
         else:
-            plan = self._plan.rebuild(
+            runner = self._runner.rebuild(
                 self.model, {"device": self.device, "dtype": dtype}
             )
             sig = self._param_sig()
-        self._plan = plan
-        self._plan_sig = sig
+        self._runner = runner
+        self._runner_sig = sig
         self.override_dtype(dtype)
         return self
 
@@ -423,21 +419,23 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
             )
 
         if dt == self.dtype or dev.type == "meta":
-            plan = self._plan.to(device=dev, dtype=dt)
-            sig = self._plan_sig
+            runner = self._runner.to(device=dev, dtype=dt)
+            sig = self._runner_sig
         else:
-            plan = self._plan.rebuild(self.model, {"device": dev, "dtype": dt})
+            runner = self._runner.rebuild(
+                self.model, {"device": dev, "dtype": dt}
+            )
             sig = self._param_sig()
 
         obj = self.__class__.__new__(self.__class__)
         obj.override_device(dev)
         obj.override_dtype(dt)
         obj.model = self.model
-        obj._plan = plan
-        obj.numbers = plan.numbers
+        obj._runner = runner
+        obj._runner_sig = sig
+        obj.numbers = self.numbers.to(dev)
         obj.opts = self.opts
         obj._ncalcs = self._ncalcs
-        obj._plan_sig = sig
         return obj
 
     def __str__(self) -> str:  # pragma: no cover

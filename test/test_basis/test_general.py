@@ -602,7 +602,7 @@ def test_basis_and_setups_keep_parametrization_in_place() -> None:
                 )
             ),
         )
-        eval_sys = calc_f32._active_plan().groups[0].system
+        eval_sys = calc_f32._active_runner().systems[0]
     assert eval_sys.h0_setup.selfenergy.dtype == torch.float32
     assert eval_sys.h0_setup.selfenergy.device == torch.device("cpu")
 

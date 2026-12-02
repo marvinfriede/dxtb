@@ -123,7 +123,7 @@ def _energy(system: System, method: str, driver: str) -> dict[str, Tensor]:
     result_charges = res.charges
     assert result_charges is not None
     mono = result_charges.mono
-    if not calc.plan.is_batched:
+    if calc.batch_mode == 0 and pos.ndim == 2:
         icache = calc.interactions.get_cache(
             numbers=calc.numbers, positions=pos, ihelp=calc.ihelp
         )
@@ -141,9 +141,13 @@ def _energy(system: System, method: str, driver: str) -> dict[str, Tensor]:
         per_label: dict[str, list[Tensor]] = {}
         sh_list: list[Tensor] = []
         at_list: list[Tensor] = []
-        for b in range(calc.plan.batch_size):
-            sys_b = calc.plan.lane_systems[b]
-            nat_b = calc.plan.nats[b]
+        systems = (
+            calc.systems
+            if calc.batch_mode == 1
+            else (calc.system,) * int(pos.shape[0])
+        )
+        for b, sys_b in enumerate(systems):
+            nat_b = int(sys_b.numbers.shape[0])
             nao_b = sys_b.ihelp.nao
             icache_b = sys_b.interactions.get_cache(
                 numbers=sys_b.numbers,

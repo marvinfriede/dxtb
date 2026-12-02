@@ -236,14 +236,18 @@ Transforms, ``vmap``, and Differentiation
   tuple (including a ``NamedTuple``) or dict of them; anything else raises
   :class:`TypeError` at setup. Its floating-point dtype may differ from the
   component's.
-- **Hook purity and automatic ``vmap`` fallback**: ``get_cache``,
-  ``get_energy``, and interaction potential/energy hooks must be pure
-  functions of their arguments and the component's fields. Custom components
-  that hit a genuine PyTorch ``vmap`` operator limitation (such as ``.item()``
-  or data-dependent host branching) automatically fall back to independent
-  per-lane evaluation. Unrelated user exceptions propagate unmodified, and lane
-  evaluation errors carry ``exc.source_id`` identifying the failing source
-  lane.
+- **Hook purity and ``vmap`` compatibility**: ``get_cache``, ``get_energy``,
+  and interaction potential/energy hooks must be pure functions of their
+  arguments and the component's fields. Single-system evaluation operates on
+  one 1D :class:`~dxtb.calculators.System`; conformer/CREST batches can be
+  evaluated directly with external ``torch.func.vmap`` over a 1D
+  :class:`~dxtb.Calculator` or :class:`~dxtb.calculators.System` when using
+  PyTorch integrals, while right-padded 2D batches (``batch_mode=1`` /
+  ``batch_mode=2``) are evaluated per structure via the compatibility adapter.
+  Custom components that rely on operations unsupported by ``torch.func.vmap``
+  (such as ``.item()`` or data-dependent host branching) should be evaluated
+  serially or via the ``batch_mode=1`` / ``batch_mode=2`` compatibility adapter
+  rather than external ``torch.func.vmap``.
 - **Differentiation**: Tensor fields of a component or its cache participate
   in autograd under both ``differentiation="unrolled"`` and
   ``differentiation="implicit"``.

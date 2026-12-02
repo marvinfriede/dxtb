@@ -132,12 +132,12 @@ def test_single_index_identity_and_single_check_per_evaluation(
         par,
         opts=sys_oh2.config,
         dtype=torch.float64,
+        batch_mode=2,
     )
     captured_inputs.clear()
     grouped_res = calc_grp.singlepoint(torch.stack((pos, pos * 1.01)))
     assert captured_inputs and all(
-        inp.index is calc_grp.plan.groups[0].system.ihelp
-        for inp in captured_inputs
+        inp.index is calc_grp.system.ihelp for inp in captured_inputs
     )
     torch.testing.assert_close(
         grouped_res.energy[0].sum(), e_ref, atol=1e-11, rtol=1e-11
@@ -154,7 +154,7 @@ def test_single_index_identity_and_single_check_per_evaluation(
     captured_inputs.clear()
     packed_res = calc_het.singlepoint(torch.stack((pos, pos_h2_pad)))
     assert [inp.index for inp in captured_inputs] == [
-        g.system.ihelp for g in calc_het.plan.groups
+        s.ihelp for s in calc_het.systems
     ]
     torch.testing.assert_close(
         packed_res.energy[0].sum(), e_ref, atol=1e-11, rtol=1e-11

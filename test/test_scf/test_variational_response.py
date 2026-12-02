@@ -416,9 +416,8 @@ def test_vmap_conformer_calculator_and_nested_outer_transforms() -> None:
         "differentiation": "implicit",
         "verbosity": 0,
     }
-    calc_b = Calculator(nums_b, GFN2_XTB, opts=opts, **_DD64)
+    calc_b = Calculator(nums_b, GFN2_XTB, opts=opts, batch_mode=2, **_DD64)
     calc_s = Calculator(nums_1d, GFN2_XTB, opts=opts, **_DD64)
-    assert calc_b._plan.groups[0].use_vmap
 
     fg0 = torch.eye(3, **_DD64) * 0.002
     fg_b = fg0.unsqueeze(0).expand(3, 3, 3).clone()

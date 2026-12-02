@@ -109,7 +109,7 @@ def test_change_type_after_energy(int_driver: str) -> None:
     ids=["1d", "2d"],
 )
 def test_to_meta_and_cross_device_rebuild(numbers: torch.Tensor) -> None:
-    """Converting to meta and cross-device BatchPlan.rebuild succeed."""
+    """Converting to meta and cross-device runner.rebuild succeed."""
     calc = Calculator(
         numbers,
         GFN1_XTB,
@@ -121,26 +121,24 @@ def test_to_meta_and_cross_device_rebuild(numbers: torch.Tensor) -> None:
     assert moved.device.type == "meta"
     assert moved.dtype == torch.float64
     assert moved.numbers.device.type == "meta"
-    assert moved.plan.groups[0].system.device.type == "meta"
-    assert moved.plan.groups[0].index_tensor.device.type == "meta"
+    assert all(s.device.type == "meta" for s in moved.systems)
 
     moved32 = calc.to(device=torch.device("meta"), dtype=torch.float32)
     assert moved32.device.type == "meta"
     assert moved32.dtype == torch.float32
-    assert moved32.plan.groups[0].system.dtype == torch.float32
+    assert all(s.dtype == torch.float32 for s in moved32.systems)
 
-    rebuilt = calc.plan.rebuild(
+    rebuilt = calc._runner.rebuild(
         calc.model, {"device": torch.device("meta"), "dtype": torch.float32}
     )
-    assert rebuilt.numbers.device.type == "meta"
-    assert rebuilt.groups[0].system.device.type == "meta"
-    assert rebuilt.groups[0].system.dtype == torch.float32
-    assert rebuilt.groups[0].index_tensor.device.type == "meta"
+    assert len(rebuilt.systems) == len(calc.systems)
+    assert all(s.device.type == "meta" for s in rebuilt.systems)
+    assert all(s.dtype == torch.float32 for s in rebuilt.systems)
 
 
 def test_type_exception_safe(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A failing Calculator.type keeps dtype and plan intact so retries run."""
-    from dxtb._src.calculators.batch import BatchPlan
+    """A failing Calculator.type keeps dtype and systems intact so retries run."""
+    from dxtb._src.calculators.batch import SingleSystem
 
     calc = Calculator(
         torch.tensor([1, 1]),
@@ -148,25 +146,84 @@ def test_type_exception_safe(monkeypatch: pytest.MonkeyPatch) -> None:
         dtype=torch.float64,
         opts={"int_driver": labels.INTDRIVER_PYTORCH, "verbosity": 0},
     )
-    orig_rebuild = BatchPlan.rebuild
+    orig_rebuild = SingleSystem.rebuild
     calls = 0
 
-    def flaky_rebuild(self: BatchPlan, model, dd):
+    def flaky_rebuild(self: SingleSystem, model, dd):
         nonlocal calls
         calls += 1
         if calls == 1:
             raise RuntimeError("injected rebuild failure")
         return orig_rebuild(self, model, dd)
 
-    monkeypatch.setattr(BatchPlan, "rebuild", flaky_rebuild)
+    monkeypatch.setattr(SingleSystem, "rebuild", flaky_rebuild)
 
     with pytest.raises(RuntimeError, match="injected rebuild failure"):
         calc.type(torch.float32)
 
     assert calc.dtype == torch.float64
-    assert calc.plan.groups[0].system.dtype == torch.float64
+    assert calc.system.dtype == torch.float64
 
     calc.type(torch.float32)
     assert calls == 2
     assert calc.dtype == torch.float32
-    assert calc.plan.groups[0].system.dtype == torch.float32
+    assert calc.system.dtype == torch.float32
+
+
+def test_missing_libcint_dependency_is_not_replaced_by_pytorch() -> None:
+    """An unavailable explicit libcint request propagates its import error."""
+    import subprocess
+    import sys
+    from os import environ
+    from pathlib import Path
+
+    script = r"""
+import builtins
+original_import = builtins.__import__
+def without_tad_libcint(name, globals=None, locals=None, fromlist=(), level=0):
+    if name == "tad_libcint" or name.startswith("tad_libcint."):
+        raise ModuleNotFoundError("No module named 'tad_libcint'", name="tad_libcint")
+    return original_import(name, globals, locals, fromlist, level)
+builtins.__import__ = without_tad_libcint
+import torch
+from dxtb import Calculator, GFN1_XTB, OutputHandler, labels
+from dxtb.config import Config
+try:
+    Calculator(
+        torch.tensor([1, 1], dtype=torch.int64),
+        GFN1_XTB,
+        opts={
+            "method": labels.GFN1_XTB,
+            "int_driver": "libcint",
+            "int_level": labels.INTLEVEL_QUADRUPOLE,
+            "mixer": "linear",
+            "maxiter": 2,
+            "verbosity": 0,
+        },
+        dtype=torch.float64,
+    )
+except ValueError as exc:
+    assert "interface is not installed" in str(exc)
+else:
+    raise AssertionError("explicit libcint request was not rejected")
+OutputHandler.clear_warnings()
+default_config = Config.create(
+    method=labels.GFN1_XTB,
+    int_driver=labels.INTDRIVER_LIBCINT,
+)
+assert default_config.ints.driver == labels.INTDRIVER_PYTORCH
+assert any("Falling back to the PyTorch driver" in message for message, _ in OutputHandler.warnings)
+print("EXPLICIT_REJECT_AND_DEFAULT_WARNED_FALLBACK")
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={
+            **environ,
+            "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"),
+        },
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "EXPLICIT_REJECT_AND_DEFAULT_WARNED_FALLBACK" in completed.stdout

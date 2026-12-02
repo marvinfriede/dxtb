@@ -450,3 +450,55 @@ def test_direct_constructors_and_frozen_values_remain_compatible() -> None:
         potential.mono = _tensor(3)  # type: ignore[misc]
     with pytest.raises(FrozenInstanceError):
         multipoles.dipole = _tensor(3)  # type: ignore[misc]
+
+
+def test_classical_display_key_collision_resolution() -> None:
+    """Result.get_energies() never collides on pre-suffixed classical labels."""
+    e1 = torch.tensor([0.1, 0.2], dtype=torch.float64)
+    e2 = torch.tensor([0.3, 0.4], dtype=torch.float64)
+    e3 = torch.tensor([0.5, 0.6], dtype=torch.float64)
+    e4 = torch.tensor([0.7, 0.8], dtype=torch.float64)
+    classical_entries = (
+        ("Custom", e1),
+        ("Custom", e2),
+        ("Custom (1)", e3),
+        ("Custom (2)", e4),
+    )
+    total = e1 + e2 + e3 + e4
+    res = Result.snapshot(
+        energy=total,
+        scf=torch.zeros_like(total),
+        classical=classical_entries,
+        fenergy=torch.zeros_like(total),
+        iterations=torch.tensor(0, dtype=torch.int64),
+    )
+    energies = res.get_energies()
+    sub = energies["Classical"]["sub"]
+    assert isinstance(sub, dict)
+    assert list(sub.keys()) == [
+        "Custom (1)",
+        "Custom (2)",
+        "Custom (1) (1)",
+        "Custom (2) (1)",
+    ]
+    assert [v["value"] for v in sub.values()] == pytest.approx(
+        [0.3, 0.7, 1.1, 1.5], abs=1e-15
+    )
+    assert sum(v["value"] for v in sub.values()) == pytest.approx(
+        energies["Classical"]["value"], abs=1e-15
+    )
+    assert res.classical == classical_entries
+
+    classical_rev = (("Custom (1)", e3), ("Custom", e1), ("Custom", e2))
+    res_rev = Result.snapshot(
+        energy=e1 + e2 + e3,
+        scf=torch.zeros_like(e1),
+        classical=classical_rev,
+        fenergy=torch.zeros_like(e1),
+        iterations=torch.tensor(0, dtype=torch.int64),
+    )
+    sub_rev = res_rev.get_energies()["Classical"]["sub"]
+    assert list(sub_rev.keys()) == ["Custom (1)", "Custom (2)", "Custom (3)"]
+    assert [v["value"] for v in sub_rev.values()] == pytest.approx(
+        [1.1, 0.3, 0.7], abs=1e-15
+    )
