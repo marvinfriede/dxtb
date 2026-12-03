@@ -327,8 +327,10 @@ def test_scf_input_tree_uses_explicit_integral_tensors_for_raw_map(
         _run_root,
     )
 
+    from torch.utils import _pytree as pytree
+
     from dxtb import GFN1_XTB
-    from dxtb._src.scf.implicit import _ImplicitPotentialMap, flatten_scf_inputs
+    from dxtb._src.scf.implicit import _ImplicitPotentialMap
 
     case = _case(
         "H2",
@@ -347,8 +349,21 @@ def test_scf_input_tree_uses_explicit_integral_tensors_for_raw_map(
     assert root_record.converged
     _, layout = _initial_state(case, case.inputs)
     assert layout is not None
-    parameters, spec = flatten_scf_inputs(case.inputs)
-    adapter = _ImplicitPotentialMap(spec=spec, layout=layout)
+    leaves, spec = pytree.tree_flatten(case.inputs)
+    parameters = tuple(
+        (
+            leaf.contiguous().clone()
+            if isinstance(leaf, torch.Tensor) and leaf.is_floating_point()
+            else leaf
+        )
+        for leaf in leaves
+    )
+    adapter = _ImplicitPotentialMap(
+        spec=spec,
+        layout=layout,
+        static_leaves=(None,) * len(parameters),
+        dynamic_indices=tuple(range(len(parameters))),
+    )
     expected = _map_fn(case, case.inputs, layout)(root_record.root)
     actual = adapter.evaluate(root_record.root, *parameters)
     torch.testing.assert_close(actual.mapped_x, expected.mapped_x)
@@ -1236,7 +1251,7 @@ def test_no2_potential_implicit_response_matches_dense_ift_and_physical_fd(
     from torch.utils import _pytree as pytree
 
     from dxtb import GFN2_XTB
-    from dxtb._src.scf.implicit import _ImplicitPotentialMap, flatten_scf_inputs
+    from dxtb._src.scf.implicit import _ImplicitPotentialMap
     from dxtb._src.scf.map import (
         electronic_energy_from_spectral,
         free_energy_from_spectral,
@@ -1283,9 +1298,22 @@ def test_no2_potential_implicit_response_matches_dense_ift_and_physical_fd(
     )
     _, layout = _initial_state(case, case.inputs)
     assert layout is not None
-    parameters, spec = flatten_scf_inputs(case.inputs)
-    adapter = _ImplicitPotentialMap(spec=spec, layout=layout)
-    perturbed_one, _ = flatten_scf_inputs(_inputs_at_field(case, unit))
+    leaves, spec = pytree.tree_flatten(case.inputs)
+    parameters = tuple(
+        (
+            leaf.contiguous().clone()
+            if isinstance(leaf, torch.Tensor) and leaf.is_floating_point()
+            else leaf
+        )
+        for leaf in leaves
+    )
+    adapter = _ImplicitPotentialMap(
+        spec=spec,
+        layout=layout,
+        static_leaves=(None,) * len(parameters),
+        dynamic_indices=tuple(range(len(parameters))),
+    )
+    perturbed_one, _ = pytree.tree_flatten(_inputs_at_field(case, unit))
     directions = tuple(
         (
             (p1 - p0)

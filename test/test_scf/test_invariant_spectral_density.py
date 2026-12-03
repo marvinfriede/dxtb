@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 
 import pytest
@@ -29,7 +30,6 @@ from torch.func import jacfwd, jacrev, jvp
 
 from dxtb._src.scf import spectral as spectral_module
 from dxtb._src.scf.spectral import (
-    _matrix_expm1,
     _matrix_fermi,
     _prepare_matrix,
     _projector,
@@ -99,10 +99,10 @@ def test_electron_response_guard_matches_always_response_reference(
         )
         return (density.diagonal(dim1=-2, dim2=-1) * weight).sum()
 
-    original_guard = spectral_module._tracks_derivatives
+    original_guard = spectral_module.tracks_derivatives
 
     def evaluate(guard):
-        monkeypatch.setattr(spectral_module, "_tracks_derivatives", guard)
+        monkeypatch.setattr(spectral_module, "tracks_derivatives", guard)
         value = observable(hamiltonian, electrons, temperature)
         grad_h, grad_nel, grad_kt = torch.func.grad(
             observable, argnums=(0, 1, 2)
@@ -174,7 +174,7 @@ def test_electron_response_guard_matches_always_response_reference(
 
     reference = evaluate(lambda _: True)
     optimized = evaluate(original_guard)
-    monkeypatch.setattr(spectral_module, "_tracks_derivatives", original_guard)
+    monkeypatch.setattr(spectral_module, "tracks_derivatives", original_guard)
     for actual, expected in zip(optimized, reference):
         torch.testing.assert_close(actual, expected, atol=2.0e-10, rtol=2.0e-10)
 
@@ -1034,11 +1034,20 @@ def test_fermi_matrix_cutoff_envelope_is_rotation_independent(
 
 
 def test_fermi_matrix_unsupported_and_nonfinite_bounds_fail_closed() -> None:
-    """Unsupported and non-finite exponent bounds never return finite values."""
+    """Wide cold spectra succeed while non-finite and invalid-kt inputs fail closed."""
     active = torch.ones(2, dtype=torch.bool)
     kt = torch.tensor(3.1e-7, dtype=torch.float64)
+    wide = torch.diag(torch.tensor([0.0, 5000.0], dtype=torch.float64))
+    wide_res = _matrix_fermi(wide, torch.zeros_like(kt), kt, active)
+    assert torch.isfinite(wide_res).all()
+    torch.testing.assert_close(
+        wide_res,
+        torch.diag(torch.tensor([0.5, 0.0], dtype=torch.float64)),
+        atol=1.0e-14,
+        rtol=0.0,
+    )
+
     for matrix in (
-        torch.diag(torch.tensor([0.0, 5000.0], dtype=torch.float64)),
         torch.tensor(
             [[0.0, float("inf")], [float("inf"), 0.0]], dtype=torch.float64
         ),
@@ -1049,16 +1058,25 @@ def test_fermi_matrix_unsupported_and_nonfinite_bounds_fail_closed() -> None:
         result = _matrix_fermi(matrix, torch.zeros_like(kt), kt, active)
         assert torch.isnan(result).all()
 
-    hamiltonian = torch.diag(torch.tensor([0.0, 5000.0], dtype=torch.float64))
+    neg_kt_res = _matrix_fermi(
+        wide,
+        torch.zeros_like(kt),
+        torch.tensor(-1.0e-4, dtype=torch.float64),
+        active,
+    )
+    assert torch.isnan(neg_kt_res).all()
+
+    hamiltonian = torch.diag(torch.tensor([0.0, 1.0], dtype=torch.float64))
     electrons = torch.tensor([1.0, 0.0], dtype=torch.float64)
     energies = torch.linalg.eigvalsh(hamiltonian).expand(2, -1)
     state = filling._get_fermi_occupation_core_state(
         electrons, energies, kt, thr=1.0e-10, maxiter=300, diff_order=2
     )
     assert state.result.status.converged.all()
-    density = fermi_density_matrix(hamiltonian, electrons, kt, state)
+    bad_h = torch.diag(torch.tensor([0.0, float("inf")], dtype=torch.float64))
+    density = fermi_density_matrix(bad_h, electrons, kt, state)
     _, free_energy_trace = fermi_density_and_free_energy(
-        hamiltonian,
+        bad_h,
         electrons,
         kt,
         state,
@@ -1228,23 +1246,26 @@ def test_fermi_matrix_scaling_is_lane_local_under_vmap() -> None:
     torch.testing.assert_close(batched, explicit, atol=1.0e-13, rtol=1.0e-13)
 
 
-@pytest.mark.parametrize("bad_value", [float("inf"), float("nan"), 1.01])
+@pytest.mark.parametrize("bad_mode", ["inf", "nan", "neg_kt"])
 def test_fermi_matrix_direct_batch_isolates_unsupported_lane(
-    bad_value: float,
+    bad_mode: str,
 ) -> None:
-    """An unsupported direct-batch lane is sanitized before matrix solves."""
+    """An invalid direct-batch lane is sanitized without harming neighbor lanes."""
     kt = torch.tensor(9.5e-4, dtype=torch.float64)
     supported = torch.diag(torch.tensor([-2.0e-4, 3.0e-4], dtype=torch.float64))
+    bad_entry = (
+        float("inf")
+        if bad_mode == "inf"
+        else (float("nan") if bad_mode == "nan" else 0.5)
+    )
     unsupported = torch.diag(
-        torch.tensor(
-            [0.1, bad_value * (4.0 * float(2**30) * float(kt))],
-            dtype=torch.float64,
-        )
+        torch.tensor([0.1, bad_entry], dtype=torch.float64)
     )
     matrices = torch.stack((supported, unsupported))
     active = torch.ones((2, 2), dtype=torch.bool)
     shifts = torch.zeros(2, dtype=torch.float64)
-    temperatures = torch.full((2,), float(kt), dtype=torch.float64)
+    bad_kt = -float(kt) if bad_mode == "neg_kt" else float(kt)
+    temperatures = torch.tensor([float(kt), bad_kt], dtype=torch.float64)
 
     batched = _matrix_fermi(matrices, shifts, temperatures, active)
     expected = _matrix_fermi(
@@ -1291,13 +1312,8 @@ def test_fermi_matrix_vmap_isolates_unsupported_lane_and_jvp() -> None:
     kt = torch.tensor(9.5e-4, dtype=torch.float64)
     active = torch.ones(2, dtype=torch.bool)
     supported = torch.diag(torch.tensor([-2.0e-4, 3.0e-4], dtype=torch.float64))
-    over_limit = torch.diag(
-        torch.tensor(
-            [0.1, 1.01 * 4.0 * float(2**30) * float(kt)],
-            dtype=torch.float64,
-        )
-    )
-    matrices = torch.stack((supported, over_limit))
+    invalid = torch.diag(torch.tensor([0.1, float("inf")], dtype=torch.float64))
+    matrices = torch.stack((supported, invalid))
     direction = torch.diag(torch.tensor([1.0, -0.5], dtype=torch.float64))
 
     def response(matrix: torch.Tensor, delta: torch.Tensor) -> torch.Tensor:
@@ -1312,11 +1328,10 @@ def test_fermi_matrix_vmap_isolates_unsupported_lane_and_jvp() -> None:
     values = torch.func.vmap(response)(matrices, parameters)
 
     def jvp_one(matrix: torch.Tensor, delta: torch.Tensor) -> torch.Tensor:
-        return jvp(
-            lambda value: response(matrix, value),
-            (delta,),
-            (torch.ones_like(delta),),
-        )[1]
+        def fixed_matrix(value: torch.Tensor) -> torch.Tensor:
+            return response(matrix, value)
+
+        return jvp(fixed_matrix, (delta,), (torch.ones_like(delta),))[1]
 
     vmapped_jvp = torch.func.vmap(jvp_one)(matrices, parameters)
     standalone_jvp = jvp_one(supported, parameters[0])
@@ -1527,7 +1542,7 @@ def test_rotated_fermi_matrix_p14_p15_boundary_derivatives() -> None:
 def test_fermi_matrix_high_scale_boundaries(
     lower_power: int, upper_power: int
 ) -> None:
-    """High outer-scale transitions are lane-local and explicitly bounded."""
+    """High-exponent spectra stay finite and accurate through 3rd order."""
     kt = torch.tensor(9.5e-4, dtype=torch.float64)
     frontier = 0.4 * kt
     active = torch.ones(2, dtype=torch.bool)
@@ -1537,11 +1552,7 @@ def test_fermi_matrix_high_scale_boundaries(
     )
     upper = threshold_exponent * factors * kt
     parameters = torch.zeros_like(upper)
-    matrix_bounds = torch.maximum(
-        (frontier / kt).abs().expand_as(upper), (upper / kt).abs()
-    )
-    required = torch.ceil(torch.log2(matrix_bounds / 4.0)).to(torch.long)
-    assert required.tolist() == [lower_power, lower_power, upper_power]
+    del upper_power
 
     def response(parameter: torch.Tensor, high: torch.Tensor) -> torch.Tensor:
         matrix = torch.diag(torch.stack((frontier + parameter, high)))
@@ -1561,20 +1572,17 @@ def test_fermi_matrix_high_scale_boundaries(
     derivatives_reverse = torch.func.vmap(third_reverse)(parameters, upper)
     derivatives_forward = torch.func.vmap(third_forward)(parameters, upper)
     derivatives_mixed = torch.func.vmap(third_mixed)(parameters, upper)
-    valid = required <= 30
 
-    assert torch.isfinite(values[valid]).all()
-    assert torch.isfinite(derivatives_reverse[valid]).all()
-    assert torch.isfinite(derivatives_forward[valid]).all()
-    assert torch.isfinite(derivatives_mixed[valid]).all()
-    if upper_power == 31:
-        assert torch.isnan(values[~valid]).all()
+    assert torch.isfinite(values).all()
+    assert torch.isfinite(derivatives_reverse).all()
+    assert torch.isfinite(derivatives_forward).all()
+    assert torch.isfinite(derivatives_mixed).all()
 
     expected_occ, _, _, expected_third = _analytic_fermi_derivatives(
-        frontier, kt, values[valid]
+        frontier, kt, values
     )
     torch.testing.assert_close(
-        values[valid],
+        values,
         expected_occ,
         atol=5.0e-11,
         rtol=2.0e-10,
@@ -1585,11 +1593,11 @@ def test_fermi_matrix_high_scale_boundaries(
         ("reverse-over-forward", derivatives_mixed),
     ):
         torch.testing.assert_close(
-            derivatives[valid],
+            derivatives,
             expected_third,
             atol=2.0e-4,
             rtol=2.0e-8,
-            msg=f"{label} third derivative disagrees at p{lower_power}/p{upper_power}",
+            msg=f"{label} third derivative disagrees at power {lower_power}",
         )
 
 
@@ -1635,35 +1643,42 @@ def test_fermi_matrix_masks_inactive_inputs_before_matrix_function() -> None:
     assert third(parameter) == 0.0
 
 
-def test_fermi_matrix_marks_out_of_range_spectrum_as_numerical_failure() -> (
+def test_fermi_matrix_cold_wide_spectrum_succeeds_without_scale_ceiling() -> (
     None
 ):
-    """The bounded expm1 approximation does not silently accept huge inputs."""
+    """Spectral Fermi handles cold wide spectra that exceeded old 2^30 ceiling."""
     matrix = torch.diag(torch.tensor([0.1, 1.0e10], dtype=torch.float64))
     active = torch.ones(2, dtype=torch.bool)
     kt = torch.tensor(1.0e-3, dtype=torch.float64)
 
     density = _matrix_fermi(matrix, torch.zeros_like(kt), kt, active)
-
-    assert not torch.isfinite(density).all()
-
-
-def test_matrix_expm1_sanitizes_over_limit_and_nonfinite_lanes() -> None:
-    """The inner expm1 helper rejects unsafe lanes before polynomial work."""
-    matrices = torch.stack(
-        (
-            torch.diag(torch.tensor([0.1, -0.2], dtype=torch.float64)),
-            torch.tensor([[64.0, 64.0], [64.0, 64.0]], dtype=torch.float64),
-            torch.tensor(
-                [[float("nan"), 0.0], [0.0, 0.0]], dtype=torch.float64
-            ),
+    expected = torch.diag(
+        torch.tensor(
+            [torch.sigmoid(-matrix[0, 0] / kt), 0.0], dtype=torch.float64
         )
     )
-    values = torch.func.vmap(_matrix_expm1)(matrices)
+    assert torch.isfinite(density).all()
+    torch.testing.assert_close(density, expected, atol=1.0e-14, rtol=1.0e-14)
 
-    assert torch.isfinite(values[0]).all()
-    assert torch.isnan(values[1]).all()
-    assert torch.isnan(values[2]).all()
+
+def test_fermi_invalid_inputs_fail_closed_with_nan() -> None:
+    """Non-positive kt, non-finite shifts, and overflowing divisions fail closed."""
+    active = torch.ones(2, dtype=torch.bool)
+    base = torch.diag(torch.tensor([0.1, -0.2], dtype=torch.float64))
+    kt = torch.tensor(1.0e-3, dtype=torch.float64)
+    zero = torch.zeros_like(kt)
+
+    for mat, sh, temp in (
+        (base, zero, torch.tensor(0.0, dtype=torch.float64)),
+        (base, zero, torch.tensor(-1.0e-3, dtype=torch.float64)),
+        (base, torch.tensor(float("nan"), dtype=torch.float64), kt),
+        (
+            torch.diag(torch.tensor([0.1, 1.0e308], dtype=torch.float64)),
+            zero,
+            torch.tensor(1.0e-10, dtype=torch.float64),
+        ),
+    ):
+        assert torch.isnan(_matrix_fermi(mat, sh, temp, active)).all()
 
 
 def test_fermi_matrix_scaling_is_bounded_through_power_30() -> None:
@@ -1769,25 +1784,19 @@ def test_fermi_matrix_scaling_is_bounded_through_power_30() -> None:
 
 
 def test_fermi_matrix_scaling_limit_and_nonfinite_lanes_are_isolated() -> None:
-    """Unsupported and nonfinite lanes return NaNs without harming neighbors."""
+    """Nonfinite lanes return NaNs under vmap without harming valid neighbors."""
     kt = torch.tensor(9.5e-4, dtype=torch.float64)
     frontier = 0.4 * kt
-    threshold = 4.0 * float(2**30) * kt
-    upper = torch.tensor(
-        [threshold * (1.0 - 1.0e-10), threshold * (1.0 + 1.0e-10)],
-        dtype=torch.float64,
-    )
+    wide_upper = 4.0 * float(2**30) * kt
     matrices = torch.diag_embed(
-        torch.stack((frontier.expand_as(upper), upper), dim=-1)
-    )
-    matrices = torch.cat(
-        (
-            matrices,
-            torch.diag_embed(
-                torch.tensor([[frontier, float("nan")]], dtype=torch.float64)
-            ),
-        ),
-        dim=0,
+        torch.tensor(
+            [
+                [float(frontier), float(wide_upper)],
+                [float(frontier), float("inf")],
+                [float(frontier), float("nan")],
+            ],
+            dtype=torch.float64,
+        )
     )
     active = torch.ones(2, dtype=torch.bool)
 
@@ -1839,9 +1848,9 @@ def test_fermi_invalid_range_propagates_through_density_and_free_energy() -> (
 ):
     """Downstream spectral APIs preserve the matrix-Fermi failure signal."""
     kt = torch.tensor(9.5e-4, dtype=torch.float64)
-    hamiltonian = torch.diag(torch.tensor([0.0, 1.0e10], dtype=torch.float64))
+    finite_h = torch.diag(torch.tensor([0.0, 1.0], dtype=torch.float64))
     electrons = torch.tensor([1.0, 0.0], dtype=torch.float64)
-    energies = torch.linalg.eigvalsh(hamiltonian).expand(2, -1)
+    energies = torch.linalg.eigvalsh(finite_h).expand(2, -1)
     state = filling._get_fermi_occupation_core_state(
         electrons,
         energies,
@@ -1854,12 +1863,15 @@ def test_fermi_invalid_range_propagates_through_density_and_free_energy() -> (
     # check so the intentionally invalid matrix-Fermi lane reaches entropy.
     state = replace(state, gap=torch.zeros_like(state.gap))
     inverse = torch.eye(2, dtype=torch.float64)
+    invalid_h = torch.diag(
+        torch.tensor([0.0, float("inf")], dtype=torch.float64)
+    )
 
     density = fermi_density_matrix(
-        hamiltonian, electrons, kt, state, l_inv=inverse
+        invalid_h, electrons, kt, state, l_inv=inverse
     )
     _, free_trace = fermi_density_and_free_energy(
-        hamiltonian, electrons, kt, state, l_inv=inverse
+        invalid_h, electrons, kt, state, l_inv=inverse
     )
 
     assert not torch.isfinite(density).all()
@@ -2433,153 +2445,219 @@ def test_projector_direct_inverse_conditioning_invariants_and_float32() -> None:
     assert bool(torch.isfinite(g_f32).all())
 
 
-def test_spectral_scaling_truncation_matches_full_schedule_across_boundaries(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Bounded _matrix_fermi and _matrix_expm1 loops match full-schedule values and derivatives across all scaling boundaries."""
-    import dxtb._src.scf.spectral as spectral_mod
-    import dxtb._src.utils.tensors as tensors_mod
-    from dxtb._src.scf.spectral import _matrix_expm1
-
+def _make_degenerate_problem(
+    seed: int,
+) -> tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+]:
+    """Build a rotated 7x7 Hamiltonian with 3-fold HOMO and 2-fold LUMO."""
     dtype = torch.float64
-    gen = torch.Generator().manual_seed(123)
-    q3, _ = torch.linalg.qr(torch.randn((3, 3), dtype=dtype, generator=gen))
-    dir_sym = (
-        q3 @ torch.diag(torch.tensor([0.3, -0.2, 0.1], dtype=dtype)) @ q3.mT
+    gen = torch.Generator().manual_seed(seed)
+    n = 7
+    q, _ = torch.linalg.qr(torch.randn((n, n), dtype=dtype, generator=gen))
+    # 3-fold degenerate HOMO (-0.42), 2-fold degenerate LUMO (+0.18)
+    evals = torch.tensor(
+        [-0.95, -0.42, -0.42, -0.42, 0.18, 0.18, 1.30], dtype=dtype
     )
-    dir_sym = 0.5 * (dir_sym + dir_sym.mT)
-    w_sym = q3 @ torch.diag(torch.tensor([0.7, -0.4, 0.5], dtype=dtype)) @ q3.mT
-    w_sym = 0.5 * (w_sym + w_sym.mT)
+    h0 = q @ torch.diag(evals) @ q.mT
+    h0 = 0.5 * (h0 + h0.mT)
+    dirs = torch.randn((2, n, n), dtype=dtype, generator=gen)
+    dirs = 0.5 * (dirs + dirs.mT)
+    weight = torch.randn((n, n), dtype=dtype, generator=gen)
+    weight = 0.5 * (weight + weight.mT)
+    active = torch.ones(n, dtype=torch.bool)
+    t0 = torch.zeros(2, dtype=dtype)
+    return q, evals, h0, dirs, weight, active, t0
 
-    # 1. _matrix_expm1 across every scale_power boundary 0..8 and out-of-range 9
-    norms = [
-        0.0,
-        0.1,
-        0.25,
-        0.26,
-        0.5,
-        1.0,
-        2.0,
-        4.0,
-        8.0,
-        16.0,
-        32.0,
-        64.0,
-        65.0,
-    ]
-    batch_mats = torch.stack(
-        [
-            q3
-            @ torch.diag(torch.tensor([-n, 0.0, 0.5 * n], dtype=dtype))
-            @ q3.mT
-            for n in norms
-        ],
-        dim=0,
-    )
-    opt_expm1 = _matrix_expm1(batch_mats)
-    with monkeypatch.context() as m:
-        m.setattr(spectral_mod, "_max_scale_power_host", lambda _: None)
-        full_expm1 = _matrix_expm1(batch_mats)
-    assert torch.isnan(opt_expm1[-1]).all()
-    assert torch.isnan(full_expm1[-1]).all()
-    torch.testing.assert_close(
-        opt_expm1, full_expm1, atol=0.0, rtol=0.0, equal_nan=True
-    )
 
-    # 2. Mixed batch lanes requiring different scaling powers in _matrix_fermi
-    #    (near-zero, near-degenerate, moderate, wide spectrum) + nested derivatives
-    lane_evals = [
-        torch.tensor([0.0, 0.0, 0.0], dtype=dtype),
-        torch.tensor([-1.0e-8, 0.0, 1.0e-8], dtype=dtype),
-        torch.tensor([-0.5, 0.1, 0.8], dtype=dtype),
-        torch.tensor([-12.0, 0.0, 25.0], dtype=dtype),
-    ]
-    h_batch = torch.stack(
-        [q3 @ torch.diag(ev) @ q3.mT for ev in lane_evals], dim=0
-    )
-    shifts = torch.zeros((4,), dtype=dtype)
-    kts = torch.tensor([9.5e-4, 2.0e-4, 9.5e-4, 9.5e-4], dtype=dtype)
-    active = torch.tensor(
-        [
-            [True, True, True],
-            [True, True, True],
-            [True, True, False],
-            [True, True, True],
-        ],
-        dtype=torch.bool,
-    )
-
-    def fermi_scalar(alpha: torch.Tensor) -> torch.Tensor:
-        mat = h_batch + alpha * dir_sym.unsqueeze(0)
-        res = _matrix_fermi(mat, shifts, kts, active)
-        return (res * w_sym.unsqueeze(0)).sum()
-
-    def fermi_lane(
-        h_lane: torch.Tensor,
-        kt_lane: torch.Tensor,
-        act_lane: torch.Tensor,
-        alpha: torch.Tensor,
-    ) -> torch.Tensor:
-        mat = h_lane + alpha * dir_sym
-        res = _matrix_fermi(
-            mat, torch.zeros((), dtype=dtype), kt_lane, act_lane
+def _assert_orders_1_to_4_and_vmap3(
+    probe: Callable[[torch.Tensor], torch.Tensor],
+    t0: torch.Tensor,
+    *,
+    tol: float,
+    vmap_tol: float,
+) -> tuple[dict[int, torch.Tensor], Callable[[torch.Tensor], torch.Tensor]]:
+    """Verify jacfwd/jacrev parity through order 4 and vmap parity at order 3."""
+    fn_fwd = probe
+    fn_rev = probe
+    fwd_derivs: dict[int, torch.Tensor] = {}
+    fn3 = probe
+    for order in range(1, 5):
+        fn_fwd = jacfwd(fn_fwd)
+        fn_rev = jacrev(fn_rev)
+        d_fwd = fn_fwd(t0)
+        d_rev = fn_rev(t0)
+        assert torch.isfinite(d_fwd).all(), f"Non-finite jacfwd^{order}"
+        assert torch.isfinite(d_rev).all(), f"Non-finite jacrev^{order}"
+        scale = d_fwd.abs().max().clamp_min(1.0)
+        torch.testing.assert_close(
+            d_fwd / scale, d_rev / scale, atol=tol, rtol=tol
         )
-        return (res * w_sym).sum()
+        fwd_derivs[order] = d_fwd
+        if order == 3:
+            fn3 = fn_fwd
+
+    batch_t = torch.stack((t0, t0 + 0.01, t0 - 0.01))
+    vm3 = torch.func.vmap(fn3)(batch_t)
+    ser3 = torch.stack([fn3(item) for item in batch_t])
+    torch.testing.assert_close(vm3, ser3, atol=vmap_tol, rtol=vmap_tol)
+    return fwd_derivs, fn3
+
+
+@pytest.mark.parametrize(
+    ("kt_val", "mu_val"),
+    [(9.5e-4, -0.12), (9.5e-3, -0.42), (3.1e-7, -0.12)],
+)
+def test_matrix_fermi_dk_orders_0_to_4_at_degeneracies(
+    kt_val: float, mu_val: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """3-tier _MatrixFermiDK matches rotated-basis & fallback references through order 4."""
+    q, evals, h0, dirs, weight, active, t0 = _make_degenerate_problem(seed=42)
+    kt = torch.tensor(kt_val, dtype=torch.float64)
+    mu = torch.tensor(mu_val, dtype=torch.float64)
+
+    def probe(theta: torch.Tensor) -> torch.Tensor:
+        h = h0 + torch.einsum("k,kij->ij", theta, dirs)
+        return (weight * _matrix_fermi(h, mu, kt, active)).sum()
+
+    # Exact primal check
+    expected0 = (
+        weight * (q @ torch.diag(torch.sigmoid(-(evals - mu) / kt)) @ q.mT)
+    ).sum()
+    torch.testing.assert_close(probe(t0), expected0, atol=1.0e-13, rtol=1.0e-13)
+
+    # Orders 1..4 forward vs reverse parity + vmap parity at order 3
+    fwd_derivs, fn3 = _assert_orders_1_to_4_and_vmap3(
+        probe, t0, tol=1.0e-9, vmap_tol=1.0e-8
+    )
+
+    # Mixed Hessians, create_graph=True, and forward-over-2nd-reverse
+    h_ff = fwd_derivs[2]
+    h_fr = jacfwd(jacrev(probe))(t0)
+    h_rf = jacrev(jacfwd(probe))(t0)
+    scale2 = h_ff.abs().max().clamp_min(1.0)
+    torch.testing.assert_close(
+        h_fr / scale2, h_ff / scale2, atol=1.0e-9, rtol=1.0e-9
+    )
+    torch.testing.assert_close(
+        h_rf / scale2, h_ff / scale2, atol=1.0e-9, rtol=1.0e-9
+    )
+
+    t_cg = t0.clone().requires_grad_(True)
+    (g1,) = torch.autograd.grad(probe(t_cg), t_cg, create_graph=True)
+    h_cg = torch.stack(
+        [
+            torch.autograd.grad(g1[i], t_cg, retain_graph=True)[0]
+            for i in range(2)
+        ]
+    )
+    torch.testing.assert_close(
+        h_cg / scale2, h_ff / scale2, atol=1.0e-9, rtol=1.0e-9
+    )
+
+    d3_fff = fwd_derivs[3]
+    d3_frr = jacfwd(jacrev(jacrev(probe)))(t0)
+    scale3 = d3_fff.abs().max().clamp_min(1.0)
+    torch.testing.assert_close(
+        d3_frr / scale3, d3_fff / scale3, atol=1.0e-8, rtol=1.0e-8
+    )
+
+    # Fallback static step count matches CPU host-bounded step count
+    def fallback_steps(_spow: torch.Tensor) -> int:
+        return spectral_module._FERMI_EIGEN_TANH_FALLBACK_STEPS
+
+    with monkeypatch.context() as m:
+        m.setattr(spectral_module, "_eigen_tanh_step_count", fallback_steps)
+        d3_fallback = fn3(t0)
+    torch.testing.assert_close(
+        d3_fallback / scale3, d3_fff / scale3, atol=1.0e-12, rtol=1.0e-12
+    )
+
+
+def test_matrix_fermi_dk2_crossover_and_shared_basis_parity() -> None:
+    """DK2 near-degenerate crossover and shared-basis Newton path match standalone."""
+    dtype = torch.float64
+    gen = torch.Generator().manual_seed(99)
+    n = 6
+    q, _ = torch.linalg.qr(torch.randn((n, n), dtype=dtype, generator=gen))
+    # Spans exact degeneracy, near-degenerate crossover (1e-5, 2e-5), and separated
+    evals = torch.tensor(
+        [-2.0, -0.3, -0.3 + 1.0e-5, 0.0, 2.0e-5, 2.0], dtype=dtype
+    )
+    h0 = 0.5 * (
+        q @ torch.diag(evals) @ q.mT + (q @ torch.diag(evals) @ q.mT).mT
+    )
+    e1 = torch.randn((n, n), dtype=dtype, generator=gen)
+    e1 = 0.5 * (e1 + e1.mT)
+    e2 = torch.randn((n, n), dtype=dtype, generator=gen)
+    e2 = 0.5 * (e2 + e2.mT)
+    kt = torch.tensor(1.0, dtype=dtype)
+    mu = torch.tensor(0.0, dtype=dtype)
+    active = torch.ones(n, dtype=torch.bool)
+
+    def probe_dk2(theta: torch.Tensor) -> torch.Tensor:
+        h = h0 + theta[0] * e1 + theta[1] * e2
+        return _matrix_fermi(h, mu, kt, active)
+
+    def probe_eigen_tanh(theta: torch.Tensor) -> torch.Tensor:
+        h = h0 + theta[0] * e1 + theta[1] * e2
+        ev, u = torch.linalg.eigh(h0)
+        x_eig = torch.diag_embed(ev) + u.mT @ (h - h0) @ u
+        return u @ spectral_module._eigen_tanh_fermi_raw(x_eig, ev) @ u.mT
+
+    t0 = torch.zeros(2, dtype=dtype)
+    d2_dk = jacfwd(jacfwd(probe_dk2))(t0)
+    d2_ref = jacfwd(jacfwd(probe_eigen_tanh))(t0)
+    torch.testing.assert_close(d2_dk, d2_ref, atol=1.0e-9, rtol=1.0e-9)
+
+    # Shared-basis evaluation with inactive padding matches standalone through order 3
+    h_pad = torch.zeros((n + 1, n + 1), dtype=dtype)
+    h_pad[:n, :n] = h0
+    e1_pad = torch.zeros((n + 1, n + 1), dtype=dtype)
+    e1_pad[:n, :n] = e1
+    act_pad = torch.tensor([True] * n + [False], dtype=torch.bool)
+    w_pad = torch.randn((n + 1, n + 1), dtype=dtype, generator=gen)
+    w_pad = 0.5 * (w_pad + w_pad.mT)
+    shift0 = torch.tensor(0.05, dtype=dtype)
+
+    def eval_with_basis(alpha: torch.Tensor) -> torch.Tensor:
+        _, spec, act = _prepare_matrix(h_pad + alpha * e1_pad, None, act_pad)
+        basis = spectral_module._precompute_fermi_basis(spec, act)
+        d = _matrix_fermi(spec, shift0 + 0.1 * alpha, kt, act, basis=basis)
+        return (w_pad * d).sum()
+
+    def eval_standalone(alpha: torch.Tensor) -> torch.Tensor:
+        _, spec, act = _prepare_matrix(h_pad + alpha * e1_pad, None, act_pad)
+        d = _matrix_fermi(spec, shift0 + 0.1 * alpha, kt, act)
+        return (w_pad * d).sum()
 
     z0 = torch.zeros((), dtype=dtype)
+    f_b = eval_with_basis
+    f_s = eval_standalone
+    for _ in range(4):
+        torch.testing.assert_close(f_b(z0), f_s(z0), atol=1.0e-11, rtol=1.0e-11)
+        f_b = jacfwd(f_b)
+        f_s = jacfwd(f_s)
 
-    def vmap_lane_d2(
-        h_l: torch.Tensor, kt_l: torch.Tensor, act_l: torch.Tensor
-    ) -> torch.Tensor:
-        def eval_alpha(a: torch.Tensor) -> torch.Tensor:
-            return fermi_lane(h_l, kt_l, act_l, a)
 
-        return jacfwd(jacrev(eval_alpha))(z0)
+def test_matrix_sign_projector_orders_1_to_4_at_internal_degeneracy() -> None:
+    """Sylvester _MatrixSign projector is smooth through order 4 on 3-fold degeneracy."""
+    q, _evals, h0, dirs, weight, active, t0 = _make_degenerate_problem(seed=17)
+    rank = torch.tensor(4, dtype=torch.long)
 
-    opt_val = _matrix_fermi(h_batch, shifts, kts, active)
-    opt_d1 = jacfwd(fermi_scalar)(z0)
-    opt_d2 = jacfwd(jacrev(fermi_scalar))(z0)
-    opt_d3 = jacfwd(jacfwd(torch.func.grad(fermi_scalar)))(z0)
-    opt_vmap_d2 = torch.func.vmap(vmap_lane_d2)(h_batch, kts, active)
+    def probe(theta: torch.Tensor) -> torch.Tensor:
+        h = h0 + torch.einsum("k,kij->ij", theta, dirs)
+        return (weight * _projector(h, h, active, rank)).sum()
 
-    def return_none(_: torch.Tensor) -> None:
-        return None
+    p0 = q[:, :4] @ q[:, :4].mT
+    torch.testing.assert_close(
+        probe(t0), (weight * p0).sum(), atol=1.0e-13, rtol=1.0e-13
+    )
 
-    with monkeypatch.context() as m:
-        m.setattr(spectral_mod, "_max_scale_power_host", return_none)
-        full_val = _matrix_fermi(h_batch, shifts, kts, active)
-        full_d1 = jacfwd(fermi_scalar)(z0)
-        full_d2 = jacfwd(jacrev(fermi_scalar))(z0)
-        full_d3 = jacfwd(jacfwd(torch.func.grad(fermi_scalar)))(z0)
-        full_vmap_d2 = torch.func.vmap(vmap_lane_d2)(h_batch, kts, active)
-
-    torch.testing.assert_close(opt_val, full_val, atol=0.0, rtol=0.0)
-    torch.testing.assert_close(opt_d1, full_d1, atol=0.0, rtol=0.0)
-    torch.testing.assert_close(opt_d2, full_d2, atol=0.0, rtol=0.0)
-    torch.testing.assert_close(opt_d3, full_d3, atol=0.0, rtol=0.0)
-    torch.testing.assert_close(opt_vmap_d2, full_vmap_d2, atol=0.0, rtol=0.0)
-
-    # 3. Invalid / nonfinite inputs produce lane-local NaNs identically
-    h_invalid = h_batch.clone()
-    h_invalid[0, 0, 0] = float("nan")
-    h_invalid[1, 1, 1] = float("inf")
-    kts_invalid = kts.clone()
-    kts_invalid[2] = -1.0e-3
-    opt_inv = _matrix_fermi(h_invalid, shifts, kts_invalid, active)
-    with monkeypatch.context() as m:
-        m.setattr(spectral_mod, "_max_scale_power_host", lambda _: None)
-        full_inv = _matrix_fermi(h_invalid, shifts, kts_invalid, active)
-    for lane_idx in (0, 1, 2):
-        assert torch.isnan(opt_inv[lane_idx]).all()
-        assert torch.isnan(full_inv[lane_idx]).all()
-    torch.testing.assert_close(opt_inv[3], full_inv[3], atol=0.0, rtol=0.0)
-
-    # 4. Missing private API fallback preserves exact values and derivatives
-    with monkeypatch.context() as m:
-        m.setattr(
-            tensors_mod.torch._C, "_DisableFuncTorch", None, raising=False
-        )
-        fallback_val = _matrix_fermi(h_batch, shifts, kts, active)
-        fallback_d3 = jacfwd(jacfwd(torch.func.grad(fermi_scalar)))(z0)
-    torch.testing.assert_close(fallback_val, full_val, atol=0.0, rtol=0.0)
-    torch.testing.assert_close(fallback_d3, full_d3, atol=0.0, rtol=0.0)
+    _assert_orders_1_to_4_and_vmap3(probe, t0, tol=1.0e-10, vmap_tol=1.0e-10)

@@ -14,16 +14,55 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Pure functional 1st, 2nd, and 3rd order ``torch.func`` property evaluators."""
+r"""
+Functional Properties
+=====================
+
+Pure functional 1st-, 2nd-, and 3rd-order ``torch.func`` property evaluators
+for :class:`~dxtb._src.calculators.model.System`.
+
+For converged implicit-differentiation SCF systems, nuclear and electric-field
+derivatives use a fixed-density Cholesky formulation coupled with Wigner's
+:math:`(2n+1)` composition rule:
+
+.. math::
+
+    S = L L^T , \qquad X = L^{-T} , \qquad
+    P_\text{orth}(R, \tilde{P}) = X(R)\,\tilde{P}\,X(R)^T .
+
+Differentiating the orthonormality identity :math:`X^T S X = I` at a converged
+stationary density (:math:`[\tilde{P}^*, \tilde{H}^*] = 0`) yields
+
+.. math::
+
+    \mathrm{Tr}\!\left(\mathrm{d}P_\text{orth}\,H^*\right)
+    = -\mathrm{Tr}\!\left(W^*\,\mathrm{d}S\right) ,
+
+recovering the exact Pulay force term through ordinary reverse-mode AD at
+fixed :math:`\tilde{P}^*`, while SCF stationarity
+:math:`\langle \partial\mathcal{E}/\partial\tilde{P},\, \mathrm{d}\tilde{P}^*/\mathrm{d}R \rangle = 0`
+eliminates the SCF backward pass for first derivatives.
+
+Composing forward-mode AD (``torch.func.jacfwd``) over the stationary gradient
+:math:`g(x, \tilde{P}^*(x)) = \partial\mathcal{E}_\text{fixed}/\partial x|_{\tilde{P}^*}`
+realizes Wigner's :math:`(2n+1)` rule: Hessians, polarizabilities, and IR
+dipole derivatives (3 field tangents only) require only 1st-order SCF response
+:math:`\mathrm{d}\tilde{P}^*/\mathrm{d}x`, and Raman polarizability
+derivatives require only 2nd-order field response (:math:`3 \times 3`).
+"""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from functools import partial
 
 import torch
 import torch.nn.functional as F
+from tad_mctc.tools.compile import is_compiling
+from torch.utils import _pytree as pytree
 
+from dxtb import IndexHelper, labels
 from dxtb._src.calculators.model import System
 from dxtb._src.calculators.properties.vibration import (
     IRResult,
@@ -33,8 +72,47 @@ from dxtb._src.calculators.properties.vibration import (
     raman_ints_depol,
     vib_analysis,
 )
+from dxtb._src.calculators.singlepoint import (
+    _build_entries,
+    _call_scalar,
+    _validate_inputs,
+    build_integral_matrices,
+)
+from dxtb._src.components.interactions import Charges, MultipoleLayout
+from dxtb._src.components.interactions.field.efield import (
+    ElectricField,
+    build_electric_field_cache,
+)
+from dxtb._src.components.interactions.field.efieldgrad import (
+    ElectricFieldGrad,
+    build_electric_field_grad_cache,
+)
 from dxtb._src.constants import defaults
-from dxtb._src.typing import Tensor
+from dxtb._src.integral.container import IntegralMatrices
+from dxtb._src.scf.data import (
+    InteractionEntry,
+    SCFInputs,
+    SCFStep,
+    setup_scf_inputs,
+)
+from dxtb._src.scf.guess import get_guess
+from dxtb._src.scf.implicit import attach_potential_root
+from dxtb._src.scf.iterator import (
+    _check_scf_cfg,
+    _validate_post_solve,
+    get_refocc,
+    solve_primal_fixed_point,
+)
+from dxtb._src.scf.map import (
+    density_to_charges_and_core_energy,
+    evaluate_potential,
+    interaction_energy_from_charges,
+    potential_from_charges,
+)
+from dxtb._src.scf.problem import SCFDifferentiation
+from dxtb._src.scf.spectral import stop_gradient, stop_gradient_tree
+from dxtb._src.typing import Any, Tensor
+from dxtb._src.utils.tensors import inputs_track_derivatives
 from dxtb._src.wavefunction.wiberg import get_bond_order
 
 __all__ = [
@@ -58,6 +136,10 @@ __all__ = [
 ]
 
 Scalar = Tensor | float | int
+_GeomMeta = tuple[
+    pytree.TreeSpec, tuple[int, ...], tuple[int, ...], list[Any], int
+]
+_WIGNER_PRIMAL_X_ATOL = 1.0e-8
 
 
 def _f0(pos: Tensor, field: Tensor | None) -> Tensor:
@@ -66,6 +148,512 @@ def _f0(pos: Tensor, field: Tensor | None) -> Tensor:
 
 def _g0(pos: Tensor, fg: Tensor | None) -> Tensor:
     return pos.new_zeros((3, 3)) if fg is None else fg
+
+
+def _can_use_fixed_ptilde(
+    system: System, chrg: Scalar, spin: Scalar | None
+) -> bool:
+    """Return whether ``system`` is eligible for fixed-``P_tilde`` Wigner AD."""
+    cfg = system.config
+    return (
+        not is_compiling()
+        and not ({"all", "scf"} & set(cfg.exclude))
+        and system.h0_setup is not None
+        and system.integral_setup is not None
+        and cfg.ints.level >= labels.INTLEVEL_HCORE
+        and cfg.scf.requires_iterations
+        and cfg.scf.differentiation is SCFDifferentiation.IMPLICIT
+        and cfg.scf.maxiter > 0
+        and cfg.scf.fermi.partition == labels.FERMI_PARTITION_EQUAL
+        and not inputs_track_derivatives((chrg, spin, cfg.scf.fermi.etemp))
+    )
+
+
+def _cholesky_factor(overlap: Tensor, omask: Tensor) -> Tensor:
+    """
+    Return lower Cholesky factor :math:`L` of padded symmetric overlap
+    :math:`S = L L^T`.
+
+    Parameters
+    ----------
+    overlap : Tensor
+        AO overlap matrix of shape ``(..., nao, nao)``.
+    omask : Tensor
+        Boolean mask of active orbitals of shape ``(..., nao)``.
+
+    Returns
+    -------
+    Tensor
+        Lower-triangular Cholesky factor ``L`` with identity padding on
+        inactive orbitals (shape: ``(..., nao, nao)``).
+    """
+    # Symmetrize active block and pad inactive orbitals with identity.
+    s_sym = 0.5 * (overlap + overlap.mT)
+    pair = omask[..., :, None] & omask[..., None, :]
+    s_pad = torch.where(pair, s_sym, 0.0) + torch.diag_embed(
+        (~omask).to(s_sym.dtype)
+    )
+    return torch.linalg.cholesky(s_pad)
+
+
+def _p_orth_from_ptilde(l_chol: Tensor, p_tilde: Tensor) -> Tensor:
+    r"""
+    Recover the AO density matrix at fixed orthogonalized density
+    :math:`\tilde{P}`:
+
+    .. math::
+
+        P_\text{orth}(L, \tilde{P}) = L^{-T}\,\tilde{P}\,L^{-1} .
+
+    Parameters
+    ----------
+    l_chol : Tensor
+        Lower Cholesky factor :math:`L` of ``S`` (shape: ``(..., nao, nao)``).
+    p_tilde : Tensor
+        Fixed orthogonalized density :math:`\tilde{P} = L^T P^* L`
+        (shape: ``(..., nao, nao)``).
+
+    Returns
+    -------
+    Tensor
+        Symmetrized AO density matrix (shape: ``(..., nao, nao)``).
+    """
+    # Solve L^T Z = P_tilde, then L^T P^T = Z^T => P = L^{-T} P_tilde L^{-1}.
+    z = torch.linalg.solve_triangular(l_chol.mT, p_tilde, upper=True)
+    p = torch.linalg.solve_triangular(l_chol.mT, z.mT, upper=True).mT
+    return 0.5 * (p + p.mT)
+
+
+def _pack_geom_tree(
+    tree: Any, overlap: Tensor
+) -> tuple[tuple[Tensor, ...], tuple[Tensor, ...], _GeomMeta]:
+    """Split a geometry PyTree into floating, non-floating, and static leaves."""
+    leaves, spec = pytree.tree_flatten(tree)
+    f_vals: list[Tensor] = []
+    nf_vals: list[Tensor] = []
+    f_idx: list[int] = []
+    nf_idx: list[int] = []
+    static: list[Any] = list(leaves)
+    ovlp_slot = -1
+    for idx, leaf in enumerate(leaves):
+        if isinstance(leaf, Tensor):
+            static[idx] = None
+            if leaf.is_floating_point() or leaf.is_complex():
+                if ovlp_slot < 0 and leaf is overlap:
+                    ovlp_slot = len(f_vals)
+                f_idx.append(idx)
+                f_vals.append(leaf)
+            else:
+                nf_idx.append(idx)
+                nf_vals.append(leaf)
+    assert ovlp_slot >= 0
+    return (
+        tuple(f_vals),
+        tuple(nf_vals),
+        (spec, tuple(f_idx), tuple(nf_idx), static, ovlp_slot),
+    )
+
+
+def _unpack_geom_tree(
+    f_vals: tuple[Tensor, ...],
+    nf_vals: tuple[Tensor, ...],
+    meta: _GeomMeta,
+) -> Any:
+    """Reconstruct a geometry PyTree from packed floating/non-floating leaves."""
+    spec, f_idx, nf_idx, static, _ = meta
+    leaves = list(static)
+    for idx, val in zip(f_idx, f_vals, strict=True):
+        leaves[idx] = val
+    for idx, val in zip(nf_idx, nf_vals, strict=True):
+        leaves[idx] = val
+    return pytree.tree_unflatten(leaves, spec)
+
+
+def _build_geom_float(
+    pos: Tensor,
+    *,
+    sys: System,
+    chrg: Tensor,
+    field: Tensor | None,
+    fgrad: Tensor | None,
+    meta_box: list[_GeomMeta],
+) -> tuple[tuple[Tensor, ...], tuple[Tensor, ...]]:
+    """Build integral matrices, ``refocc``, and interaction caches for ``pos``."""
+    assert sys.integral_setup is not None and sys.h0_setup is not None
+    mats, refocc = build_integral_matrices(
+        sys.integral_setup, sys.h0_setup, sys.ihelp, pos, chrg
+    )
+    assert mats.overlap is not None
+    entries = _build_entries(sys, pos, field, fgrad)
+    f_vals, nf_vals, meta = _pack_geom_tree(
+        (mats, refocc, entries), mats.overlap
+    )
+    meta_box.append(meta)
+    return f_vals, nf_vals
+
+
+def _solve_step_from_geom(
+    sys: System,
+    pos: Tensor,
+    chrg: Tensor,
+    spin: Tensor | None,
+    mats: IntegralMatrices,
+    refocc: Tensor,
+    entries: tuple[InteractionEntry, ...],
+    *,
+    attach: bool,
+) -> tuple[SCFStep, SCFInputs]:
+    """Solve primal implicit SCF from prebuilt geometry data, optionally attaching AD."""
+    cfg = sys.config.scf
+    _check_scf_cfg(cfg)
+    with nullcontext() if attach else torch.no_grad():
+        if not attach:
+            pos, mats, refocc, entries = stop_gradient_tree(
+                (pos, mats, refocc, entries)
+            )
+        n0, occ, nel = get_refocc(
+            refocc, chrg, spin, sys.ihelp, validate_spin=False
+        )
+        inputs = setup_scf_inputs(
+            sys.numbers, mats, n0, occ, nel, entries, sys.ihelp, cfg
+        )
+        guess = get_guess(
+            sys.numbers, pos, chrg, sys.ihelp, cfg.guess, validate=False
+        )
+        # Polish loose user tolerances toward 1e-8 for O(||dq||) stationarity
+        # accuracy in one solve; falls back to user tolerances if maxiter hits.
+        polish_atol = max(
+            _WIGNER_PRIMAL_X_ATOL, 50.0 * torch.finfo(guess.dtype).resolution
+        )
+        conv_q, _, _, _, settings = solve_primal_fixed_point(
+            guess, inputs, cfg, polish_atol=polish_atol
+        )
+        if attach:
+            _, step = attach_potential_root(
+                conv_q,
+                inputs,
+                rtol=cfg.response_rtol,
+                atol=cfg.response_atol,
+                maxiter=cfg.response_maxiter,
+            )
+        else:
+            pot_root = potential_from_charges(
+                stop_gradient_tree(conv_q), inputs
+            )
+            step = evaluate_potential(
+                pot_root, inputs, primal=True, include_fenergy=False
+            )
+        _validate_post_solve(step, inputs, settings.x_atol)
+    return step, inputs
+
+
+def _e_el_fixed_from_leaves(
+    f_vals: tuple[Tensor, ...],
+    l_chol: Tensor,
+    nf_vals: tuple[Tensor, ...],
+    meta: _GeomMeta,
+    sys: System,
+    chrg: Tensor,
+    spin: Tensor | None,
+    p_tilde: Tensor,
+    omask: Tensor,
+    layout: MultipoleLayout,
+) -> Tensor:
+    r"""
+    Return scalar electronic energy at fixed orthogonalized density
+    :math:`\tilde{P}`:
+
+    .. math::
+
+        \mathcal{E}_\text{fixed}(f, L; \tilde{P})
+        = \mathrm{Tr}\!\left(P_\text{orth}(L, \tilde{P})\,H_0\right)
+        + E_\text{int}\!\left(q(P_\text{orth}, S, \dots)\right) .
+
+    Parameters
+    ----------
+    f_vals : tuple[Tensor, ...]
+        Packed floating leaves of ``(mats, refocc, entries)``.
+    l_chol : Tensor
+        Lower Cholesky factor :math:`L` of ``mats.overlap``.
+    nf_vals : tuple[Tensor, ...]
+        Packed non-floating tensor leaves.
+    meta : _GeomMeta
+        PyTree metadata produced by :func:`_pack_geom_tree`.
+    sys : System
+        Bound molecular system.
+    chrg : Tensor
+        Validated total charge.
+    spin : Tensor | None
+        Validated spin polarization.
+    p_tilde : Tensor
+        Fixed orthogonalized density :math:`\tilde{P} = L^T P^* L`.
+    omask : Tensor
+        Active-orbital boolean mask from :class:`SCFInputs`.
+    layout : MultipoleLayout
+        Multipole charge layout from :class:`SCFInputs`.
+
+    Returns
+    -------
+    Tensor
+        Scalar electronic energy.
+    """
+    mats, refocc, entries = _unpack_geom_tree(f_vals, nf_vals, meta)
+    assert mats.hcore is not None and mats.overlap is not None
+    n0, occ, nel = get_refocc(
+        refocc, chrg, spin, sys.ihelp, validate_spin=False
+    )
+    p_orth = _p_orth_from_ptilde(l_chol, p_tilde)
+    light_inputs = SCFInputs(
+        numbers=sys.numbers,
+        index=sys.ihelp,
+        integrals=mats,
+        n0=n0,
+        nel=nel,
+        occupation=occ,
+        interactions=entries,
+        charge_layout=layout,
+        inverse_cholesky=mats.overlap.new_empty((0,)),
+        orbital_mask=omask,
+    )
+    charges, orb_e = density_to_charges_and_core_energy(p_orth, light_inputs)
+    core = sys.ihelp.reduce_orbital_to_atom(orb_e)
+    e_int = interaction_energy_from_charges(charges, light_inputs)
+    return (core + e_int).sum(-1)
+
+
+# Differentiate fixed-P_tilde electronic energy w.r.t. floating leaves
+# (argnums=0) and Cholesky factor L (argnums=1).
+_GRAD_EL_FIXED_LEAVES = torch.func.grad(_e_el_fixed_from_leaves, argnums=(0, 1))
+
+
+def _exact_grad_el_pos(
+    sys: System,
+    pos: Tensor,
+    chrg: Scalar,
+    spin: Scalar | None,
+    field: Tensor | None,
+    fgrad: Tensor | None,
+    *,
+    attach: bool = True,
+) -> Tensor:
+    r"""
+    Return electronic nuclear gradient :math:`\mathrm{d}E_\text{el}/\mathrm{d}R`
+    via fixed-:math:`\tilde{P}` reverse-mode VJP.
+
+    Parameters
+    ----------
+    sys : System
+        Bound molecular system.
+    pos : Tensor
+        Cartesian coordinates of shape ``(nat, 3)``.
+    chrg : Scalar
+        Total molecular charge.
+    spin : Scalar | None
+        Spin polarization (unpaired electrons).
+    field : Tensor | None
+        External electric field of shape ``(3,)``.
+    fgrad : Tensor | None
+        External electric field gradient of shape ``(3, 3)``.
+    attach : bool, optional
+        If ``True`` (default), attach implicit SCF response to
+        :math:`\tilde{P}^*(R)` so outer transforms (``jacfwd``,
+        ``create_graph=True``) obtain exact higher-order derivatives via
+        Wigner's :math:`(2n+1)` rule. If ``False``, detach :math:`\tilde{P}^*`
+        and skip the SCF backward pass.
+
+    Returns
+    -------
+    Tensor
+        Electronic nuclear gradient of shape ``(nat, 3)``.
+    """
+    c, s, ft, fgt = _validate_inputs(sys, pos, chrg, spin, field, fgrad)
+    # Keep non-tensor TreeSpec metadata outside torch.func.vjp(..., has_aux=True),
+    # whose auxiliary return value must be a PyTree of tensors.
+    meta_box: list[_GeomMeta] = []
+    build_fn = partial(
+        _build_geom_float,
+        sys=sys,
+        chrg=c,
+        field=ft,
+        fgrad=fgt,
+        meta_box=meta_box,
+    )
+    f_vals, pullback, nf_vals = torch.func.vjp(build_fn, pos, has_aux=True)
+    meta = meta_box[0]
+    mats, refocc, entries = _unpack_geom_tree(f_vals, nf_vals, meta)
+    step, inputs = _solve_step_from_geom(
+        sys, pos, c, s, mats, refocc, entries, attach=attach
+    )
+    assert mats.overlap is not None
+
+    # Compute S = L L^T once; reuse L for P_tilde = L^T P* L and fold dE/dL
+    # back onto the overlap gradient slot via chol_pullback.
+    chol_fn = partial(_cholesky_factor, omask=inputs.orbital_mask)
+    l_chol, chol_pullback = torch.func.vjp(chol_fn, mats.overlap)
+    l_p = l_chol if attach else stop_gradient(l_chol)
+    p_tilde = l_p.mT @ step.density @ l_p
+    if not attach:
+        p_tilde = stop_gradient(p_tilde)
+
+    g_vals, g_lchol = _GRAD_EL_FIXED_LEAVES(
+        f_vals,
+        l_chol,
+        nf_vals,
+        meta,
+        sys,
+        c,
+        s,
+        p_tilde,
+        inputs.orbital_mask,
+        inputs.charge_layout,
+    )
+    (g_ovlp,) = chol_pullback(g_lchol)
+    ovlp_slot = meta[4]
+    g_vals_merged = (
+        *g_vals[:ovlp_slot],
+        g_vals[ovlp_slot] + g_ovlp,
+        *g_vals[ovlp_slot + 1 :],
+    )
+    (g_pos,) = pullback(g_vals_merged)
+    return g_pos
+
+
+def _classical_energy(sys: System, pos: Tensor, chrg: Scalar) -> Tensor:
+    """Return scalar classical energy summed across ``sys.classical_terms``."""
+    if not sys.classical_terms:
+        return pos.new_zeros(())
+    c = _call_scalar("charge", chrg, pos)
+    terms = [
+        term.component.get_energy(pos, term.setup, charge=c)
+        for term in sys.classical_terms
+    ]
+    return torch.stack(terms).sum()
+
+
+# Differentiate classical energy w.r.t. positions (argnums=1).
+_GRAD_CLS_POS = torch.func.grad(_classical_energy, argnums=1)
+_HESS_CLS_POS = torch.func.jacrev(_GRAD_CLS_POS, argnums=1)
+
+
+def _exact_grad_pos(
+    sys: System,
+    pos: Tensor,
+    chrg: Scalar,
+    spin: Scalar | None,
+    field: Tensor | None,
+    fgrad: Tensor | None,
+    *,
+    attach: bool = True,
+) -> Tensor:
+    """Return total nuclear gradient ``dE/dR`` via fixed-``P_tilde`` VJP."""
+    g_el = _exact_grad_el_pos(sys, pos, chrg, spin, field, fgrad, attach=attach)
+    if sys.classical_terms:
+        return _GRAD_CLS_POS(sys, pos, chrg) + g_el
+    return g_el
+
+
+def _efield_energy_fixed(
+    field: Tensor, pos: Tensor, charges: Charges, ihelp: IndexHelper
+) -> Tensor:
+    """Return scalar electric-field interaction energy at fixed ``charges``."""
+    return (
+        ElectricField(field=field)
+        .get_energy(build_electric_field_cache(pos, field), charges, ihelp)
+        .sum(-1)
+    )
+
+
+def _efield_grad_energy_fixed(
+    fgrad: Tensor, pos: Tensor, charges: Charges, ihelp: IndexHelper
+) -> Tensor:
+    """Return scalar field-gradient interaction energy at fixed ``charges``."""
+    return (
+        ElectricFieldGrad(field_grad=fgrad)
+        .get_energy(build_electric_field_grad_cache(pos, fgrad), charges, ihelp)
+        .sum(-1)
+    )
+
+
+# Differentiate field / field-gradient interaction energies w.r.t. field (argnums=0).
+_GRAD_EFIELD = torch.func.grad(_efield_energy_fixed, argnums=0)
+_GRAD_EFGRAD = torch.func.grad(_efield_grad_energy_fixed, argnums=0)
+
+
+def _solve_fixed_charges(
+    sys: System,
+    pos: Tensor,
+    chrg: Scalar,
+    spin: Scalar | None,
+    field: Tensor | None,
+    fgrad: Tensor | None,
+    *,
+    attach: bool,
+) -> tuple[Charges, Tensor | None, Tensor | None]:
+    """
+    Solve SCF and return converged multipole charges for field shortcuts.
+
+    External electric fields and field gradients enter only through the linear
+    field interaction terms (neither ``S`` nor ``H_0`` depends on them). By SCF
+    stationarity (Hellmann-Feynman), holding ``charges`` fixed yields exact 1st
+    field derivatives without an SCF backward pass, while ``attach=True``
+    preserves ``dq*/dF`` for higher-order Wigner response.
+    """
+    c, s, ft, fgt = _validate_inputs(sys, pos, chrg, spin, field, fgrad)
+    assert sys.integral_setup is not None and sys.h0_setup is not None
+    mats, refocc = build_integral_matrices(
+        sys.integral_setup, sys.h0_setup, sys.ihelp, pos, c
+    )
+    entries = _build_entries(sys, pos, ft, fgt)
+    step, _ = _solve_step_from_geom(
+        sys, pos, c, s, mats, refocc, entries, attach=attach
+    )
+    q_fixed = step.charges if attach else stop_gradient_tree(step.charges)
+    return q_fixed, ft, fgt
+
+
+def _exact_dipole(
+    sys: System,
+    pos: Tensor,
+    chrg: Scalar,
+    spin: Scalar | None,
+    field: Tensor,
+    fgrad: Tensor | None,
+    *,
+    attach: bool = True,
+) -> Tensor:
+    """Return electric dipole ``-dE/dF`` holding converged charges fixed."""
+    q_fixed, ft, _ = _solve_fixed_charges(
+        sys, pos, chrg, spin, field, fgrad, attach=attach
+    )
+    assert ft is not None
+    return -_GRAD_EFIELD(ft, pos, q_fixed, sys.ihelp)
+
+
+def _exact_grad_fgrad(
+    sys: System,
+    pos: Tensor,
+    chrg: Scalar,
+    spin: Scalar | None,
+    field: Tensor | None,
+    fgrad: Tensor,
+    *,
+    attach: bool = True,
+) -> Tensor:
+    """Return field-gradient derivative ``dE/dG`` holding converged charges fixed."""
+    q_fixed, _, fgt = _solve_fixed_charges(
+        sys, pos, chrg, spin, field, fgrad, attach=attach
+    )
+    assert fgt is not None
+    return _GRAD_EFGRAD(fgt, pos, q_fixed, sys.ihelp)
+
+
+# Forward-mode Wigner higher-order transforms (default attach=True):
+# argnums=1 differentiates w.r.t. positions; argnums=4 w.r.t. field.
+_HESS_EL_POS = torch.func.jacfwd(_exact_grad_el_pos, argnums=1)
+_JAC_DIP_FIELD_FWD = torch.func.jacfwd(_exact_dipole, argnums=4)
+_JAC2_DIP_FIELD_FWD = torch.func.jacfwd(_JAC_DIP_FIELD_FWD, argnums=4)
+_JAC_GRAD_EL_FIELD_FWD = torch.func.jacfwd(_exact_grad_el_pos, argnums=4)
+_JAC2_GRAD_EL_FIELD_FWD = torch.func.jacfwd(_JAC_GRAD_EL_FIELD_FWD, argnums=4)
 
 
 def system_energy(
@@ -100,6 +688,15 @@ def system_forces(
     field_grad: Tensor | None = None,
 ) -> Tensor:
     """Return nuclear forces ``-dE/dR`` of shape ``(nat, 3)`` via ``torch.func``."""
+    if _can_use_fixed_ptilde(system, chrg, spin):
+        attach = inputs_track_derivatives(
+            (system, positions, field, field_grad)
+        )
+        return (
+            -_exact_grad_pos(
+                system, positions, chrg, spin, field, field_grad, attach=attach
+            )
+        ).contiguous()
     return (
         -_GRAD_E_POS(system, positions, chrg, spin, field, field_grad)
     ).contiguous()
@@ -115,10 +712,18 @@ def system_hessian(
     *,
     matrix: bool = False,
 ) -> Tensor:
-    """Return nuclear Hessian ``d^2E/dR^2`` via ``jacrev(grad(E))``."""
-    hess = _HESS_E_POS(
-        system, positions, chrg, spin, field, field_grad
-    ).contiguous()
+    """Return nuclear Hessian ``d^2E/dR^2`` via ``torch.func``."""
+    if _can_use_fixed_ptilde(system, chrg, spin):
+        h_el = _HESS_EL_POS(system, positions, chrg, spin, field, field_grad)
+        hess = (
+            (_HESS_CLS_POS(system, positions, chrg) + h_el).contiguous()
+            if system.classical_terms
+            else h_el.contiguous()
+        )
+    else:
+        hess = _HESS_E_POS(
+            system, positions, chrg, spin, field, field_grad
+        ).contiguous()
     if matrix:
         dof = int(positions.shape[-2]) * 3
         return hess.reshape(*positions.shape[:-2], dof, dof)
@@ -135,6 +740,11 @@ def system_dipole(
 ) -> Tensor:
     """Return electric dipole moment ``-dE/dF`` of shape ``(3,)``."""
     f = _f0(positions, field)
+    if _can_use_fixed_ptilde(system, chrg, spin):
+        attach = inputs_track_derivatives((system, positions, f, field_grad))
+        return _exact_dipole(
+            system, positions, chrg, spin, f, field_grad, attach=attach
+        ).contiguous()
     return (
         -_JAC_E_FIELD(system, positions, chrg, spin, f, field_grad)
     ).contiguous()
@@ -150,7 +760,13 @@ def system_quadrupole(
 ) -> Tensor:
     """Return packed electric quadrupole ``-3 dE/dG`` of shape ``(6,)``."""
     g = _g0(positions, field_grad)
-    deriv = _JAC_E_FGRAD(system, positions, chrg, spin, field, g)
+    if _can_use_fixed_ptilde(system, chrg, spin):
+        attach = inputs_track_derivatives((system, positions, field, g))
+        deriv = _exact_grad_fgrad(
+            system, positions, chrg, spin, field, g, attach=attach
+        )
+    else:
+        deriv = _JAC_E_FGRAD(system, positions, chrg, spin, field, g)
     rows, cols = torch.tril_indices(3, 3, device=deriv.device).unbind()
     return (-3.0 * deriv[..., rows, cols]).contiguous()
 
@@ -169,6 +785,10 @@ def system_polarizability(
 ) -> Tensor:
     """Return static polarizability ``-d^2E/dF^2`` of shape ``(3, 3)``."""
     f = _f0(positions, field)
+    if _can_use_fixed_ptilde(system, chrg, spin):
+        return _JAC_DIP_FIELD_FWD(
+            system, positions, chrg, spin, f, field_grad
+        ).contiguous()
     return _JAC_DIP_FIELD(
         system, positions, chrg, spin, f, field_grad
     ).contiguous()
@@ -183,6 +803,19 @@ def system_dipole_deriv(
     field_grad: Tensor | None = None,
 ) -> Tensor:
     """Return Cartesian dipole derivative ``d(mu)/dR`` of shape ``(3, nat, 3)``."""
+    if _can_use_fixed_ptilde(system, chrg, spin):
+        # Classical terms are field-independent: d(mu)/dR = -d(dE_el/dR)/dF
+        # needs only 3 forward field tangents via Wigner (2n+1).
+        f = _f0(positions, field)
+        return (
+            (
+                -_JAC_GRAD_EL_FIELD_FWD(
+                    system, positions, chrg, spin, f, field_grad
+                )
+            )
+            .movedim(-1, -3)
+            .contiguous()
+        )
     return _JAC_DIP_POS(
         system, positions, chrg, spin, field, field_grad
     ).contiguous()
@@ -201,6 +834,18 @@ def system_pol_deriv(
     field_grad: Tensor | None = None,
 ) -> Tensor:
     """Return Cartesian polarizability derivative ``d(alpha)/dR`` of shape ``(3, 3, nat, 3)``."""
+    if _can_use_fixed_ptilde(system, chrg, spin):
+        # d(alpha)/dR = -d^2(dE_el/dR)/dF^2 needs only 3x3 field tangents.
+        f = _f0(positions, field)
+        return (
+            (
+                -_JAC2_GRAD_EL_FIELD_FWD(
+                    system, positions, chrg, spin, f, field_grad
+                )
+            )
+            .movedim((-2, -1), (-4, -3))
+            .contiguous()
+        )
     return _JAC_POL_POS(
         system, positions, chrg, spin, field, field_grad
     ).contiguous()
@@ -216,6 +861,10 @@ def system_hyperpolarizability(
 ) -> Tensor:
     """Return static first hyperpolarizability ``-d^3E/dF^3`` of shape ``(3, 3, 3)``."""
     f = _f0(positions, field)
+    if _can_use_fixed_ptilde(system, chrg, spin):
+        return _JAC2_DIP_FIELD_FWD(
+            system, positions, chrg, spin, f, field_grad
+        ).contiguous()
     return _JAC_POL_FIELD(
         system, positions, chrg, spin, f, field_grad
     ).contiguous()
@@ -231,6 +880,8 @@ def _grad_energy_pos(
     field_grad: Tensor | None,
 ) -> Tensor:
     """Evaluate nuclear energy gradient ``dE/dR`` at ``pos``."""
+    if _can_use_fixed_ptilde(system, chrg, spin):
+        return _exact_grad_pos(system, pos, chrg, spin, field, field_grad)
     return _GRAD_E_POS(system, pos, chrg, spin, field, field_grad)
 
 

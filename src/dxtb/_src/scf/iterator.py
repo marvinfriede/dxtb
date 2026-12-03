@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
@@ -34,7 +35,11 @@ from dxtb._src.typing.exceptions import (
     SCFConvergenceError,
     SCFConvergenceWarning,
 )
-from dxtb._src.utils.tensors import disable_functorch, unwrap_functorch_tensor
+from dxtb._src.utils.tensors import (
+    disable_functorch,
+    inputs_track_derivatives,
+    unwrap_functorch_tensor,
+)
 from dxtb._src.wavefunction import filling
 
 from .data import (
@@ -61,6 +66,8 @@ from .solver import (
     FERMI_FAILURE_NONCONVERGENCE,
     FERMI_FAILURE_NONE,
     FERMI_FAILURE_TOO_MANY_ELECTRONS,
+    SCFConvergence,
+    SCFResidual,
     SCFSolverSettings,
     _solve_map,
     _solve_scf_with_meta,
@@ -69,11 +76,7 @@ from .solver import (
     setup_solver_settings,
     solve_scf_problem,
 )
-from .spectral import (
-    inputs_track_derivatives,
-    stop_gradient,
-    stop_gradient_tree,
-)
+from .spectral import stop_gradient, stop_gradient_tree
 
 if TYPE_CHECKING:
     from dxtb.config import ConfigSCF
@@ -217,9 +220,24 @@ def solve_primal_fixed_point(
     guess: Tensor,
     inputs: SCFInputs,
     config: ConfigSCF,
+    *,
+    polish_atol: float | None = None,
 ) -> tuple[Charges, Tensor, Tensor, Tensor, SCFSolverSettings]:
-    """Converge detached primal SCF and validate against user tolerances."""
+    """Converge detached primal SCF and validate against user tolerances.
+
+    When ``polish_atol`` is tighter than ``config``'s tolerances, the primal
+    loop iterates toward ``polish_atol`` (for tighter fixed-point stationarity)
+    but still accepts a run that reaches ``config.maxiter`` once the user's
+    original tolerances are satisfied, avoiding a redundant second solve.
+    """
     settings = setup_solver_settings(config, guess.dtype)
+    run_settings = settings
+    if polish_atol is not None:
+        run_x = min(settings.x_atol, polish_atol)
+        run_x_max = min(settings.x_atol_max, polish_atol)
+        if run_x < settings.x_atol or run_x_max < settings.x_atol_max:
+            run_settings = replace(settings, x_atol=run_x, x_atol_max=run_x_max)
+
     tracks = inputs_track_derivatives((guess, inputs))
     p_guess = stop_gradient(guess) if tracks else guess
     p_inputs = stop_gradient_tree(inputs) if tracks else inputs
@@ -232,7 +250,7 @@ def solve_primal_fixed_point(
             )
             primal = _solve_map(
                 x0,
-                settings,
+                run_settings,
                 p_prob.map,
                 problem=p_prob,
                 method=config.converger,
@@ -244,7 +262,7 @@ def solve_primal_fixed_point(
             )
             primal = _solve_map(
                 x0,
-                settings,
+                run_settings,
                 p_prob.map,
                 problem=p_prob,
                 method=config.converger,
@@ -259,8 +277,27 @@ def solve_primal_fixed_point(
             fermi_failure_code(p_st, like=primal.converged),
         )
     )
+    converged = primal.converged
+    if run_settings is not settings:
+        user_pred = SCFConvergence(settings.x_atol, settings.x_atol_max)
+        user_res = SCFResidual(
+            l2=primal.residual[..., 0], max_abs=primal.residual[..., 1]
+        )
+        fermi_ok = primal.first_fermi_failure == FERMI_FAILURE_NONE
+        if p_st is not None:
+            fermi_ok = fermi_ok & (
+                fermi_failure_code(p_st, like=converged) == FERMI_FAILURE_NONE
+            )
+        user_ok = (
+            user_pred.converged(user_res)
+            & torch.isfinite(primal.residual).all(dim=-1)
+            & fermi_ok
+            & ~primal.terminal_failed
+        )
+        converged = converged | user_ok
+
     _check_mask(
-        primal.converged,
+        converged,
         f"Implicit SCF did not converge after {config.maxiter} iterations "
         f"using mixer '{config.mixer_name}'.",
         *codes,
@@ -268,8 +305,8 @@ def solve_primal_fixed_point(
     return (
         primal.step.charges,
         primal.iterations,
-        primal.converged,
-        primal.residual[0],
+        converged,
+        primal.residual[..., 0],
         settings,
     )
 

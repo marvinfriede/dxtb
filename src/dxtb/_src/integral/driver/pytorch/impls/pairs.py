@@ -136,15 +136,28 @@ class AngularGroupPlan(Node):
     r"""
     Canonical ``lb >= lk`` shell-pair group across unique-shell pairs.
 
-    Why canonical ``lb >= lk`` grouping works:
-    All lower-triangular shell pairs (``ib >= jk``) are evaluated about a
-    common gauge origin ``C``. Because any origin-centered multipole operator
-    satisfies ``<mu_A | (r - C)^e | nu_B> = <nu_B | (r - C)^e | mu_A>``, a
-    lower-triangular pair with ``lb < lk`` can swap ``(bra, ket) -> (ket, bra)``
-    into canonical angular momentum ``(lk, lb)`` as long as its local block
-    axes ``(2*lb+1, 2*lk+1)`` are transposed in ``idx_flat``. This collapses
-    ``O(U^2)`` ordered unique-shell classes into at most ``binom(L_max + 2, 2)``
-    angular groups (<= 6 for ``s, p, d`` bases).
+    Lower-triangular shell pairs (``ib >= jk``) with :math:`l_b < l_k` are
+    swapped :math:`(\text{bra}, \text{ket}) \to (\text{ket}, \text{bra})` into
+    the canonical angular-momentum bucket :math:`(l_k, l_b)`. This collapses
+    :math:`O(U^2)` ordered unique-shell classes into at most
+    :math:`\binom{L_\text{max} + 2}{2}` groups (:math:`\le 6` for ``s, p, d``
+    bases) while supporting two scatter layouts:
+
+    - ``idx_flat`` writes every pair into its original lower-triangular AO slot
+      (transposing the block axes when :math:`l_b < l_k`), used for symmetric
+      common-origin multipoles satisfying
+      :math:`\langle \mu_A | (\mathbf{r} - \mathbf{C})^e | \nu_B \rangle =
+      \langle \nu_B | (\mathbf{r} - \mathbf{C})^e | \mu_A \rangle`.
+    - ``idx_bk`` writes every canonical pair :math:`(b, k)` once into its
+      oriented AO slot :math:`(\text{row}_b, \text{col}_k)` (upper triangle for
+      swapped :math:`l_b < l_k` pairs), so ket-centered moments and their
+      bra-shifted mirror blocks assemble via
+
+      .. math::
+
+          S = M_S + M_S^T , \qquad
+          D = M_{D^{(k)}} + M_{D^{(b)}}^T , \qquad
+          Q = M_{Q^{(k)}} + M_{Q^{(b)}}^T .
     """
 
     lb: int = context()
@@ -156,6 +169,7 @@ class AngularGroupPlan(Node):
     atom_b: Tensor = child(keep_dtype=True)
     atom_k: Tensor = child(keep_dtype=True)
     idx_flat: Tensor = child(keep_dtype=True)
+    idx_bk: Tensor = child(keep_dtype=True)
     weight: Tensor = child()
     ix: Tensor = child(keep_dtype=True)
     jx: Tensor = child(keep_dtype=True)
@@ -293,6 +307,7 @@ def prepare(
                 np.ndarray,
                 np.ndarray,
                 np.ndarray,
+                np.ndarray,
                 int,
                 int,
             ]
@@ -333,22 +348,25 @@ def prepare(
         # Fold into canonical l_first >= l_second group: when lb < lk, swap
         # shell centers and transpose the (2*lb+1, 2*lk+1) block axes in idx_g
         # so index_copy still writes to the original lower-triangular AO slots
-        # row_orig * nao + col_orig.
+        # row_orig * nao + col_orig, while idx_bk_g writes to the canonical
+        # (row_b, col_k) slot whose transpose is the mirror (row_k, col_b).
         at_b_orig = atom_np[ib_np]
         at_k_orig = atom_np[jk_np]
         if lb >= lk:
             g_key = (lb, lk)
             at_b_g, at_k_g = at_b_orig, at_k_orig
             idx_g = idx
+            idx_bk_g = idx
             ub_g, uk_g = ub, uk
         else:
             g_key = (lk, lb)
             at_b_g, at_k_g = at_k_orig, at_b_orig
             idx_g = np.swapaxes(idx, -1, -2)
+            idx_bk_g = np.swapaxes(cols * nao + rows, -1, -2)
             ub_g, uk_g = uk, ub
 
         group_buckets.setdefault(g_key, []).append(
-            (at_b_g, at_k_g, idx_g, w_np, ub_g, uk_g)
+            (at_b_g, at_k_g, idx_g, idx_bk_g, w_np, ub_g, uk_g)
         )
 
     groups: list[AngularGroupPlan] = []
@@ -358,15 +376,16 @@ def prepare(
         idx_flat_all = np.concatenate(
             [it[2].reshape(-1) for it in items], axis=0
         )
-        w_all = np.concatenate([it[3] for it in items], axis=0)[
+        idx_bk_all = np.concatenate([it[3].reshape(-1) for it in items], axis=0)
+        w_all = np.concatenate([it[4] for it in items], axis=0)[
             :, None, None, None
         ]
         ub_pair_all = np.concatenate(
-            [np.full(it[0].shape[0], it[4], dtype=np.int64) for it in items],
+            [np.full(it[0].shape[0], it[5], dtype=np.int64) for it in items],
             axis=0,
         )
         uk_pair_all = np.concatenate(
-            [np.full(it[0].shape[0], it[5], dtype=np.int64) for it in items],
+            [np.full(it[0].shape[0], it[6], dtype=np.int64) for it in items],
             axis=0,
         )
         ub_uniq_np, ub_loc_np = np.unique(ub_pair_all, return_inverse=True)
@@ -403,6 +422,9 @@ def prepare(
                 atom_k=torch.as_tensor(at_k_all, dtype=torch.long, device=dev),
                 idx_flat=torch.as_tensor(
                     idx_flat_all, dtype=torch.long, device=dev
+                ),
+                idx_bk=torch.as_tensor(
+                    idx_bk_all, dtype=torch.long, device=dev
                 ),
                 weight=torch.as_tensor(w_all, dtype=dtype, device=dev),
                 ix=nlmi[:, 0, None],

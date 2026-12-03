@@ -29,6 +29,7 @@ from typing import Any
 import torch
 from tad_mctc.autograd.checks import is_gradtracking
 from tad_mctc.tools.compile import is_compiling
+from torch.utils._pytree import tree_leaves
 
 try:
     from torch.utils._python_dispatch import _get_current_dispatch_mode
@@ -39,14 +40,43 @@ from dxtb._src.typing import Tensor
 
 __all__ = [
     "disable_functorch",
+    "has_batched_jvp",
     "has_functorch_ad",
+    "has_functorch_interpreter",
+    "inputs_track_derivatives",
     "is_batched",
+    "normalize_device",
     "structure_charge",
     "t2int",
     "tensor_id",
+    "tracks_derivatives",
     "unwrap_functorch_tensor",
-    "normalize_device",
+    "unwrap_if_dead",
 ]
+
+
+def has_functorch_interpreter() -> bool:
+    """Return ``True`` when any ``torch.func`` interpreter layer is active."""
+    ft = getattr(torch._C, "_functorch", None)
+    peek = getattr(ft, "peek_interpreter_stack", None)
+    return peek is not None and peek() is not None
+
+
+def has_batched_jvp() -> bool:
+    """Return ``True`` when both ``vmap`` and ``jvp`` layers are active.
+
+    This is the signature of multi-tangent forward-mode transforms such as
+    ``torch.func.jacfwd`` (including ``jacfwd(grad(...))``), where compressing
+    local pair Jacobians avoids ``O(3N)`` tangent broadcasts.
+    """
+    ft = getattr(torch._C, "_functorch", None)
+    if ft is None or not hasattr(ft, "get_interpreter_stack"):
+        return False
+    stack = ft.get_interpreter_stack()
+    if not stack:
+        return False
+    keys = {ci.key() for ci in stack}
+    return ft.TransformType.Jvp in keys and ft.TransformType.Vmap in keys
 
 
 def has_functorch_ad() -> bool:
@@ -61,6 +91,73 @@ def has_functorch_ad() -> bool:
         return False
     ad_types = (ft.TransformType.Grad, ft.TransformType.Jvp)
     return any(ci.key() in ad_types for ci in stack)
+
+
+def unwrap_if_dead(tensor: Tensor) -> Tensor:
+    """Strip expired functorch wrappers from a saved tensor inside ``backward``."""
+    ft = getattr(torch._C, "_functorch", None)
+    fn = getattr(ft, "unwrap_if_dead", None)
+    if fn is None:
+        return tensor
+    return fn(tensor)
+
+
+def tracks_derivatives(tensor: Tensor) -> bool:
+    """Return ``True`` if ``tensor`` carries active reverse AD or a live JVP tangent.
+
+    Distinguishes live top-level ``Jvp`` tangents from empty ``tangent=None``
+    wrappers that PyTorch's ``jacfwd`` attaches to constant tensors, while
+    conservatively returning ``True`` for outer ``Jvp`` levels below another
+    transform or under ``torch.compile``.
+    """
+    if not tensor.is_floating_point():
+        return False
+    if is_compiling():
+        return True
+    if torch.is_grad_enabled() and tensor.requires_grad:
+        return True
+    ft = getattr(torch._C, "_functorch", None)
+    if ft is None:
+        return torch.autograd.forward_ad.unpack_dual(tensor).tangent is not None
+    raw_stack = ft.get_interpreter_stack()
+    stack = (
+        {} if raw_stack is None else {ci.level(): ci.key() for ci in raw_stack}
+    )
+    top_lvl = max(stack) if stack else -1
+    cur = unwrap_if_dead(tensor)
+    for _ in range(16):
+        if ft.is_batchedtensor(cur):
+            cur = unwrap_if_dead(ft.get_unwrapped(cur))
+            continue
+        if torch.is_grad_enabled() and cur.requires_grad:
+            return True
+        lvl = ft.maybe_get_level(cur)
+        if lvl == -1:
+            return (
+                torch.autograd.forward_ad.unpack_dual(cur).tangent is not None
+            )
+        kind = stack.get(lvl)
+        if kind == ft.TransformType.Jvp:
+            # Top-level Jvp layers wrap constant tensors with tangent=None;
+            # outer Jvp layers below another transform are kept conservatively.
+            if (
+                lvl != top_lvl
+                or torch.autograd.forward_ad.unpack_dual(cur).tangent
+                is not None
+            ):
+                return True
+        elif not ft.is_functorch_wrapped_tensor(cur):
+            return False
+        cur = unwrap_if_dead(ft.get_unwrapped(cur))
+    return True
+
+
+def inputs_track_derivatives(inputs: Any) -> bool:
+    """Return ``True`` if any floating tensor leaf of ``inputs`` tracks AD."""
+    return any(
+        isinstance(leaf, Tensor) and tracks_derivatives(leaf)
+        for leaf in tree_leaves(inputs)
+    )
 
 
 def disable_functorch() -> AbstractContextManager[Any]:

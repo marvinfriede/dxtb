@@ -34,6 +34,7 @@ from dxtb._src.components.interactions.base import (
     interactions_multipole_flags,
 )
 from dxtb._src.typing import Tensor
+from dxtb._src.utils.tensors import tracks_derivatives
 from dxtb._src.wavefunction.filling import _FermiCoreState
 
 from ..wavefunction import filling
@@ -47,7 +48,6 @@ from .spectral import (
     _all_true_host,
     _prepare_matrix,
     _scalar_true_host,
-    _tracks_derivatives,
     aufbau_density_matrix,
     fermi_density_and_free_energy,
     fermi_density_matrix,
@@ -110,8 +110,8 @@ class _AtomicFermiGuard(torch.autograd.Function):
             return None
         if (
             ctx.order >= 1
-            or _tracks_derivatives(x)
-            or _tracks_derivatives(tangent)
+            or tracks_derivatives(x)
+            or tracks_derivatives(tangent)
         ):
             raise NotImplementedError(_ATOMIC_ERR)
         return _AtomicFermiGuard.apply(tangent, 1)
