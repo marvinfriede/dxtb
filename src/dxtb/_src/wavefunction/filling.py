@@ -268,16 +268,16 @@ def _check_spin(nel: Tensor, uhf: Tensor) -> None:
         # Too many unpaired electrons are reported before a parity mismatch.
         too_many = bool(raw[:, 0].any())
         bad = raw[:, 0] if too_many else raw[:, 1]
-        n_val, u_val = raw[int(bad.nonzero()[0]), 2:].split(1)
+        n_val, u_val = raw[int(bad.nonzero()[0]), 2:].tolist()
     if too_many:
         raise ValueError(
-            f"Number of unpaired electrons ({u_val}) larger than "
-            f"number of electrons ({n_val})."
+            f"Number of unpaired electrons ({u_val:g}) larger than "
+            f"number of electrons ({n_val:g})."
         )
     # odd/even spin and even/odd number of electrons
     raise ValueError(
-        f"Odd (even) number of unpaired electrons ({u_val}) but "
-        f"even (odd) number of electrons ({n_val}) given."
+        f"Odd (even) number of unpaired electrons ({u_val:g}) but "
+        f"even (odd) number of electrons ({n_val:g}) given."
     )
 
 

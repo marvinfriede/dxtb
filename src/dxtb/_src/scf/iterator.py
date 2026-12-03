@@ -106,8 +106,17 @@ def _host_view(t: Tensor | None) -> Tensor | None:
     return None if raw is None or raw.device.type == "meta" else raw
 
 
+def _check_codes(*codes: Tensor) -> None:
+    """Raise on Fermi failure ``codes``, read on the host (also under ``vmap``)."""
+    raw_codes = [rc for c in codes if (rc := _host_view(c)) is not None]
+    with disable_functorch():
+        for rc in raw_codes:
+            if bool((rc != FERMI_FAILURE_NONE).any()):
+                _raise_failure_code(rc)
+
+
 def _check_mask(
-    ok: Tensor | None,
+    ok: Tensor,
     msg: str | Callable[[int], str],
     *codes: Tensor,
     warn: bool = False,
@@ -122,18 +131,18 @@ def _check_mask(
     only built on failure.
     """
     raw_ok = _host_view(ok)
+    if raw_ok is None:
+        return
     raw_codes = [rc for c in codes if (rc := _host_view(c)) is not None]
     with disable_functorch():
-        checks = [(rc == FERMI_FAILURE_NONE).all() for rc in raw_codes]
-        if raw_ok is not None:
-            checks.append(raw_ok.all())
-        if not checks or bool(torch.stack(checks).all()):
+        checks = [
+            raw_ok.all(),
+            *((rc == FERMI_FAILURE_NONE).all() for rc in raw_codes),
+        ]
+        if bool(torch.stack(checks).all()):
             return
         for rc in raw_codes:
-            if bool((rc != FERMI_FAILURE_NONE).any()):
-                _raise_failure_code(rc)
-        # Every failure code raised above, so `ok` has a false element.
-        assert raw_ok is not None
+            _raise_failure_code(rc)
         for k, bad in enumerate((~raw_ok).reshape(-1).tolist()):
             if not bad:
                 continue
@@ -180,7 +189,7 @@ def _solve_noniterative(inputs: SCFInputs, *, eager: bool = True) -> SCFResult:
     if step.fermi_status is not None:
         code = fermi_failure_code(step.fermi_status, like=conv)
         if eager:
-            _check_mask(None, "", code)
+            _check_codes(code)
         conv = conv & (code == FERMI_FAILURE_NONE)
     ch = step.charges
     assert ch.mono is not None
@@ -405,10 +414,12 @@ def solve(
     refocc : Tensor
         Reference shell occupations.
     eager : bool, optional
-        Raise on Fermi failures and an invalid guess, and warn about (or, with
-        ``config.force_convergence``, raise on) non-convergence of each
-        element. These host reads also work under ``vmap``. Otherwise,
-        failures are only reported in the result. Defaults to ``True``.
+        Raise on an invalid spin or guess and on Fermi failures, and warn
+        about (or, with ``config.force_convergence``, raise on)
+        non-convergence of each element. These host reads also work under
+        ``vmap``. Otherwise, failures are only reported in the result, except
+        that non-iterative methods (GFN0) still validate the spin outside of
+        ``vmap`` and tracing. Defaults to ``True``.
 
     Returns
     -------
@@ -418,7 +429,8 @@ def solve(
     Raises
     ------
     ValueError
-        Interactions are passed to the non-self-consistent GFN0.
+        Interactions are passed to the non-self-consistent GFN0, or the spin
+        does not fit the number of electrons.
     SCFConvergenceError
         Eager SCF did not converge and ``config.force_convergence`` is set.
     """
@@ -479,13 +491,16 @@ def solve(
             f"(mixer={config.mixer_name}{d_str})."
         )
 
-    _check_mask(
-        res.converged if config.maxiter > 0 else None,
-        _message,
-        first_ff,
-        *final_ff,
-        warn=not config.force_convergence,
-    )
+    if config.maxiter == 0:
+        _check_codes(first_ff, *final_ff)
+    else:
+        _check_mask(
+            res.converged,
+            _message,
+            first_ff,
+            *final_ff,
+            warn=not config.force_convergence,
+        )
     return res
 
 

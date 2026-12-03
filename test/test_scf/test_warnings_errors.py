@@ -24,7 +24,8 @@ from tad_mctc import read
 
 from dxtb import GFN1_XTB, Calculator, OutputHandler
 from dxtb._src.constants import labels
-from dxtb._src.typing import DD
+from dxtb._src.scf.iterator import _check_codes, _check_mask
+from dxtb._src.typing import DD, Tensor
 from dxtb._src.typing.exceptions import (
     SCFConvergenceError,
     SCFConvergenceWarning,
@@ -96,3 +97,44 @@ def test_scf_full_unconverged_error(dtype: torch.dtype) -> None:
 
     with pytest.raises(SCFConvergenceError):
         calc.get_energy(positions)
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_user_vmap_reports_each_unconverged_element(force: bool) -> None:
+    """A user ``vmap`` over a Calculator warns per element, or raises."""
+    OutputHandler.clear_warnings()
+    dd: DD = {"device": DEVICE, "dtype": torch.double}
+    opts = {
+        "differentiation": "unrolled",
+        "maxiter": 1,
+        "verbosity": 0,
+        "force_convergence": force,
+        "int_driver": labels.INTDRIVER_PYTORCH,
+    }
+
+    _struct = read(coordfile_lih, **dd)
+    calc = Calculator(_struct.numbers, GFN1_XTB, opts=opts, **dd)
+    positions = torch.stack([_struct.positions, _struct.positions + 0.01])
+
+    def energy(pos: Tensor) -> Tensor:
+        return calc.get_energy(pos)
+
+    if force:
+        with pytest.raises(SCFConvergenceError, match="after 1 iterations"):
+            torch.func.vmap(energy)(positions)
+        return
+
+    torch.func.vmap(energy)(positions)
+    types = [w_type for _, w_type in OutputHandler.warnings]
+    assert types == [SCFConvergenceWarning, SCFConvergenceWarning]
+
+    OutputHandler.clear_warnings()
+
+
+def test_checks_skip_meta_tensors() -> None:
+    """Failure checks are skipped for meta tensors, whose values are unknown."""
+    ok = torch.zeros(2, dtype=torch.bool, device="meta")
+    code = torch.ones(2, dtype=torch.int64, device="meta")
+
+    _check_mask(ok, "unconverged", code)
+    _check_codes(code)

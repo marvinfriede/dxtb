@@ -1026,29 +1026,29 @@ def test_padding_energy_is_ignored(pad: float):
             (0, 1),
             [[2.0], [2.0], [2.0]],
             [[0.0, 1.0, 0.0]],
-            r"Odd \(even\) number of unpaired electrons \(tensor\(\[1\.\].*\)\) "
-            r"but even \(odd\) number of electrons \(tensor\(\[2\.\].*\)\)",
+            r"Odd \(even\) number of unpaired electrons \(1\) "
+            r"but even \(odd\) number of electrons \(2\)",
         ),
         (
             (1, None),
             [[2.0, 3.0, 2.0]],
             [0.0],
-            r"Odd \(even\) number of unpaired electrons \(tensor\(\[0\.\].*\)\) "
-            r"but even \(odd\) number of electrons \(tensor\(\[3\.\].*\)\)",
+            r"Odd \(even\) number of unpaired electrons \(0\) "
+            r"but even \(odd\) number of electrons \(3\)",
         ),
         (
             (1, 1),
             [[2.0, 4.0], [2.0, 6.0]],
             [[0.0, 0.0], [0.0, 1.0]],
-            r"Odd \(even\) number of unpaired electrons \(tensor\(\[1\.\].*\)\) "
-            r"but even \(odd\) number of electrons \(tensor\(\[6\.\].*\)\)",
+            r"Odd \(even\) number of unpaired electrons \(1\) "
+            r"but even \(odd\) number of electrons \(6\)",
         ),
         (
             (0, 1),
             [[2.0], [2.0]],
             [[1.0, 4.0]],
-            r"Number of unpaired electrons \(tensor\(\[4\.\].*\)\) "
-            r"larger than number of electrons \(tensor\(\[2\.\].*\)\)",
+            r"Number of unpaired electrons \(4\) "
+            r"larger than number of electrons \(2\)",
         ),
     ],
     ids=["bdim-0-1", "bdim-1-none", "bdim-1-1", "too-many-priority"],
@@ -1069,3 +1069,30 @@ def test_vmap_spin_validation_nondefault_in_dims(
     )
     with pytest.raises(ValueError, match=expected_msg):
         mapped_occ(nel, uhf)
+
+
+def test_spin_error_names_first_failing_values() -> None:
+    """The spin error names the plain values of the first failing element."""
+    dd: DD = {"device": DEVICE, "dtype": torch.double}
+    nel = torch.tensor([2.0, 3.0, 5.0], **dd)
+    uhf = torch.tensor([0.0, 0.0, 0.0], **dd)
+
+    with pytest.raises(
+        ValueError,
+        match=r"unpaired electrons \(0\) but even \(odd\) number of "
+        r"electrons \(3\) given\.$",
+    ):
+        filling.get_alpha_beta_occupation(nel, uhf)
+
+
+def test_spin_validation_skips_meta() -> None:
+    """Spin validation is skipped for meta tensors, whose values are unknown."""
+    nel = torch.tensor([2.0], device="meta")
+    uhf = torch.tensor([3.0], device="meta")
+
+    occ = filling.get_alpha_beta_occupation(nel, uhf)
+    ref = filling.get_alpha_beta_occupation(
+        torch.tensor([2.0]), torch.tensor([0.0])
+    )
+    assert occ.device.type == "meta"
+    assert occ.shape == ref.shape
