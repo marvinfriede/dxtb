@@ -321,7 +321,9 @@ def _partition_scf_inputs(
     )
 
 
-@dataclass(frozen=True)
+# eq=False keeps the identity hash: the fields hold tensors, and dynamo hashes
+# the instance while tracing its __init__, before the fields are set.
+@dataclass(frozen=True, eq=False)
 class _ImplicitPotentialMap:
     """Callable wrapper reconstructing ``SCFInputs`` inside ``implicit_fixed_point``."""
 
