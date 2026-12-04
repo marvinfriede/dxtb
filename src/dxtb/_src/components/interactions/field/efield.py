@@ -208,7 +208,6 @@ class ElectricField(Interaction):
         Tensor
             Atom-wise electric field potential.
         """
-        _ = qat
         return -cache.vat
 
     @override
@@ -230,7 +229,6 @@ class ElectricField(Interaction):
         Tensor
             Atom-wise electric field dipole potential.
         """
-        _ = qat
         return -cache.vdp
 
     def __str__(self) -> str:  # pragma: no cover

@@ -272,4 +272,5 @@ def test_independent_systems_and_alternate_d4sc_setup_authority() -> None:
     # The subclass is a custom term: no System setup, its own get_cache.
     assert sub_system.term(CustomD4SC).setup is None
     sub_data = system_interaction_caches(sub_system, positions)
-    assert sub_data[subclass.label].model is subclass.model
+    own = subclass.get_cache(numbers=numbers, positions=positions)
+    assert torch.equal(sub_data[subclass.label].dispmat, own.dispmat)

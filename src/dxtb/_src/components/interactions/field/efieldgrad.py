@@ -278,7 +278,6 @@ class ElectricFieldGrad(Interaction):
         Tensor
             Atom-resolved monopolar potential (shape: ``(..., nat)``).
         """
-        _ = qat
         return cache.vat
 
     @override
@@ -300,7 +299,6 @@ class ElectricFieldGrad(Interaction):
         Tensor
             Atom-resolved dipolar potential (shape: ``(..., nat, 3)``).
         """
-        _ = qat
         return cache.vdp
 
     @override
@@ -322,7 +320,6 @@ class ElectricFieldGrad(Interaction):
         Tensor
             Atom-resolved quadrupolar potential (shape: ``(..., nat, 6)``).
         """
-        _ = qat
         return cache.vqp
 
     def __str__(self) -> str:  # pragma: no cover

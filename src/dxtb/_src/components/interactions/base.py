@@ -42,7 +42,7 @@ __all__ = [
     "InteractionPotentialPlan",
     "accumulate_interaction_potentials",
     "build_interaction_potential_plan",
-    "call_monopole_hook",
+    "call_multipole_hook",
     "interactions_multipole_flags",
 ]
 
@@ -52,12 +52,30 @@ def _hook_overridden(bound_method: Any, base_func: Any) -> bool:
     return getattr(bound_method, "__func__", bound_method) is not base_func
 
 
-_MONOPOLE_MULTIPOLE_FLAGS: dict[Any, tuple[bool, bool]] = {}
+_HOOK_MULTIPOLE_FLAGS: dict[Any, tuple[bool, bool]] = {}
 
 
-def _monopole_multipole_flags(func: Any) -> tuple[bool, bool]:
-    """Return ``(accepts_qdp, accepts_qqp)`` for an Interaction monopole hook."""
-    cached = _MONOPOLE_MULTIPOLE_FLAGS.get(func)
+def _hook_multipole_flags(func: Any) -> tuple[bool, bool]:
+    """
+    Return ``(accepts_qdp, accepts_qqp)`` for an :class:`Interaction` hook.
+
+    A hook accepts the atomic dipole moments ``qdp`` (quadrupole moments
+    ``qqp``) if its signature names ``qdp`` (``qqp``) as a parameter that can
+    be passed by keyword, or if it takes ``**kwargs``. This rule applies to the
+    monopole energy hooks and to all potential hooks; see
+    :class:`Interaction`.
+
+    Parameters
+    ----------
+    func : Any
+        Hook function (unbound).
+
+    Returns
+    -------
+    tuple[bool, bool]
+        Whether the hook accepts ``qdp`` and ``qqp``.
+    """
+    cached = _HOOK_MULTIPOLE_FLAGS.get(func)
     if cached is not None:
         return cached
     try:
@@ -76,28 +94,51 @@ def _monopole_multipole_flags(func: Any) -> tuple[bool, bool]:
                 "qqp" in params
                 and params["qqp"].kind != inspect.Parameter.POSITIONAL_ONLY,
             )
-    _MONOPOLE_MULTIPOLE_FLAGS[func] = res
+    _HOOK_MULTIPOLE_FLAGS[func] = res
     return res
 
 
-def call_monopole_hook(
-    method: Any,
-    cache: Any,
-    q: Tensor,
+def call_multipole_hook(
+    hook: Any,
+    *args: Any,
     qdp: Tensor | None,
     qqp: Tensor | None,
-) -> Tensor:
-    """Invoke a monopole potential or energy hook with optional multipoles."""
-    accepts_qdp, accepts_qqp = _monopole_multipole_flags(
-        getattr(method, "__func__", method)
-    )
-    if accepts_qdp and accepts_qqp:
-        return method(cache, q, qdp=qdp, qqp=qqp)
+    flags: tuple[bool, bool] | None = None,
+) -> Any:
+    """
+    Call ``hook(*args)`` and pass the multipole moments ``qdp`` and ``qqp`` as
+    keywords only if the hook accepts them (see
+    :func:`_hook_multipole_flags`).
+
+    Parameters
+    ----------
+    hook : Any
+        Bound hook, or unbound hook with the component as first argument.
+    *args : Any
+        Positional arguments of the hook: ``(cache, q)`` for a bound hook,
+        ``(component, cache, q)`` for an unbound one.
+    qdp : Tensor | None
+        Atom-resolved dipole moments (shape: ``(..., nat, 3)``).
+    qqp : Tensor | None
+        Atom-resolved quadrupole moments (shape: ``(..., nat, 6)``).
+    flags : tuple[bool, bool] | None, optional
+        Precomputed ``(accepts_qdp, accepts_qqp)``. Defaults to ``None``,
+        i.e., inspect the hook's signature.
+
+    Returns
+    -------
+    Any
+        Return value of the hook.
+    """
+    if flags is None:
+        flags = _hook_multipole_flags(getattr(hook, "__func__", hook))
+    accepts_qdp, accepts_qqp = flags
+    kwargs: dict[str, Tensor | None] = {}
     if accepts_qdp:
-        return method(cache, q, qdp=qdp)
+        kwargs["qdp"] = qdp
     if accepts_qqp:
-        return method(cache, q, qqp=qqp)
-    return method(cache, q)
+        kwargs["qqp"] = qqp
+    return hook(*args, **kwargs)
 
 
 class InteractionCache(ComponentCache):
@@ -117,6 +158,14 @@ class Interaction(Component):
     resolution, subclasses implement one or more pairs of
     ``get_<monopole/dipole/quadrupole>_<atom/shell>_<potential/energy>`` hooks;
     hooks that are not overridden automatically evaluate to zero.
+
+    The monopole hooks and all potential hooks receive the atomic dipole
+    (``qdp``) and quadrupole (``qqp``) moments as keyword arguments only if
+    their signature names them (or takes ``**kwargs``); a hook without them is
+    called as ``hook(cache, q)``. A potential hook must therefore name every
+    moment it uses, since the SCF iterations may skip computing moments that
+    no potential hook names. The dipole and quadrupole energy hooks are always
+    called with ``qat``, ``qdp``, and ``qqp`` as keywords.
 
     .. warning::
 
@@ -282,6 +331,11 @@ class Interaction(Component):
         -------
         Tensor
             Potential vector for each atom partial charge.
+
+        Note
+        ----
+        ``qdp`` and ``qqp`` are only passed if an override names them (see
+        :class:`Interaction`).
         """
         return torch.zeros_like(qsh)
 
@@ -313,6 +367,11 @@ class Interaction(Component):
         -------
         Tensor
             Atom-resolved potential vector for each atom partial charge.
+
+        Note
+        ----
+        ``qdp`` and ``qqp`` are only passed if an override names them (see
+        :class:`Interaction`).
         """
         return torch.zeros_like(qat)
 
@@ -344,6 +403,11 @@ class Interaction(Component):
         -------
         Tensor | None
             Atom-resolved potential vector for each atom or None if not needed.
+
+        Note
+        ----
+        ``qdp`` and ``qqp`` are only passed if an override names them (see
+        :class:`Interaction`).
         """
         return None
 
@@ -375,6 +439,11 @@ class Interaction(Component):
         -------
         Tensor | None
             Atom-resolved potential vector for each atom or None if not needed.
+
+        Note
+        ----
+        ``qdp`` and ``qqp`` are only passed if an override names them (see
+        :class:`Interaction`).
         """
         return None
 
@@ -436,20 +505,20 @@ class Interaction(Component):
         qat = ihelp.reduce_shell_to_atom(qsh)
         e: Tensor | None = None
         if has_at:
-            e = call_monopole_hook(
+            e = call_multipole_hook(
                 self.get_monopole_atom_energy,
                 cache,
                 qat,
-                charges.dipole,
-                charges.quadrupole,
+                qdp=charges.dipole,
+                qqp=charges.quadrupole,
             )
         if has_sh:
-            esh = call_monopole_hook(
+            esh = call_multipole_hook(
                 self.get_monopole_shell_energy,
                 cache,
                 qsh,
-                charges.dipole,
-                charges.quadrupole,
+                qdp=charges.dipole,
+                qqp=charges.quadrupole,
             )
             esh_at = ihelp.reduce_shell_to_atom(esh)
             e = esh_at if e is None else (e + esh_at)
@@ -493,6 +562,11 @@ class Interaction(Component):
         -------
         Tensor
             Energy vector for each atom partial charge.
+
+        Note
+        ----
+        ``qdp`` and ``qqp`` are only passed if an override names them (see
+        :class:`Interaction`).
         """
         return torch.zeros_like(qat)
 
@@ -523,6 +597,11 @@ class Interaction(Component):
         -------
         Tensor
             Energy vector for each shell partial charge.
+
+        Note
+        ----
+        ``qdp`` and ``qqp`` are only passed if an override names them (see
+        :class:`Interaction`).
         """
         return torch.zeros_like(qat)
 
@@ -555,6 +634,11 @@ class Interaction(Component):
         -------
         Tensor
             Energy vector for each atomic dipole moment.
+
+        Note
+        ----
+        This hook is always called with ``qat``, ``qdp``, and ``qqp`` as
+        keywords (see :class:`Interaction`).
         """
         return torch.zeros_like(qat)
 
@@ -587,27 +671,13 @@ class Interaction(Component):
         -------
         Tensor
             Energy vector for each atomic quadrupole moment.
+
+        Note
+        ----
+        This hook is always called with ``qat``, ``qdp``, and ``qqp`` as
+        keywords (see :class:`Interaction`).
         """
         return torch.zeros_like(qat)
-
-
-def _call_raw_monopole(
-    fn: Any,
-    comp: Any,
-    cache: Any,
-    q: Tensor,
-    ad: bool,
-    aq: bool,
-    qdp: Tensor | None,
-    qqp: Tensor | None,
-) -> Tensor:
-    if not ad and not aq:
-        return fn(comp, cache, q)
-    if ad and aq:
-        return fn(comp, cache, q, qdp=qdp, qqp=qqp)
-    if ad:
-        return fn(comp, cache, q, qdp=qdp)
-    return fn(comp, cache, q, qqp=qqp)
 
 
 @dataclass(frozen=True)
@@ -644,44 +714,32 @@ class InteractionPotentialPlan:
             if (self.need_at and qsh is not None)
             else None
         )
-        vsh: Tensor | None = None
-        vat: Tensor | None = None
-        vdip: Tensor | None = None
-        vquad: Tensor | None = None
-        for idx, fn, ad, aq in self.sh_ops:
-            assert qsh is not None
-            it = items[idx]
-            comp, cache = it if is_pairs else (it.component, it.cache)
-            cur = _call_raw_monopole(
-                fn, comp, cache, qsh, ad, aq, dipole, quadrupole
-            )
-            vsh = cur if vsh is None else (vsh + cur)
-        for idx, fn, ad, aq in self.at_ops:
-            assert qat is not None
-            it = items[idx]
-            comp, cache = it if is_pairs else (it.component, it.cache)
-            cur = _call_raw_monopole(
-                fn, comp, cache, qat, ad, aq, dipole, quadrupole
-            )
-            vat = cur if vat is None else (vat + cur)
-        for idx, fn, ad, aq in self.dp_ops:
-            assert qat is not None
-            it = items[idx]
-            comp, cache = it if is_pairs else (it.component, it.cache)
-            cur = _call_raw_monopole(
-                fn, comp, cache, qat, ad, aq, dipole, quadrupole
-            )
-            if cur is not None:
-                vdip = cur if vdip is None else (vdip + cur)
-        for idx, fn, ad, aq in self.qp_ops:
-            assert qat is not None
-            it = items[idx]
-            comp, cache = it if is_pairs else (it.component, it.cache)
-            cur = _call_raw_monopole(
-                fn, comp, cache, qat, ad, aq, dipole, quadrupole
-            )
-            if cur is not None:
-                vquad = cur if vquad is None else (vquad + cur)
+
+        def accumulate(
+            ops: tuple[tuple[int, Any, bool, bool], ...], q: Tensor | None
+        ) -> Tensor | None:
+            # sum the potentials of the hooks ``ops`` in the order of ``items``
+            total: Tensor | None = None
+            for idx, fn, ad, aq in ops:
+                it = items[idx]
+                comp, cache = it if is_pairs else (it.component, it.cache)
+                cur = call_multipole_hook(
+                    fn,
+                    comp,
+                    cache,
+                    q,
+                    qdp=dipole,
+                    qqp=quadrupole,
+                    flags=(ad, aq),
+                )
+                if cur is not None:
+                    total = cur if total is None else (total + cur)
+            return total
+
+        vsh = accumulate(self.sh_ops, qsh)
+        vat = accumulate(self.at_ops, qat)
+        vdip = accumulate(self.dp_ops, qat)
+        vquad = accumulate(self.qp_ops, qat)
 
         if vat is not None:
             vat_sh = ihelp.spread_atom_to_shell(vat)
@@ -743,16 +801,24 @@ class InteractionPotentialPlan:
         return Potential(mono=vm, dipole=vd, quadrupole=vq)
 
 
+_POTENTIAL_HOOKS = (
+    "get_monopole_shell_potential",
+    "get_monopole_atom_potential",
+    "get_dipole_atom_potential",
+    "get_quadrupole_atom_potential",
+)
+"""Names of the potential hooks of :class:`Interaction`."""
+
+
 def _build_pair_potential_plan(
     pairs: Sequence[tuple[Any, Any]],
 ) -> InteractionPotentialPlan:
     need_dip = False
     need_quad = False
     has_custom = False
-    sh_ops: list[tuple[int, Any, bool, bool]] = []
-    at_ops: list[tuple[int, Any, bool, bool]] = []
-    dp_ops: list[tuple[int, Any, bool, bool]] = []
-    qp_ops: list[tuple[int, Any, bool, bool]] = []
+    ops: dict[str, list[tuple[int, Any, bool, bool]]] = {
+        name: [] for name in _POTENTIAL_HOOKS
+    }
 
     for idx, (comp, cache) in enumerate(pairs):
         cls = type(comp)
@@ -761,65 +827,40 @@ def _build_pair_potential_plan(
             not isinstance(comp, Interaction)
             or cls.get_potential is not Interaction.get_potential
             or "get_potential" in inst_dict
-            or "get_monopole_shell_potential" in inst_dict
-            or "get_monopole_atom_potential" in inst_dict
-            or "get_dipole_atom_potential" in inst_dict
-            or "get_quadrupole_atom_potential" in inst_dict
+            or any(name in inst_dict for name in _POTENTIAL_HOOKS)
         ):
             has_custom = True
             need_dip = True
             need_quad = True
             continue
         sh_res = getattr(cache, "shell_resolved", None)
-        if (
-            sh_res is not False
-            and cls.get_monopole_shell_potential
-            is not Interaction.get_monopole_shell_potential
-        ):
-            fn = cls.get_monopole_shell_potential
-            ad, aq = _monopole_multipole_flags(fn)
+        for name in _POTENTIAL_HOOKS:
+            fn = getattr(cls, name)
+            if fn is getattr(Interaction, name):
+                continue
+            # a cache may select the shell- or atom-resolved monopole hook
+            if name == "get_monopole_shell_potential" and sh_res is False:
+                continue
+            if name == "get_monopole_atom_potential" and sh_res is True:
+                continue
+            ad, aq = _hook_multipole_flags(fn)
             need_dip = need_dip or ad
             need_quad = need_quad or aq
-            sh_ops.append((idx, fn, ad, aq))
-        if (
-            sh_res is not True
-            and cls.get_monopole_atom_potential
-            is not Interaction.get_monopole_atom_potential
-        ):
-            fn = cls.get_monopole_atom_potential
-            ad, aq = _monopole_multipole_flags(fn)
-            need_dip = need_dip or ad
-            need_quad = need_quad or aq
-            at_ops.append((idx, fn, ad, aq))
-        if (
-            cls.get_dipole_atom_potential
-            is not Interaction.get_dipole_atom_potential
-        ):
-            fn = cls.get_dipole_atom_potential
-            ad, aq = _monopole_multipole_flags(fn)
-            need_dip = need_dip or ad
-            need_quad = need_quad or aq
-            dp_ops.append((idx, fn, ad, aq))
-        if (
-            cls.get_quadrupole_atom_potential
-            is not Interaction.get_quadrupole_atom_potential
-        ):
-            fn = cls.get_quadrupole_atom_potential
-            ad, aq = _monopole_multipole_flags(fn)
-            need_dip = need_dip or ad
-            need_quad = need_quad or aq
-            qp_ops.append((idx, fn, ad, aq))
+            ops[name].append((idx, fn, ad, aq))
 
+    sh_ops, at_ops, dp_ops, qp_ops = (
+        tuple(ops[name]) for name in _POTENTIAL_HOOKS
+    )
     return InteractionPotentialPlan(
         needs_dipole=need_dip,
         needs_quad=need_quad,
         need_sh=bool(sh_ops),
         need_at=bool(at_ops or dp_ops or qp_ops),
         has_custom_get_pot=has_custom,
-        sh_ops=tuple(sh_ops),
-        at_ops=tuple(at_ops),
-        dp_ops=tuple(dp_ops),
-        qp_ops=tuple(qp_ops),
+        sh_ops=sh_ops,
+        at_ops=at_ops,
+        dp_ops=dp_ops,
+        qp_ops=qp_ops,
     )
 
 

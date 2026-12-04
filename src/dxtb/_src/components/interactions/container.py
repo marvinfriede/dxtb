@@ -33,11 +33,9 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 import torch
-from tad_mctc.tools.compile import is_compiling
 from tad_mctc.tree import Node, child
 
 from dxtb._src.typing import Self, Tensor
-from dxtb._src.utils.tensors import disable_functorch
 
 __all__ = ["Charges", "MultipoleLayout", "Potential"]
 
@@ -49,24 +47,11 @@ __all__ = ["Charges", "MultipoleLayout", "Potential"]
 # reciprocal 1/sqrt(2) scaling on potentials preserves <v_packed, q_packed>.
 _SQRT2 = math.sqrt(2.0)
 _QUAD_WEIGHTS = (1.0, _SQRT2, 1.0, _SQRT2, _SQRT2, 1.0)
-_QUAD_TENSOR_CACHE: dict[
-    tuple[tuple[float, ...], torch.dtype, torch.device], Tensor
-] = {}
 
 
 def _scale_quadrupole(val: Tensor, *, mul: bool) -> Tensor:
     """Scale ``(..., 6)`` quadrupoles by ``_QUAD_WEIGHTS`` or its reciprocal."""
-    if is_compiling():
-        fac = val.new_tensor(_QUAD_WEIGHTS)
-        return val * fac if mul else val / fac
-    key = (_QUAD_WEIGHTS, val.dtype, val.device)
-    fac = _QUAD_TENSOR_CACHE.get(key)
-    if fac is None:
-        with disable_functorch():
-            fac = torch.tensor(
-                _QUAD_WEIGHTS, dtype=val.dtype, device=val.device
-            )
-        _QUAD_TENSOR_CACHE[key] = fac
+    fac = val.new_tensor(_QUAD_WEIGHTS)
     return val * fac if mul else val / fac
 
 

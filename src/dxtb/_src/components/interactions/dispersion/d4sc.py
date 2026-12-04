@@ -115,10 +115,7 @@ class _ReferenceTables(Node):
 
 
 def _d4sc_reference_tables(
-    numbers: Tensor,
-    model: D4Model,
-    dtype: torch.dtype,
-    ref: D4Reference,
+    numbers: Tensor, model: D4Model, ref: D4Reference
 ) -> _ReferenceTables | None:
     """
     Gather the reference tables of the charge scaling for ``numbers``, which
@@ -137,6 +134,7 @@ def _d4sc_reference_tables(
     ):
         return None
     dev = numbers.device
+    dtype = ref.q.dtype
     refn = ref.refn[numbers]
     ngw = ref.ngw[numbers]
     refcn = ref.cn[numbers]
@@ -231,7 +229,7 @@ def setup_d4sc(
     )
 
     ref = _model_reference(model, like)
-    tables = _d4sc_reference_tables(numbers, model, dtype, ref)
+    tables = _d4sc_reference_tables(numbers, model, ref)
     return DispersionD4SCSetup(
         numbers=numbers.clone(),
         param={name: value.clone() for name, value in component.param.items()},
@@ -340,8 +338,6 @@ def build_d4sc_cache(
     DispersionD4SCCache
         Cache for the self-consistent D4 dispersion.
     """
-    numbers = setup.numbers
-    model = setup.model
     tables = setup.tables
     cn, gwk = _d4sc_cn_and_gwk(setup, positions, tables)
 
@@ -351,7 +347,7 @@ def build_d4sc_cache(
     # multiplied with the Gaussian weights yet. The weights are then applied
     # in every SCF iteration.
     dispmat = d4sc_dispersion_matrix(
-        numbers,
+        setup.numbers,
         positions,
         setup.param,
         setup.r4r2,
@@ -369,11 +365,31 @@ def build_d4sc_cache(
     return DispersionD4SCCache(
         cn=cn,
         dispmat=dispmat,
-        numbers=numbers,
-        model=model,
+        numbers=setup.numbers,
         gwk=gwk,
         tables=tables,
     )
+
+
+def _contract_weights(dispmat: Tensor, weights: Tensor) -> Tensor:
+    """
+    Contract the dispersion matrix with the reference weights.
+
+    Parameters
+    ----------
+    dispmat : Tensor
+        Dispersion matrix of all reference pairs in 2D matmul layout (shape:
+        ``(..., nat * nref, nat * nref)``).
+    weights : Tensor
+        Reference weights (shape: ``(..., nat, nref)``).
+
+    Returns
+    -------
+    Tensor
+        ``dispmat @ weights`` (shape: ``(..., nat, nref)``).
+    """
+    w_flat = weights.reshape(*weights.shape[:-2], -1, 1)
+    return (dispmat @ w_flat).reshape_as(weights)
 
 
 class DispersionD4SCCache(InteractionCache):
@@ -392,14 +408,18 @@ class DispersionD4SCCache(InteractionCache):
     dispmat: Tensor = child()
     """
     Dispersion matrix of all reference pairs in 2D matmul layout
-    (shape: ``(..., nat * nref, nat * nref)``).
+    (shape: ``(..., nat * nref, nat * nref)``). This quantity is almost equal
+    to the dispersion energy: it holds the damped two-body interactions
+    multiplied with the reference C6 coefficients, and contracting it with the
+    charge-dependent reference weights of both atoms gives the energy.
     """
 
     numbers: Tensor = child(keep_dtype=True)
-    """Atomic numbers for all atoms in the system (shape: ``(..., nat)``)."""
-
-    model: D4Model = child()
-    """D4 model of the setup."""
+    """
+    Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+    Only needed for the reference weights of models without precomputed
+    reference tables.
+    """
 
     gwk: Tensor | None = child(default=None)
     """Gaussian part of the reference weights (shape: ``(..., nat, nref)``)."""
@@ -546,7 +566,7 @@ class DispersionD4SC(Interaction):
             t = cache.tables
             qmod_eff = qat.unsqueeze(-1) + t.zeff_i
             z = zeta(
-                cache.model.ga,
+                self.model.ga,
                 t.gi,
                 t.qref_eff,
                 qmod_eff,
@@ -556,12 +576,10 @@ class DispersionD4SC(Interaction):
         else:
             # other models: reference weights from the model itself
             weights = _reference_weights(
-                cache.model, cache.numbers, cache.cn, qat
+                self.model, cache.numbers, cache.cn, qat
             )
 
-        lead = weights.shape[:-2]
-        w_flat = weights.reshape(*lead, -1, 1)
-        v_ref = (cache.dispmat.mT @ w_flat).reshape_as(weights)
+        v_ref = _contract_weights(cache.dispmat.mT, weights)
         return 0.5 * (v_ref * weights).sum(dim=-1)
 
     @override
@@ -591,19 +609,17 @@ class DispersionD4SC(Interaction):
         if cache.gwk is not None and cache.tables is not None:
             t = cache.tables
             qmod_eff = qat.unsqueeze(-1) + t.zeff_i
-            ga = cache.model.ga
+            ga = self.model.ga
             z = zeta(ga, t.gi, t.qref_eff, qmod_eff, mask=t.valid_ref)
             dz = dzeta(ga, t.gi, t.qref_eff, qmod_eff, mask=t.valid_ref)
             weights = cache.gwk * z
             dgwdq = cache.gwk * dz
         else:
             weights, dgwdq = _reference_weights(
-                cache.model, cache.numbers, cache.cn, qat, with_dgwdq=True
+                self.model, cache.numbers, cache.cn, qat, with_dgwdq=True
             )
 
-        lead = weights.shape[:-2]
-        w_flat = weights.reshape(*lead, -1, 1)
-        v_ref = (cache.dispmat @ w_flat).reshape_as(weights)
+        v_ref = _contract_weights(cache.dispmat, weights)
         return (v_ref * dgwdq).sum(dim=-1)
 
 

@@ -198,8 +198,8 @@ def test_custom_model_subclass_is_reconstructed_for_direct_compatibility() -> (
     interaction = interaction.replace(
         model=ScaledD4Model(qmodel=model.qmodel, cutoff=model.cutoff)
     )
+    assert type(interaction.get_setup(numbers).model) is ScaledD4Model
     data = interaction.get_cache(numbers=numbers, positions=positions)
-    assert type(data.model) is ScaledD4Model
     q = torch.tensor([0.0, 0.0], **DD)
     actual = interaction.get_monopole_atom_energy(data, q)
 
@@ -215,9 +215,10 @@ def test_custom_model_subclass_is_reconstructed_for_direct_compatibility() -> (
         config=Config.create(exclude=("d4sc", "es2", "es3", "aes2")),
         auto_int_level=False,
     ).setup(numbers)
-    assert system.term(DispersionD4SC).setup is not None
-    call_data = build_d4sc_cache(system.term(DispersionD4SC).setup, positions)
-    assert type(call_data.model) is ScaledD4Model
+    term = system.term(DispersionD4SC)
+    assert term.setup is not None
+    assert type(term.setup.model) is ScaledD4Model
+    assert type(term.component.model) is ScaledD4Model
 
 
 def test_call_local_potential_is_energy_charge_derivative() -> None:

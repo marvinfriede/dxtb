@@ -35,7 +35,6 @@ from typing import (
 import torch
 from tad_mctc import Structure
 from tad_mctc.data import resolve_table
-from tad_mctc.math import einsum
 from tad_mctc.neighbor.images import PeriodicShifts
 from tad_mctc.neighbor.list import NeighborList
 from tad_mctc.tree import child, context
@@ -77,8 +76,6 @@ __all__ = [
     "D4Model",
     "D4SModel",
     "D4SrevModel",
-    "d4sc_atom_energy",
-    "d4sc_atom_potential",
     "d4sc_dispersion_matrix",
 ]
 
@@ -872,27 +869,3 @@ def d4sc_dispersion_matrix(
         as_matrix=True,
     )
     return edisp.unsqueeze(-1).unsqueeze(-1) * rc6
-
-
-def d4sc_atom_energy(dispmat: Tensor, weights: Tensor) -> Tensor:
-    """
-    Contract a D4SC dispersion matrix ``(..., nat, nat, nref, nref)`` with
-    charge-dependent reference weights ``(..., nat, nref)`` into atom-resolved
-    dispersion energies ``(..., nat)``.
-    """
-    return 0.5 * einsum(
-        "...ijab,...ia,...jb->...j",
-        *(dispmat, weights, weights),
-        optimize=[(0, 1), (0, 1)],
-    )
-
-
-def d4sc_atom_potential(
-    dispmat: Tensor, weights: Tensor, dgwdq: Tensor
-) -> Tensor:
-    """
-    Contract a D4SC dispersion matrix ``(..., nat, nat, nref, nref)`` with
-    reference weights ``weights`` and their charge derivatives ``dgwdq`` into
-    the atomwise monopole potential ``dE_disp / dq_i`` of shape ``(..., nat)``.
-    """
-    return einsum("...ijab,...jb,...ia->...i", dispmat, weights, dgwdq)

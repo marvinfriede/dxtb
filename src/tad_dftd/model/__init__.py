@@ -53,8 +53,6 @@ from .d4 import (
     D4Model,
     D4SModel,
     D4SrevModel,
-    d4sc_atom_energy,
-    d4sc_atom_potential,
     d4sc_dispersion_matrix,
 )
 from .weights import (
@@ -100,8 +98,6 @@ __all__ = [
     "atomic_c6_d3s",
     "atomic_c6_d4s",
     "contract_rc6",
-    "d4sc_atom_energy",
-    "d4sc_atom_potential",
     "d4sc_dispersion_matrix",
     "default_damping",
     "dzeta",

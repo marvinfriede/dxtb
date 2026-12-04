@@ -76,7 +76,6 @@ from dxtb._src.typing import (
 from dxtb._src.typing.exceptions import DeviceError
 from dxtb._src.utils.tensors import normalize_device
 
-from ...base import numbers_to_tensors
 from ..base import Interaction, InteractionCache
 from .born import get_born_radii
 
@@ -264,6 +263,7 @@ def setup_generalized_born(
         alpbet=component.alpbet.clone(),
         keps=component.keps.clone(),
         rvdw=component.rvdw.clone(),
+        # own copy on the setup's device and dtype (keeping autograd edges)
         born_scale=component.born_scale.to(**dd, copy=True),
         born_offset=component.born_offset.to(**dd, copy=True),
         # parameters of the Born radii integration (defaults of tblite)
@@ -345,15 +345,6 @@ class GeneralizedBorn(Interaction):
     born_offset: Tensor = child()
     """Offset of the Born radii."""
 
-    def _normalize(self) -> dict[str, Any]:
-        # scalar parameters may be given as Python numbers
-        return {
-            **super()._normalize(),
-            **numbers_to_tensors(
-                self, ("born_scale", "born_offset"), self.keps
-            ),
-        }
-
     @classmethod
     def create(
         cls,
@@ -369,7 +360,8 @@ class GeneralizedBorn(Interaction):
     ) -> GeneralizedBorn:
         """
         Create the solvation model for ``numbers`` in a solvent with the
-        given dielectric constant.
+        given dielectric constant. Parameters given as Python numbers or
+        tensors are converted to tensors on ``device`` with ``dtype``.
         """
         dd: DD = {
             "device": numbers.device if device is None else device,

@@ -35,13 +35,12 @@ from tad_mctc import Structure, storch
 from tad_mctc.batch import real_pairs
 from tad_mctc.exceptions import DeviceError
 from tad_mctc.ncoord import cn_gfn2
-from tad_mctc.tools.compile import is_compiling
 from tad_mctc.tree import Node, child
 
 from dxtb import IndexHelper
 from dxtb._src.param import Param, ParamModule, as_param_module
 from dxtb._src.typing import DD, Tensor, override
-from dxtb._src.utils.tensors import disable_functorch, normalize_device
+from dxtb._src.utils.tensors import normalize_device
 
 from ..base import Interaction, InteractionCache
 
@@ -52,25 +51,6 @@ __all__ = [
     "new_aes2",
     "setup_aes2",
 ]
-
-
-_QUAD_SCALE = (1.0, 2.0, 1.0, 2.0, 2.0, 1.0)
-_QUAD_SCALE_CACHE: dict[tuple[torch.dtype, torch.device], Tensor] = {}
-
-
-def _quad_scale(like: Tensor) -> Tensor:
-    """Return cached ``[1, 2, 1, 2, 2, 1]`` packed-quadrupole weights."""
-    if is_compiling():
-        return like.new_tensor(_QUAD_SCALE)
-    key = (like.dtype, like.device)
-    scale = _QUAD_SCALE_CACHE.get(key)
-    if scale is None:
-        with disable_functorch():
-            scale = torch.tensor(
-                _QUAD_SCALE, dtype=like.dtype, device=like.device
-            )
-        _QUAD_SCALE_CACHE[key] = scale
-    return scale
 
 
 class AES2Setup(Node):
@@ -420,7 +400,8 @@ class AES2(Interaction):
         # tblite: coulomb/multipole.f90::get_kernel_energy
         # (ke = qk * dot(qqp * scale, qqp)); the off-diagonal components of
         # the packed quadrupole count twice
-        ke = (cache.qkernel * qqp * _quad_scale(qqp) * qqp).sum(dim=-1)
+        scale = qqp.new_tensor([1, 2, 1, 2, 2, 1])
+        ke = (cache.qkernel * qqp * scale * qqp).sum(dim=-1)
 
         return ke + (vqp * qqp).sum(dim=-1)
 
@@ -543,7 +524,8 @@ class AES2(Interaction):
         ).reshape(*lead, nat, 6)
 
         # tblite: coulomb/multipole.f90::get_kernel_potential
-        kernel_pot_qp = 2 * cache.qkernel * qqp * _quad_scale(qqp)
+        scale = qqp.new_tensor([1, 2, 1, 2, 2, 1])
+        kernel_pot_qp = 2 * cache.qkernel * qqp * scale
 
         return vqp + kernel_pot_qp
 
@@ -608,7 +590,7 @@ def _build_atom_coulomb_matrix(
     rij = torch.where(pair_mask.unsqueeze(-1), displacement, 0.0)
 
     # Monopole / Dipole: (..., nat, nat, 3)
-    sd = rij * (g3 * fdmp3).unsqueeze(-1)
+    sd = rij * g3.unsqueeze(-1) * fdmp3.unsqueeze(-1)
 
     # Dipole / Dipole: build directly in (..., nat, 3, nat, 3) layout so
     # flattening to (..., 3 * nat, 3 * nat) is a zero-copy view.
@@ -621,7 +603,8 @@ def _build_atom_coulomb_matrix(
         unity * (g3 * fdmp5)[..., :, None, :, None]
         - rij.movedim(-1, -2).unsqueeze(-1)
         * rij.unsqueeze(-3)
-        * (3.0 * g5_fdmp5)[..., :, None, :, None]
+        * 3
+        * g5_fdmp5[..., :, None, :, None]
     )
 
     # Monopole / Quadrupole: (..., nat, nat, 6)
