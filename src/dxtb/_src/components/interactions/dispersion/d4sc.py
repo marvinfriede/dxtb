@@ -366,6 +366,7 @@ def build_d4sc_cache(
         cn=cn,
         dispmat=dispmat,
         numbers=setup.numbers,
+        model=setup.model,
         gwk=gwk,
         tables=tables,
     )
@@ -420,6 +421,9 @@ class DispersionD4SCCache(InteractionCache):
     Only needed for the reference weights of models without precomputed
     reference tables.
     """
+
+    model: D4Model = child()
+    """D4 model of the setup."""
 
     gwk: Tensor | None = child(default=None)
     """Gaussian part of the reference weights (shape: ``(..., nat, nref)``)."""
@@ -566,7 +570,7 @@ class DispersionD4SC(Interaction):
             t = cache.tables
             qmod_eff = qat.unsqueeze(-1) + t.zeff_i
             z = zeta(
-                self.model.ga,
+                cache.model.ga,
                 t.gi,
                 t.qref_eff,
                 qmod_eff,
@@ -576,7 +580,7 @@ class DispersionD4SC(Interaction):
         else:
             # other models: reference weights from the model itself
             weights = _reference_weights(
-                self.model, cache.numbers, cache.cn, qat
+                cache.model, cache.numbers, cache.cn, qat
             )
 
         v_ref = _contract_weights(cache.dispmat.mT, weights)
@@ -609,14 +613,14 @@ class DispersionD4SC(Interaction):
         if cache.gwk is not None and cache.tables is not None:
             t = cache.tables
             qmod_eff = qat.unsqueeze(-1) + t.zeff_i
-            ga = self.model.ga
+            ga = cache.model.ga
             z = zeta(ga, t.gi, t.qref_eff, qmod_eff, mask=t.valid_ref)
             dz = dzeta(ga, t.gi, t.qref_eff, qmod_eff, mask=t.valid_ref)
             weights = cache.gwk * z
             dgwdq = cache.gwk * dz
         else:
             weights, dgwdq = _reference_weights(
-                self.model, cache.numbers, cache.cn, qat, with_dgwdq=True
+                cache.model, cache.numbers, cache.cn, qat, with_dgwdq=True
             )
 
         v_ref = _contract_weights(cache.dispmat, weights)

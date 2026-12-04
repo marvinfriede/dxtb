@@ -127,6 +127,22 @@ def _check_int(val: Any, name: str, minimum: int, msg: str) -> int:
     return val
 
 
+def _check_fermi_maxiter(val: Any) -> int:
+    return _check_int(
+        val, "Fermi maxiter", 0, "Fermi maxiter must be non-negative."
+    )
+
+
+def _check_fermi_diff_order(val: Any) -> int:
+    return _check_int(
+        val,
+        "The derivative order of the Fermi occupations",
+        0,
+        "The derivative order of the Fermi occupations must not be "
+        f"negative ({val}).",
+    )
+
+
 def _check_etemp(val: Any) -> None:
     """
     Check that the electronic temperature is a finite non-negative real
@@ -160,22 +176,8 @@ class ConfigFermi:
 
     def __post_init__(self) -> None:
         _check_etemp(self.etemp)
-        maxiter = _check_int(
-            self.maxiter,
-            "Fermi maxiter",
-            0,
-            "Fermi maxiter must be non-negative.",
-        )
-        diff_order = _check_int(
-            self.diff_order,
-            "The derivative order of the Fermi occupations",
-            0,
-            "The derivative order of the Fermi occupations must not be "
-            f"negative ({self.diff_order}).",
-        )
-        # store NumPy and other integer types as int (frozen dataclass)
-        object.__setattr__(self, "maxiter", maxiter)
-        object.__setattr__(self, "diff_order", diff_order)
+        _check_fermi_maxiter(self.maxiter)
+        _check_fermi_diff_order(self.diff_order)
         _check_label(self.partition, "partition", _PART, _PART_ERR)
 
     @classmethod
@@ -188,13 +190,16 @@ class ConfigFermi:
         diff_order: int = defaults.FERMI_DIFF_ORDER,
         partition: str | int = defaults.FERMI_PARTITION,
     ) -> ConfigFermi:
-        """Create ``ConfigFermi`` from user string or integer input."""
+        """
+        Create ``ConfigFermi`` from user string or integer input. NumPy and
+        other integer types are stored as ``int``.
+        """
         p = _label(partition, "partition", _PART, _PART_ERR)
         return cls(
             etemp=etemp,
-            maxiter=maxiter,
+            maxiter=_check_fermi_maxiter(maxiter),
             thresh=thresh,
-            diff_order=diff_order,
+            diff_order=_check_fermi_diff_order(diff_order),
             partition=p,
         )
 
