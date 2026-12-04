@@ -30,6 +30,7 @@ from dxtb._src.integral.driver.pytorch import (
     build_quadrupole,
     evaluate_moments,
 )
+from dxtb._src.integral.driver.pytorch.multipole import _AXIS_A, _AXIS_B
 from dxtb._src.integral.driver.pytorch.setup import PytorchIntegralSetup
 from dxtb._src.integral.evaluation import _make_quadrupole_traceless
 
@@ -38,8 +39,6 @@ from ..utils import make_basis, pytorch_setup
 from .samples import samples
 
 _LOWER_TRIANGLE = [0, 3, 4, 6, 7, 8]  # xx, yx, yy, zx, zy, zz of the 9 raw
-_AXIS_A = [0, 1, 1, 2, 2, 2]
-_AXIS_B = [0, 0, 1, 0, 1, 2]
 
 
 def test_pure_quadrupole_traceless_without_mutation() -> None:

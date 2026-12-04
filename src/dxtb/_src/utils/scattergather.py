@@ -42,7 +42,26 @@ def _gather_twice(
     dim1: int,
     idx: Tensor,
 ) -> Tensor:
-    """Gather a tensor along two dimensions, zeroing negative indices."""
+    """
+    Gather a tensor along two dimensions, zeroing negative indices.
+
+    Parameters
+    ----------
+    x : Tensor
+        Tensor to gather.
+    dim0 : int
+        First dimension to gather along.
+    dim1 : int
+        Second dimension to gather along.
+    idx : Tensor
+        Index to gather along both dimensions. Negative entries (padding)
+        yield zeros.
+
+    Returns
+    -------
+    Tensor
+        Gathered tensor.
+    """
     mask = idx >= 0
     safe_idx = torch.where(mask, idx, 0)
 
@@ -55,6 +74,7 @@ def _gather_twice(
     z = torch.gather(y, dim0, safe_idx.unsqueeze(dim1).expand(*shape1))
 
     # Keep this path tensor-only so mapped structural indices are legal.
+    # Gathering in two dimensions requires expanding the mask.
     return torch.where(
         mask.unsqueeze(-1) * mask.unsqueeze(-2),
         z,

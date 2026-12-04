@@ -55,6 +55,30 @@ class GroupPrimitives(Node):
     pref: Tensor = child()
 
 
+def _pad_stack(tensors: Sequence[Tensor], value: float) -> Tensor:
+    """
+    Right-pad the primitives of several shells with ``value`` to a common
+    length and stack them.
+
+    Parameters
+    ----------
+    tensors : Sequence[Tensor]
+        Exponents or coefficients of the shells, shapes ``(..., nprim_i)``.
+    value : float
+        Value of the padded primitive slots.
+
+    Returns
+    -------
+    Tensor
+        Stacked primitives of shape ``(..., nshells, max(nprim_i))``.
+    """
+    width = max(t.shape[-1] for t in tensors)
+    return torch.stack(
+        [F.pad(t, (0, width - t.shape[-1]), value=value) for t in tensors],
+        dim=-2,
+    )
+
+
 def _build_group_primitives(
     kernel: Kernel1D,
     pair_plan: PairPlan,
@@ -71,50 +95,13 @@ def _build_group_primitives(
     primitive recurrence per ``(lb, lk)`` group while preserving parameter AD
     and ``vmap`` over stacked setups.
     """
-    if not pair_plan.groups:
-        return ()
     norm_coeffs = _normalized(kernel, pair_plan, alphas, coeffs)
     out: list[GroupPrimitives] = []
     for grp in pair_plan.groups:
-        max_pb = max(alphas[u].shape[-1] for u in grp.ub_unique)
-        max_pk = max(alphas[u].shape[-1] for u in grp.uk_unique)
-
-        ab_tab = torch.stack(
-            [
-                F.pad(alphas[u], (0, max_pb - alphas[u].shape[-1]), value=1.0)
-                for u in grp.ub_unique
-            ],
-            dim=-2,
-        )
-        cb_tab = torch.stack(
-            [
-                F.pad(
-                    norm_coeffs[u],
-                    (0, max_pb - norm_coeffs[u].shape[-1]),
-                    value=0.0,
-                )
-                for u in grp.ub_unique
-            ],
-            dim=-2,
-        )
-        ak_tab = torch.stack(
-            [
-                F.pad(alphas[u], (0, max_pk - alphas[u].shape[-1]), value=1.0)
-                for u in grp.uk_unique
-            ],
-            dim=-2,
-        )
-        ck_tab = torch.stack(
-            [
-                F.pad(
-                    norm_coeffs[u],
-                    (0, max_pk - norm_coeffs[u].shape[-1]),
-                    value=0.0,
-                )
-                for u in grp.uk_unique
-            ],
-            dim=-2,
-        )
+        ab_tab = _pad_stack([alphas[u] for u in grp.ub_unique], 1.0)
+        cb_tab = _pad_stack([norm_coeffs[u] for u in grp.ub_unique], 0.0)
+        ak_tab = _pad_stack([alphas[u] for u in grp.uk_unique], 1.0)
+        ck_tab = _pad_stack([norm_coeffs[u] for u in grp.uk_unique], 0.0)
 
         ai = ab_tab.index_select(-2, grp.ub_local).unsqueeze(-1)
         aj = ak_tab.index_select(-2, grp.uk_local).unsqueeze(-2)
@@ -151,7 +138,7 @@ class PytorchIntegralSetup(Node):
     alphas: tuple[Tensor, ...] = child()
     coeffs: tuple[Tensor, ...] = child()
     pair_plan: PairPlan = child()
-    groups: tuple[GroupPrimitives, ...] = child(default=())
+    groups: tuple[GroupPrimitives, ...] = child()
     algorithm: str = context()
 
     def _validate(self) -> None:
@@ -162,12 +149,7 @@ class PytorchIntegralSetup(Node):
                 "PyTorch integral setup alphas and coeffs must match "
                 "pair_plan.unique_angular."
             )
-        if self.pair_plan.groups:
-            batch_shape = self.pair_plan.groups[0].atom_b.shape[:-1]
-        elif self.pair_plan.comp_axes is not None:
-            batch_shape = self.pair_plan.comp_axes.shape[:-2]
-        else:
-            batch_shape = self.alphas[0].shape[:-1] if self.alphas else ()
+        batch_shape = self.alphas[0].shape[:-1] if self.alphas else ()
         for alpha, coeff in zip(self.alphas, self.coeffs):
             if (
                 alpha.ndim < 1
@@ -176,7 +158,7 @@ class PytorchIntegralSetup(Node):
             ):
                 raise ValueError(
                     "PyTorch integral setup CGTO tensors must share non-scalar "
-                    "shapes matching pair_plan batch dimensions."
+                    "shapes with equal leading (batch) dimensions."
                 )
 
 

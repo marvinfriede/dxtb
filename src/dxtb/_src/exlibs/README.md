@@ -1,9 +1,5 @@
 # External Libraries
 
-## scipy
-
-A lazily imported version of *scipy*.
-
 ## libcint
 
 An interface to *libcint* with automatic differentiation capabilities. The

@@ -49,7 +49,7 @@ from dxtb._src.utils.tensors import (
 )
 
 from .impls.kernels import get_kernel
-from .impls.pairs import AngularGroupPlan, PairPlan
+from .impls.pairs import AngularGroupPlan
 from .impls.pipeline import (
     DIPOLE_COMPONENTS,
     OVERLAP_COMPONENTS,
@@ -57,11 +57,7 @@ from .impls.pipeline import (
     QUADRUPOLE_LOWER_COMPONENTS,
     Kernel1D,
 )
-from .setup import (
-    GroupPrimitives,
-    PytorchIntegralSetup,
-    _build_group_primitives,
-)
+from .setup import GroupPrimitives, PytorchIntegralSetup
 
 __all__ = [
     "build_overlap",
@@ -81,40 +77,19 @@ _ALL_10_COMPONENTS = (
     OVERLAP_COMPONENTS + DIPOLE_COMPONENTS + QUADRUPOLE_LOWER_COMPONENTS
 )
 
-_COMP_SLICES: dict[tuple[tuple[int, int, int], ...], slice] = {
-    OVERLAP_COMPONENTS: slice(0, 1),
-    DIPOLE_COMPONENTS: slice(1, 4),
-    QUADRUPOLE_LOWER_COMPONENTS: slice(4, 10),
-    _OVERLAP_DIPOLE_COMPONENTS: slice(0, 4),
-    _ALL_10_COMPONENTS: slice(0, 10),
-}
 
-
-def _select_comp_axes(
-    plan: PairPlan,
-    unique: tuple[tuple[int, int, int], ...],
-    device: torch.device,
+def _component_axes(
+    components: tuple[tuple[int, int, int], ...], device: torch.device
 ) -> tuple[Tensor, Tensor, Tensor]:
-    """Return ``(ex_idx, ey_idx, ez_idx)`` from ``plan.comp_axes``."""
-    slc = _COMP_SLICES.get(unique)
-    if slc is not None and plan.comp_axes is not None:
-        sub = plan.comp_axes[:, slc]
-        return sub[0], sub[1], sub[2]
+    """
+    Index tensors ``(ex_idx, ey_idx, ez_idx)`` of the per-axis multipole
+    orders of ``components``, each of shape ``(ncomp,)``.
+    """
+    ex, ey, ez = zip(*components)
     return (
-        torch.tensor([c[0] for c in unique], dtype=torch.long, device=device),
-        torch.tensor([c[1] for c in unique], dtype=torch.long, device=device),
-        torch.tensor([c[2] for c in unique], dtype=torch.long, device=device),
-    )
-
-
-def _resolve_group_primitives(
-    setup: PytorchIntegralSetup, kernel: Kernel1D
-) -> tuple[GroupPrimitives, ...]:
-    """Return precomputed group primitives or build them when omitted."""
-    if setup.groups:
-        return setup.groups
-    return _build_group_primitives(
-        kernel, setup.pair_plan, setup.alphas, setup.coeffs
+        torch.tensor(ex, dtype=torch.long, device=device),
+        torch.tensor(ey, dtype=torch.long, device=device),
+        torch.tensor(ez, dtype=torch.long, device=device),
     )
 
 
@@ -222,28 +197,30 @@ def _evaluate_grouped_moments(
     """Build origin-centered moment matrices in one fused angular-group pass."""
     plan = setup.pair_plan
     kernel = get_kernel(setup.algorithm)
-    prim_groups = _resolve_group_primitives(setup, kernel)
     unique = tuple(dict.fromkeys(components))
     nuniq = len(unique)
     emax = max(max(comp) for comp in unique)
     nao = plan.nao
-    dev, dt = positions.device, positions.dtype
-    comp_axes = _select_comp_axes(plan, unique, dev)
+    dt = positions.dtype
+    comp_axes = _component_axes(unique, positions.device)
 
     all_idx: list[Tensor] = []
     all_val: list[Tensor] = []
-    for grp, pg in zip(plan.groups, prim_groups):
+    for grp, pg in zip(plan.groups, setup.groups):
         pos_a = positions.index_select(0, grp.atom_b)
         vec = positions.index_select(0, grp.atom_k) - pos_a
         blocks = _contract_group_blocks(
             vec, grp, pg, kernel, emax, comp_axes, pos_a=pos_a
         )
+        # same-shell blocks are complete: halve them for the symmetrization
         blocks = blocks * grp.weight.to(dtype=dt)
         all_idx.append(grp.idx_flat)
         all_val.append(blocks.permute(1, 0, 2, 3).reshape(nuniq, -1))
 
     flat = positions.new_zeros((nuniq, nao * nao))
     if all_idx:
+        # A single out-of-place scatter; every AO pair occurs at most once,
+        # so no accumulation is needed and the backward is a gather.
         flat = flat.index_copy(1, torch.cat(all_idx), torch.cat(all_val, dim=1))
     tri = flat.reshape(nuniq, nao, nao)
     raw = tri + tri.transpose(-1, -2)
@@ -516,7 +493,6 @@ def _eval_pair_local(
 
 def _eval_group_ket_from_vec(
     vec: Tensor,
-    plan: PairPlan,
     grp: AngularGroupPlan,
     pg: GroupPrimitives,
     kernel: Kernel1D,
@@ -548,8 +524,6 @@ def _eval_group_ket_from_vec(
     vec : Tensor
         Pair displacement vectors :math:`\mathbf{r}_{bk} = \mathbf{R}_k - \mathbf{R}_b`,
         shape ``(npairs, 3)``.
-    plan : PairPlan
-        Structural pair plan providing ``comp_axes``.
     grp : AngularGroupPlan
         Canonical ``lb >= lk`` angular-momentum group plan.
     pg : GroupPrimitives
@@ -568,9 +542,11 @@ def _eval_group_ket_from_vec(
         packing ``[S]`` (``n_out = 1``), ``[S, D^(k), D^(b)]`` (``n_out = 7``),
         or ``[S, D^(k), D^(b), Q^(k), Q^(b)]`` (``n_out = 19``).
     """
-    # Slice comp_axes inside fn(vec) so functorch never captures grad-scoped views in ctx.fn
-    comp_axes = _select_comp_axes(plan, comps, vec.device)
+    # Build the component indices inside fn(vec) so that functorch never
+    # captures grad-scoped tensors in ctx.fn
+    comp_axes = _component_axes(comps, vec.device)
     sph = _contract_group_blocks(vec, grp, pg, kernel, emax, comp_axes)
+    # same-shell blocks are complete: halve them for the symmetrization
     w = grp.weight.to(dtype=vec.dtype)
     if emax == 0:
         return sph * w
@@ -647,17 +623,15 @@ def evaluate_moments(
         emax = 0
         n_out = 1
 
-    prim_groups = _resolve_group_primitives(setup, kernel)
     nao = plan.nao
     all_idx: list[Tensor] = []
     all_val: list[Tensor] = []
-    for grp, pg in zip(plan.groups, prim_groups):
+    for grp, pg in zip(plan.groups, setup.groups):
         vec = positions.index_select(0, grp.atom_k) - positions.index_select(
             0, grp.atom_b
         )
         group_fn = functools.partial(
             _eval_group_ket_from_vec,
-            plan=plan,
             grp=grp,
             pg=pg,
             kernel=kernel,
@@ -670,6 +644,8 @@ def evaluate_moments(
 
     flat = positions.new_zeros((n_out, nao * nao))
     if all_idx:
+        # A single out-of-place scatter; every AO pair occurs at most once,
+        # so no accumulation is needed and the backward is a gather.
         flat = flat.index_copy(1, torch.cat(all_idx), torch.cat(all_val, dim=1))
     mat = flat.reshape(n_out, nao, nao)
 

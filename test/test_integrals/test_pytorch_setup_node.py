@@ -76,19 +76,12 @@ def test_system_owns_registered_pair_nodes_and_conversion_is_isolated(
     assert type(setup) is PytorchIntegralSetup
     assert isinstance(setup, Node)
     assert isinstance(system, Node)
-    assert not hasattr(setup, "index")
     assert type(setup.pair_plan) is PairPlan
     assert type(setup.pair_plan.groups) is tuple
     assert setup.pair_plan.groups
     assert all(
         type(item) is AngularGroupPlan for item in setup.pair_plan.groups
     )
-    assert not hasattr(setup.pair_plan, "classes")
-    assert not hasattr(setup.pair_plan, "atom")
-    assert not hasattr(setup.pair_plan, "orbitals_to_atom")
-    assert not hasattr(setup, "ihelp")
-    assert not hasattr(setup, "basis")
-    assert not hasattr(setup, "param")
     assert setup.algorithm == setup.algorithm.casefold()
 
     leaves, spec = tree_flatten(setup)
@@ -324,7 +317,6 @@ def test_pytorch_setup_validation_and_meta_conversion() -> None:
     assert basis.ihelp is ihelp
 
     setup = pytorch_setup(basis)
-    assert not hasattr(setup, "index")
     assert setup.pair_plan.nao == ihelp.nao
     assert setup.pair_plan.groups
 

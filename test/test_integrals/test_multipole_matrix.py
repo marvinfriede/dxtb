@@ -35,7 +35,11 @@ from dxtb._src.integral.driver.pytorch import (
     build_overlap,
     build_quadrupole,
 )
-from dxtb._src.integral.driver.pytorch.impls.kernels import ALGORITHMS
+from dxtb._src.integral.driver.pytorch.impls.kernels import (
+    ALGORITHMS,
+    get_kernel,
+)
+from dxtb._src.integral.driver.pytorch.setup import _build_group_primitives
 from dxtb._src.typing import DD, Tensor
 from dxtb.integrals.wrappers import dipint, overlap, quadint
 from dxtb.labels import INTDRIVER_LIBCINT
@@ -216,10 +220,14 @@ def test_parameter_gradcheck() -> None:
     n = len(alphas)
 
     def func(*params: Tensor) -> Tensor:
+        plan = mats.setup.pair_plan
         setup = PytorchIntegralSetup(
             alphas=tuple(params[:n]),
             coeffs=tuple(params[n:]),
-            pair_plan=mats.setup.pair_plan,
+            pair_plan=plan,
+            groups=_build_group_primitives(
+                get_kernel("os"), plan, params[:n], params[n:]
+            ),
             algorithm="os",
         )
         return build_quadrupole(setup, positions)

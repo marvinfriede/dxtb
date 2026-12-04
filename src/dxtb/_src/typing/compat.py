@@ -45,7 +45,6 @@ __all__ = [
     "Gather",
     "Generator",
     "PathLike",
-    "Scatter",
     "Self",
     "Sequence",
     "Size",
@@ -58,6 +57,4 @@ __all__ = [
 
 # type aliases that do not require "from __future__ import annotations"
 Gather = Callable[[Tensor, int, Tensor], Tensor]
-Scatter = Callable[[Tensor, int, Tensor, str], Tensor]
-
 Slicer = list[slice] | tuple[slice] | tuple[type(...)]

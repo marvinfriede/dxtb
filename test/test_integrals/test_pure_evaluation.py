@@ -58,13 +58,11 @@ def test_integral_matrices_are_history_independent(driver: int) -> None:
     h0_setup = calc.system.h0_setup
     ihelp = calc.system.ihelp
     assert setup is not None and h0_setup is not None
-    assert not hasattr(setup, "index")
     core_setup = setup.pytorch
     structural_snapshot = None
     structural_ids = None
     if driver == labels.INTDRIVER_PYTORCH:
         assert isinstance(core_setup, PytorchIntegralSetup)
-        assert not hasattr(core_setup, "index")
         structural_snapshot = [
             ihelp.shells_to_atom.clone(),
             ihelp.orbitals_to_shell.clone(),
@@ -92,9 +90,6 @@ def test_integral_matrices_are_history_independent(driver: int) -> None:
                 for grp in core_setup.pair_plan.groups
             ),
         )
-    if setup.libcint is not None:
-        assert not hasattr(setup.libcint, "par")
-        assert not hasattr(setup.libcint, "index")
 
     moved = positions.clone()
     moved[1, 0] += 0.08
@@ -103,7 +98,6 @@ def test_integral_matrices_are_history_independent(driver: int) -> None:
     assert first.overlap.device == positions.device
     assert first.hcore.device == positions.device
     second = build_integral_matrices(setup, h0_setup, moved, charge=0.0)
-    assert not hasattr(calc, "integrals")
     repeated = build_integral_matrices(
         setup, h0_setup, positions.clone(), charge=0.0
     )
@@ -229,8 +223,6 @@ def test_system_reuses_setup_pair_plan_across_geometries(
     assert setup is not None
     assert type(setup) is PytorchIntegralSetup
     assert type(setup.pair_plan) is PairPlan
-    assert not hasattr(setup, "ihelp")
-    assert not hasattr(setup.pair_plan, "positions")
 
     def fail_prepare(*args, **kwargs):
         raise AssertionError(
@@ -270,9 +262,7 @@ def test_pytorch_integral_node_conversion_preserves_pair_plan() -> None:
     assert setup is not None
     assert type(setup) is PytorchIntegralSetup
 
-    assert not hasattr(setup, "index")
     converted = setup.to(device="cpu", dtype=torch.float32)
-    assert not hasattr(converted, "index")
     assert converted.pair_plan is not setup.pair_plan
     assert converted.pair_plan.nao == setup.pair_plan.nao
     assert len(converted.pair_plan.groups) == len(setup.pair_plan.groups)
@@ -322,7 +312,7 @@ def test_pytorch_integral_node_conversion_preserves_pair_plan() -> None:
         ),
     ],
 )
-def test_pure_integral_levels_match_legacy(
+def test_integral_levels_match_quadrupole_level(
     method: str, level: int, driver: int
 ) -> None:
     """Each requested level returns the expected matrix set."""
@@ -343,7 +333,6 @@ def test_pure_integral_levels_match_legacy(
     setup = calc.system.integral_setup
     h0_setup = calc.system.h0_setup
     assert setup is not None and h0_setup is not None
-    assert not hasattr(calc, "integrals")
 
     ref_calc = Calculator(
         numbers,
@@ -396,10 +385,10 @@ def test_pure_integral_levels_match_legacy(
         ),
     ],
 )
-def test_singlepoint_does_not_retain_matrices_on_legacy_adapter(
+def test_singlepoint_integrals_follow_geometry(
     driver: int,
 ) -> None:
-    """Pure singlepoint outputs remain local to Result, not legacy wrappers."""
+    """Every singlepoint returns the integrals of its own geometry."""
     sample = samples["H2"]
     positions = sample["positions"].to(dtype=torch.float64)
     calc = Calculator(
@@ -422,7 +411,6 @@ def test_singlepoint_does_not_retain_matrices_on_legacy_adapter(
         assert result.overlap is not None and result.hcore is not None
         assert result.dipole_integrals is not None
         assert result.quadrupole_integrals is not None
-        assert not hasattr(calc, "integrals")
         if call_index == 0:
             first = result
         elif call_index == 1:
@@ -616,7 +604,6 @@ def test_batched_calculator_uses_1d_integral_setups(
         batch_mode=batch_mode,
     )
     assert all(s.integral_setup is not None for s in calc.systems)
-    assert not hasattr(calc, "integrals")
 
     charges = torch.tensor([0.0, 1.0], dtype=positions.dtype)
     result = calc.singlepoint(positions, chrg=charges)

@@ -101,7 +101,6 @@ The following runtime dependencies are required:
 - `h5py <https://www.h5py.org/>`__
 - `numpy <https://numpy.org/>`__
 - `pydantic <https://docs.pydantic.dev/>`__ (``>=2.0.0``)
-- `scipy <https://www.scipy.org/>`__
 - `tad-mctc <https://github.com/tad-mctc/tad-mctc>`__
 - `tad-multicharge <https://github.com/tad-mctc/tad-multicharge>`__
 - `tomli <https://github.com/hukkin/tomli>`__ / `tomli-w <https://github.com/hukkin/tomli-w>`__

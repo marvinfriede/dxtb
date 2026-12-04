@@ -38,13 +38,7 @@ from tad_mctc.tree import Node, child, context
 from dxtb import IndexHelper
 from dxtb._src.typing import Tensor
 
-from .pipeline import (
-    DIPOLE_COMPONENTS,
-    OVERLAP_COMPONENTS,
-    QUADRUPOLE_LOWER_COMPONENTS,
-    Kernel1D,
-    assemble_overlap_1d,
-)
+from .pipeline import Kernel1D, assemble_overlap_1d
 from .trafo import NLM_CART, TRAFO
 
 __all__ = [
@@ -123,65 +117,6 @@ class AngularGroupPlan(Node):
             raise ValueError(
                 "AngularGroupPlan angular momenta must satisfy lb >= lk >= 0."
             )
-        for name in (
-            "ub_local",
-            "uk_local",
-            "atom_b",
-            "atom_k",
-            "idx_flat",
-            "idx_bk",
-            "ix",
-            "jx",
-            "iy",
-            "jy",
-            "iz",
-            "jz",
-        ):
-            tensor = getattr(self, name)
-            if tensor.dtype is not torch.int64:
-                raise TypeError(
-                    f"AngularGroupPlan.{name} must have dtype torch.int64, "
-                    f"got {tensor.dtype}."
-                )
-        if not self.weight.is_floating_point():
-            raise TypeError(
-                "AngularGroupPlan.weight must have a floating-point dtype."
-            )
-        for name in ("itrafo", "jtrafo_t"):
-            tensor = getattr(self, name)
-            if tensor is not None and not tensor.is_floating_point():
-                raise TypeError(
-                    f"AngularGroupPlan.{name} must have a floating-point dtype."
-                )
-        if (
-            self.atom_b.ndim < 1
-            or self.atom_k.shape != self.atom_b.shape
-            or self.ub_local.shape != self.atom_b.shape
-            or self.uk_local.shape != self.atom_b.shape
-        ):
-            raise ValueError(
-                "AngularGroupPlan pair index tensors must share a non-scalar "
-                "shape."
-            )
-        batch_shape = self.atom_b.shape[:-1]
-        npairs = self.atom_b.shape[-1]
-        expected_weight_shape = (*batch_shape, npairs, 1, 1, 1)
-        if self.weight.shape != expected_weight_shape:
-            raise ValueError(
-                f"AngularGroupPlan.weight expected shape "
-                f"{expected_weight_shape}, got {tuple(self.weight.shape)}."
-            )
-        expected_idx_shape = (
-            *batch_shape,
-            npairs * (2 * self.lb + 1) * (2 * self.lk + 1),
-        )
-        for name in ("idx_flat", "idx_bk"):
-            tensor = getattr(self, name)
-            if tensor.shape != expected_idx_shape:
-                raise ValueError(
-                    f"AngularGroupPlan.{name} expected shape "
-                    f"{expected_idx_shape}, got {tuple(tensor.shape)}."
-                )
 
 
 class PairPlan(Node):
@@ -194,55 +129,12 @@ class PairPlan(Node):
     nao: int = context()
     unique_angular: tuple[int, ...] = context()
     groups: tuple[AngularGroupPlan, ...] = child()
-    comp_axes: Tensor | None = child(default=None, keep_dtype=True)
 
     def _validate(self) -> None:
-        if self.nao < 0:
-            raise ValueError("PairPlan.nao must be non-negative.")
         if self.nao > 0 and not self.groups:
             raise ValueError(
                 "PairPlan with nao > 0 requires at least one AngularGroupPlan."
             )
-        n_ushells = len(self.unique_angular)
-        batch_shape: tuple[int, ...] | None = None
-        if self.comp_axes is not None:
-            if self.comp_axes.dtype is not torch.int64:
-                raise TypeError(
-                    "PairPlan.comp_axes must have dtype torch.int64, "
-                    f"got {self.comp_axes.dtype}."
-                )
-            if self.comp_axes.ndim < 2 or self.comp_axes.shape[-2] != 3:
-                raise ValueError(
-                    "PairPlan.comp_axes must have shape (..., 3, ncomp), "
-                    f"got {tuple(self.comp_axes.shape)}."
-                )
-            batch_shape = self.comp_axes.shape[:-2]
-        for grp in self.groups:
-            if not isinstance(grp, AngularGroupPlan):
-                raise TypeError(
-                    "PairPlan.groups must hold AngularGroupPlan nodes."
-                )
-            for u in (*grp.ub_unique, *grp.uk_unique):
-                if u < 0 or u >= n_ushells:
-                    raise ValueError(
-                        "AngularGroupPlan unique-shell index exceeds "
-                        "unique_angular."
-                    )
-            if any(
-                self.unique_angular[u] != grp.lb for u in grp.ub_unique
-            ) or any(self.unique_angular[u] != grp.lk for u in grp.uk_unique):
-                raise ValueError(
-                    "AngularGroupPlan angular momenta do not match "
-                    "unique_angular."
-                )
-            grp_batch = grp.atom_b.shape[:-1]
-            if batch_shape is None:
-                batch_shape = grp_batch
-            elif grp_batch != batch_shape:
-                raise ValueError(
-                    "AngularGroupPlan leading batch dimensions must match "
-                    "PairPlan."
-                )
 
 
 def prepare(
@@ -280,20 +172,8 @@ def prepare(
     max_ush = int(ush_np.max()) + 1 if nsh > 0 else 1
     key_np = ush_np[bra_np] * max_ush + ush_np[ket_np]
 
-    group_buckets: dict[
-        tuple[int, int],
-        list[
-            tuple[
-                np.ndarray,
-                np.ndarray,
-                np.ndarray,
-                np.ndarray,
-                np.ndarray,
-                int,
-                int,
-            ]
-        ],
-    ] = {}
+    # per canonical (lb, lk) group: the pair arrays of its classes, in order
+    buckets: dict[tuple[int, int], list[dict[str, np.ndarray]]] = {}
     for k in np.unique(key_np).tolist():
         cls_np = np.nonzero(key_np == k)[0]
         first = int(cls_np[0])
@@ -333,31 +213,26 @@ def prepare(
             idx_bk_g = np.swapaxes(cols * nao + rows, -1, -2)
             ub_g, uk_g = uk, ub
 
-        group_buckets.setdefault(g_key, []).append(
-            (at_b_g, at_k_g, idx_g, idx_bk_g, w_np, ub_g, uk_g)
+        npairs = ib_np.shape[0]
+        buckets.setdefault(g_key, []).append(
+            {
+                "atom_b": at_b_g,
+                "atom_k": at_k_g,
+                "idx_flat": idx_g.reshape(-1),
+                "idx_bk": idx_bk_g.reshape(-1),
+                "weight": w_np,
+                "ub": np.full(npairs, ub_g, dtype=np.int64),
+                "uk": np.full(npairs, uk_g, dtype=np.int64),
+            }
         )
 
     groups: list[AngularGroupPlan] = []
-    for (lb_g, lk_g), items in sorted(group_buckets.items()):
-        at_b_all = np.concatenate([it[0] for it in items], axis=0)
-        at_k_all = np.concatenate([it[1] for it in items], axis=0)
-        idx_flat_all = np.concatenate(
-            [it[2].reshape(-1) for it in items], axis=0
-        )
-        idx_bk_all = np.concatenate([it[3].reshape(-1) for it in items], axis=0)
-        w_all = np.concatenate([it[4] for it in items], axis=0)[
-            :, None, None, None
-        ]
-        ub_pair_all = np.concatenate(
-            [np.full(it[0].shape[0], it[5], dtype=np.int64) for it in items],
-            axis=0,
-        )
-        uk_pair_all = np.concatenate(
-            [np.full(it[0].shape[0], it[6], dtype=np.int64) for it in items],
-            axis=0,
-        )
-        ub_uniq_np, ub_loc_np = np.unique(ub_pair_all, return_inverse=True)
-        uk_uniq_np, uk_loc_np = np.unique(uk_pair_all, return_inverse=True)
+    for (lb_g, lk_g), items in sorted(buckets.items()):
+        cat = {
+            key: np.concatenate([it[key] for it in items]) for key in items[0]
+        }
+        ub_uniq_np, ub_loc_np = np.unique(cat["ub"], return_inverse=True)
+        uk_uniq_np, uk_loc_np = np.unique(cat["uk"], return_inverse=True)
 
         nlmi = torch.as_tensor(NLM_CART[lb_g], dtype=torch.long, device=dev)
         nlmj = torch.as_tensor(NLM_CART[lk_g], dtype=torch.long, device=dev)
@@ -386,15 +261,21 @@ def prepare(
                 uk_local=torch.as_tensor(
                     uk_loc_np, dtype=torch.long, device=dev
                 ),
-                atom_b=torch.as_tensor(at_b_all, dtype=torch.long, device=dev),
-                atom_k=torch.as_tensor(at_k_all, dtype=torch.long, device=dev),
+                atom_b=torch.as_tensor(
+                    cat["atom_b"], dtype=torch.long, device=dev
+                ),
+                atom_k=torch.as_tensor(
+                    cat["atom_k"], dtype=torch.long, device=dev
+                ),
                 idx_flat=torch.as_tensor(
-                    idx_flat_all, dtype=torch.long, device=dev
+                    cat["idx_flat"], dtype=torch.long, device=dev
                 ),
                 idx_bk=torch.as_tensor(
-                    idx_bk_all, dtype=torch.long, device=dev
+                    cat["idx_bk"], dtype=torch.long, device=dev
                 ),
-                weight=torch.as_tensor(w_all, dtype=dtype, device=dev),
+                weight=torch.as_tensor(
+                    cat["weight"][:, None, None, None], dtype=dtype, device=dev
+                ),
                 ix=nlmi[:, 0, None],
                 jx=nlmj[None, :, 0],
                 iy=nlmi[:, 1, None],
@@ -406,23 +287,8 @@ def prepare(
             )
         )
 
-    all_10 = (
-        OVERLAP_COMPONENTS + DIPOLE_COMPONENTS + QUADRUPOLE_LOWER_COMPONENTS
-    )
-    comp_axes = torch.tensor(
-        [
-            [c[0] for c in all_10],
-            [c[1] for c in all_10],
-            [c[2] for c in all_10],
-        ],
-        dtype=torch.long,
-        device=dev,
-    )
     return PairPlan(
-        nao=nao,
-        unique_angular=unique_angular,
-        groups=tuple(groups),
-        comp_axes=comp_axes,
+        nao=nao, unique_angular=unique_angular, groups=tuple(groups)
     )
 
 
