@@ -325,19 +325,45 @@ def gather_gfn0_hscale(
     return result * zweight
 
 
-def _setup_gfn0_h0(
+def setup_gfn0_h0(
     numbers: Tensor,
     par: ParamModule,
     ihelp: IndexHelper,
-    dd: DD,
+    *,
+    device: torch.device | None = None,
+    dtype: torch.dtype | None = None,
 ) -> GFN0H0Setup:
-    """Build :class:`GFN0H0Setup` from pre-validated setup inputs."""
+    """
+    Gather composition-dependent GFN0-xTB H0 data and main EEQ model.
+
+    Parameters
+    ----------
+    numbers : Tensor
+        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+    par : ParamModule
+        GFN0-xTB parametrization module.
+    ihelp : IndexHelper
+        Helper class for indexing.
+    device : torch.device | None, optional
+        Target device. Defaults to ``numbers.device``.
+    dtype : torch.dtype | None, optional
+        Target floating-point dtype. Defaults to ``par.dtype``.
+
+    Returns
+    -------
+    GFN0H0Setup
+        Composition-dependent GFN0-xTB H0 container.
+    """
+    dd = _validate_h0_inputs(
+        "gfn0", numbers, par, ihelp, device=device, dtype=dtype
+    )
     if par.is_none("eeq"):
         raise RuntimeError("GFN0 Hamiltonian requires EEQ parameters.")
     if par.get("eeq.cn") != "erf":
         raise ValueError("GFN0 Hamiltonian only supports erf CN.")
 
-    common, unique = _gather_common_h0(numbers, par, dd=dd, element_pad=0)
+    common = _gather_common_h0(numbers, par, dd=dd, element_pad=0)
+    unique = torch.unique(numbers)
     hscale = gather_gfn0_hscale(unique, ihelp, par, dd)
 
     # EEQModel indexes parameters directly by atomic number 0..Z_max
@@ -380,41 +406,6 @@ def _setup_gfn0_h0(
         cn_kcn=par.get("eeq.kcn").to(**dd).clone(),
         **common,
     )
-
-
-def setup_gfn0_h0(
-    numbers: Tensor,
-    par: ParamModule,
-    ihelp: IndexHelper,
-    *,
-    device: torch.device | None = None,
-    dtype: torch.dtype | None = None,
-) -> GFN0H0Setup:
-    """
-    Gather composition-dependent GFN0-xTB H0 data and main EEQ model.
-
-    Parameters
-    ----------
-    numbers : Tensor
-        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
-    par : ParamModule
-        GFN0-xTB parametrization module.
-    ihelp : IndexHelper
-        Helper class for indexing.
-    device : torch.device | None, optional
-        Target device. Defaults to ``numbers.device``.
-    dtype : torch.dtype | None, optional
-        Target floating-point dtype. Defaults to ``par.dtype``.
-
-    Returns
-    -------
-    GFN0H0Setup
-        Composition-dependent GFN0-xTB H0 container.
-    """
-    dd, _ = _validate_h0_inputs(
-        "gfn0", numbers, par, ihelp, device=device, dtype=dtype
-    )
-    return _setup_gfn0_h0(numbers, par, ihelp, dd)
 
 
 def get_gfn0_cn_model(setup: GFN0H0Setup) -> CNModel:

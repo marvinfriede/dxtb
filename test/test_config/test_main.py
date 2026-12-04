@@ -117,7 +117,7 @@ def test_removed_dead_config_options_raise(name: str) -> None:
     ("kwargs", "match"),
     [
         ({"maxiter": -1}, "maxiter >= 0"),
-        ({"maxiter": True}, "maxiter >= 0"),
+        ({"maxiter": np.int64(-1)}, "maxiter >= 0"),
         ({"fermi_etemp": -1.0}, "Electronic Temperature must be non-negative"),
         (
             {"fermi_etemp": float("nan")},
@@ -127,7 +127,10 @@ def test_removed_dead_config_options_raise(name: str) -> None:
             {"fermi_etemp": float("inf")},
             "Electronic Temperature must be non-negative",
         ),
-        ({"fermi_etemp": True}, "Electronic Temperature must be non-negative"),
+        (
+            {"fermi_etemp": np.float32(-1.0)},
+            "Electronic Temperature must be non-negative",
+        ),
         (
             {"fermi_etemp": torch.tensor(-1.0)},
             "Electronic Temperature must be non-negative",
@@ -136,16 +139,9 @@ def test_removed_dead_config_options_raise(name: str) -> None:
             {"fermi_etemp": torch.tensor(float("nan"))},
             "Electronic Temperature must be non-negative",
         ),
-        (
-            {"fermi_etemp": torch.tensor([300.0, 400.0])},
-            "Electronic Temperature must be non-negative",
-        ),
-        (
-            {"fermi_etemp": torch.tensor(True)},
-            "Electronic Temperature must be non-negative",
-        ),
         ({"fermi_maxiter": -1}, "Fermi maxiter must be non-negative"),
-        ({"fermi_maxiter": False}, "Fermi maxiter must be non-negative"),
+        ({"response_maxiter": 0}, "positive integer"),
+        ({"response_rtol": np.float32(0.0)}, "response_rtol must be finite"),
     ],
 )
 def test_scf_and_fermi_budget_validation_at_init(
@@ -154,6 +150,49 @@ def test_scf_and_fermi_budget_validation_at_init(
     """Invalid SCF and Fermi iteration/temperature budgets fail at config init."""
     with pytest.raises(ValueError, match=match):
         Cfg.create(**kwargs)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"maxiter": True}, "maxiter must be an integer, got 'bool'"),
+        ({"maxiter": 5.0}, "maxiter must be an integer, got 'float'"),
+        ({"fermi_maxiter": False}, "Fermi maxiter must be an integer"),
+        ({"response_maxiter": "5"}, "response_maxiter must be an integer"),
+        ({"fermi_etemp": True}, "real number or a real scalar tensor"),
+        ({"fermi_etemp": "300"}, "real number or a real scalar tensor"),
+        (
+            {"fermi_etemp": torch.tensor([300.0, 400.0])},
+            "real number or a real scalar tensor",
+        ),
+        (
+            {"fermi_etemp": torch.tensor(True)},
+            "real number or a real scalar tensor",
+        ),
+    ],
+)
+def test_scf_and_fermi_budget_type_validation(
+    kwargs: dict[str, object], match: str
+) -> None:
+    """SCF and Fermi budgets of a wrong type fail with a type message."""
+    with pytest.raises(TypeError, match=match):
+        Cfg.create(**kwargs)
+
+
+def test_scf_and_fermi_budget_numpy_scalars() -> None:
+    """NumPy scalars are valid SCF and Fermi budgets; counts are stored as int."""
+    cfg = Cfg.create(
+        maxiter=np.int64(5),
+        response_maxiter=np.int32(7),
+        response_rtol=np.float32(1e-6),
+        fermi_maxiter=np.int64(6),
+        fermi_etemp=np.float32(300.0),
+    )
+    assert cfg.scf.maxiter == 5 and type(cfg.scf.maxiter) is int
+    assert cfg.scf.response_maxiter == 7
+    assert type(cfg.scf.response_maxiter) is int
+    assert cfg.scf.fermi.maxiter == 6 and type(cfg.scf.fermi.maxiter) is int
+    assert cfg.scf.fermi.etemp == 300.0
 
 
 def test_fermi_etemp_scalar_tensor_accepted() -> None:

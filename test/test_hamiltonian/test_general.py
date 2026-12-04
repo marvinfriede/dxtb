@@ -40,6 +40,7 @@ from dxtb._src.xtb import (
     setup_gfn1_h0,
     setup_gfn2_h0,
     setup_h0,
+    setup_refocc,
 )
 
 
@@ -81,11 +82,23 @@ def test_get_method_fail() -> None:
 
     par.meta.name = "GFN3-xTB"
     pm = ParamModule(par)
-    assert get_method(pm) == "gfn3"
+    with pytest.raises(ValueError, match="Unsupported Hamiltonian type"):
+        get_method(pm)
     numbers = torch.tensor([1])
     ihelp = IndexHelper.from_numbers(numbers, pm)
     with pytest.raises(ValueError, match="Unsupported Hamiltonian type"):
         setup_h0(numbers, pm, ihelp)
+
+
+def test_setup_refocc_fail() -> None:
+    """Reject non-ParamModule inputs and numbers on another device."""
+    numbers = torch.tensor([1, 8])
+    with pytest.raises(TypeError, match="ParamModule"):
+        setup_refocc(numbers, GFN1_XTB)  # type: ignore[arg-type]
+
+    pm = ParamModule(GFN1_XTB)
+    with pytest.raises(ValueError, match="same device"):
+        setup_refocc(numbers, pm, device=torch.device("meta"))
 
 
 def test_setup_with_wrong_method_fail() -> None:

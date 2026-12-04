@@ -178,7 +178,7 @@ class H0Setup(Node):
             Symmetric core Hamiltonian of shape ``(..., nao, nao)`` in
             Hartree.
         """
-        _ = charge
+        # pylint: disable=unused-argument
         ihelp = self.ihelp
 
         # masks
@@ -301,11 +301,26 @@ def setup_refocc(
     -------
     Tensor
         Unique-shell reference occupation numbers of shape ``(nushell,)``.
+
+    Raises
+    ------
+    TypeError
+        ``par`` is not a :class:`~dxtb._src.param.ParamModule`.
+    ValueError
+        ``numbers`` is not on the target device.
     """
+    if not isinstance(par, ParamModule):
+        raise TypeError(
+            "The parametrization must be a ParamModule instance, got "
+            f"{type(par).__name__}."
+        )
+    target_device = (
+        numbers.device if device is None else normalize_device(device)
+    )
+    if numbers.device != target_device:
+        raise ValueError("All input tensors must be on the same device")
     dd: DD = {
-        "device": (
-            numbers.device if device is None else normalize_device(device)
-        ),
+        "device": target_device,
         "dtype": par.dtype if dtype is None else dtype,
     }
     unique = torch.unique(numbers)
@@ -324,14 +339,14 @@ def get_method(par: ParamModule) -> str:
     Returns
     -------
     str
-        Normalized method identifier (e.g., ``"gfn0"``, ``"gfn1"``, ``"gfn2"``).
+        Normalized method identifier (``"gfn0"``, ``"gfn1"``, or ``"gfn2"``).
 
     Raises
     ------
     TypeError
         ``par`` is not a :class:`~dxtb._src.param.ParamModule`.
     ValueError
-        The parametrization does not specify a method name.
+        The parametrization has no or an unsupported method name.
     """
     if not isinstance(par, ParamModule):
         raise TypeError(
@@ -341,26 +356,28 @@ def get_method(par: ParamModule) -> str:
     if par.is_none("meta.name"):
         raise ValueError("The parametrization must specify a method name.")
     assert par.meta is not None and par.meta.name is not None
-    return par.meta.name.casefold().removesuffix("-xtb")
+    name = par.meta.name.casefold().removesuffix("-xtb")
+    if name not in ("gfn0", "gfn1", "gfn2"):
+        raise ValueError(f"Unsupported Hamiltonian type: {par.meta.name}")
+    return name
 
 
 def _validate_h0_inputs(
-    method: str | None,
+    method: str,
     numbers: Tensor,
     par: ParamModule,
     ihelp: IndexHelper,
     *,
     device: torch.device | None = None,
     dtype: torch.dtype | None = None,
-) -> tuple[DD, str]:
-    """Validate H0 setup inputs once at the setup boundary and resolve ``(dd, method)``."""
+) -> DD:
+    """Validate the H0 setup inputs of ``method`` and resolve the target dd."""
     target_device = (
         numbers.device if device is None else normalize_device(device)
     )
     if numbers.device != target_device or ihelp.device != target_device:
         raise ValueError("All input tensors must be on the same device")
-    actual = get_method(par)
-    if method is not None and actual != method:
+    if get_method(par) != method:
         raise ValueError(
             f"Expected {method.upper()}-xTB parametrization, "
             f"got {par.meta.name}."  # type: ignore[union-attr]
@@ -368,11 +385,10 @@ def _validate_h0_inputs(
     if par.is_none("hamiltonian"):
         raise RuntimeError("Parametrization does not specify Hamiltonian.")
     assert target_device is not None
-    dd: DD = {
+    return {
         "device": target_device,
         "dtype": par.dtype if dtype is None else dtype,
     }
-    return dd, actual
 
 
 def _shell_pair_param(
@@ -395,7 +411,7 @@ def _gather_common_h0(
     *,
     dd: DD,
     element_pad: int = PAD,
-) -> tuple[dict[str, Tensor], Tensor]:
+) -> dict[str, Tensor]:
     """Gather element and pair H0 tables shared across GFN0/GFN1/GFN2."""
     unique = torch.unique(numbers)
 
@@ -426,17 +442,14 @@ def _gather_common_h0(
     kpair = par.get_pair_param([int(num) for num in unique]).to(**dd)
 
     # unit conversion (dxtb keeps H0 in Hartree; parameter tables are in eV)
-    return (
-        {
-            "numbers": numbers.clone(),
-            "rad": rad,
-            "en": en.clone(),
-            "enscale": enscale,
-            "valence": valence.clone(),
-            "kcn": kcn * EV2AU,
-            "selfenergy": selfenergy * EV2AU,
-            "shpoly": shpoly.clone(),
-            "kpair": kpair,
-        },
-        unique,
-    )
+    return {
+        "numbers": numbers.clone(),
+        "rad": rad,
+        "en": en.clone(),
+        "enscale": enscale,
+        "valence": valence.clone(),
+        "kcn": kcn * EV2AU,
+        "selfenergy": selfenergy * EV2AU,
+        "shpoly": shpoly.clone(),
+        "kpair": kpair,
+    }

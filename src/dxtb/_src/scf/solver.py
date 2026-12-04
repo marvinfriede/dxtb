@@ -45,6 +45,7 @@ from .converger import (
 )
 from .data import SCFInputs, SCFResult, SCFStep
 from .map import (
+    RawPrimalStep,
     build_scf_result,
     electronic_energy_from_spectral,
     free_energy_from_spectral,
@@ -338,16 +339,16 @@ def _eval_cand_raw(
     proj_state: Callable[[Tensor], Tensor] | None,
     proj_res: Callable[[Tensor], Tensor] | None,
     proj_fock: bool,
-) -> tuple[tuple[object, ...], Tensor, SCFResidual, Tensor, Tensor, Any]:
+) -> tuple[RawPrimalStep, Tensor, SCFResidual, Tensor, Tensor, Any]:
     """Evaluate detached primal step without ``Node`` allocations."""
     mx_raw, raw = problem.map_primal(x)
     cx = proj_state(mx_raw) if (proj_fock and proj_state) else mx_raw
     res = SCFConvergence.residual(cx - x, proj_res)
-    d, emo, f_status = raw[2], raw[3], raw[9]
+    f_status = raw.fermi_status
     fin = (
         torch.isfinite(cx).all()
-        & torch.isfinite(emo).all()
-        & torch.isfinite(d).all()
+        & torch.isfinite(raw.emo).all()
+        & torch.isfinite(raw.density).all()
     )
     term = (
         ~fin if f_status is None else (~fin | _fermi_terminal(f_status, like=x))

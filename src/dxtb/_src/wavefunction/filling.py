@@ -1350,18 +1350,31 @@ def _fermi_search_start(
     offset of the Fermi energy (zero) and the bracket relative to the
     reference, and the broadcast active channels.
     """
+    # Bracket: the number of electrons is monotonic in the Fermi energy and
+    # zero (all orbitals) far below (above) the lowest (highest) orbital.
+    # (padding is not part of the spectrum and would only widen the bracket)
     if valid is None:
         emin, emax = emo.amin(-1, keepdim=True), emo.amax(-1, keepdim=True)
     else:
         inf = torch.full_like(emo, torch.inf)
         emin = torch.where(valid, emo, inf).amin(-1, keepdim=True)
         emax = torch.where(valid, emo, -inf).amax(-1, keepdim=True)
+        # channels without orbitals are never active, keep them finite
         emin = torch.where(torch.isfinite(emin), emin, 0.0)
         emax = torch.where(torch.isfinite(emax), emax, 0.0)
-    lo = emin - 60.0 * kt
-    hi = emax + 60.0 * kt
+
+    lo = emin - 60.0 * kt  # [b, 2, 1]
+    hi = emax + 60.0 * kt  # [b, 2, 1]
     e_fermi, lo, hi, active = torch.broadcast_tensors(e_fermi, lo, hi, active)
     ref = torch.minimum(torch.maximum(e_fermi, lo), hi)
+
+    # The Fermi energy is searched relative to the initial guess `ref`. In
+    # single precision, one ulp of an absolute Fermi energy of a few Hartree
+    # (5e-7) can change the number of electrons by more than the threshold
+    # for (almost) degenerate orbitals at the Fermi energy, i.e., no
+    # representable Fermi energy is converged. Relative to `ref`, the
+    # resolution is that of the (small) offset, and the orbital energies
+    # close to the Fermi energy are exact after the subtraction.
     emo, lo, hi = emo - ref, lo - ref, hi - ref
     return ref, emo, torch.zeros_like(ref), lo, hi, active
 
@@ -1903,13 +1916,6 @@ def _fermi_energy_search(
     RuntimeError
         Fermi energy fails to converge.
     """
-    # The Fermi energy is searched relative to the initial guess `ref`. In
-    # single precision, one ulp of an absolute Fermi energy of a few Hartree
-    # (5e-7) can change the number of electrons by more than the threshold
-    # for (almost) degenerate orbitals at the Fermi energy, i.e., no
-    # representable Fermi energy is converged. Relative to `ref`, the
-    # resolution is that of the (small) offset, and the orbital energies
-    # close to the Fermi energy are exact after the subtraction.
     ref, emo, e_fermi, lo, hi, active = _fermi_search_start(
         emo, kt, e_fermi, active, valid
     )

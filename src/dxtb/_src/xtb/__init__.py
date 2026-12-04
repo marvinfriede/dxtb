@@ -44,7 +44,6 @@ from dxtb._src.param import ParamModule
 
 from .gfn0 import (
     GFN0H0Setup,
-    _setup_gfn0_h0,
     gather_gfn0_hscale,
     get_gfn0_cn_model,
     get_gfn0_coordination_number,
@@ -52,14 +51,9 @@ from .gfn0 import (
     get_gfn0_selfenergy,
     setup_gfn0_h0,
 )
-from .gfn1 import _setup_gfn1_h0, gather_gfn1_hscale, setup_gfn1_h0
-from .gfn2 import _setup_gfn2_h0, gather_gfn2_hscale, setup_gfn2_h0
-from .h0 import (
-    H0Setup,
-    _validate_h0_inputs,
-    get_method,
-    setup_refocc,
-)
+from .gfn1 import gather_gfn1_hscale, setup_gfn1_h0
+from .gfn2 import gather_gfn2_hscale, setup_gfn2_h0
+from .h0 import H0Setup, get_method, setup_refocc
 
 __all__ = [
     "GFN0H0Setup",
@@ -82,9 +76,9 @@ __all__ = [
 
 
 _SETUP_H0 = {
-    "gfn0": _setup_gfn0_h0,
-    "gfn1": _setup_gfn1_h0,
-    "gfn2": _setup_gfn2_h0,
+    "gfn0": setup_gfn0_h0,
+    "gfn1": setup_gfn1_h0,
+    "gfn2": setup_gfn2_h0,
 }
 """H0 setup of each xTB method."""
 
@@ -118,15 +112,8 @@ def setup_h0(
     H0Setup
         Composition-dependent H0 container for the method specified in ``par``.
     """
-    dd, method = _validate_h0_inputs(
-        None, numbers, par, ihelp, device=device, dtype=dtype
-    )
-    factory = _SETUP_H0.get(method)
-    if factory is None:
-        raise ValueError(
-            f"Unsupported Hamiltonian type: {par.meta.name}"  # type: ignore[union-attr]
-        )
-    return factory(numbers, par, ihelp, dd)
+    setup = _SETUP_H0[get_method(par)]
+    return setup(numbers, par, ihelp, device=device, dtype=dtype)
 
 
 def assemble_xtb_components(

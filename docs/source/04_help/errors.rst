@@ -68,8 +68,9 @@ Custom :class:`~dxtb.components.base.Classical` and
 :class:`~dxtb.components.base.Interaction` components are
 :class:`tad_mctc.tree.Node` objects (see :ref:`indepth_components_new`):
 
-- ``ValueError``: duplicate ``Interaction`` labels, or duplicate ``Classical``
-  labels in a direct single-``System`` ``Model.setup(batch_mode=0)``.
+- ``ValueError``: distinct ``Interaction`` or distinct ``Classical``
+  components (custom or built-in) that share a label, raised by ``Model`` and
+  ``Model.setup`` (and hence by single and batched ``Calculator`` setups).
 - ``NodeLayoutError``: a component or cache class defines ``__init__`` or
   declares a field without ``child()`` / ``context()``.
 - ``TypeError``: a tensor in a ``context()`` field, an unhashable static value,

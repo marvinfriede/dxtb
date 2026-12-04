@@ -296,11 +296,7 @@ def make_runner(
 
     if mode == 2:
         sys = model.setup(numbers[0], dd=dd)
-        nums_out = (
-            numbers.clone()
-            if numbers.device == sys.device
-            else numbers.to(sys.device)
-        )
+        nums_out = numbers.to(sys.device, copy=True)
         return nums_out, PaddedBatch((sys,), len(nats), max_nat, 2)
     cache: dict[tuple[int, ...], System] = {}
     systems: list[System] = []
@@ -310,5 +306,5 @@ def make_runner(
             cache[key] = model.setup(numbers[b, :ni], dd=dd)
         systems.append(cache[key])
     dev = systems[0].device
-    nums_out = numbers.clone() if numbers.device == dev else numbers.to(dev)
+    nums_out = numbers.to(dev, copy=True)
     return nums_out, PaddedBatch(tuple(systems), len(nats), max_nat, 1)

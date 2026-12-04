@@ -357,9 +357,9 @@ def _integral_level(
     req = 0
     if auto:
         try:
-            req = _METHOD_INT_LEVEL.get(_xtb.get_method(par), 0)
+            req = _METHOD_INT_LEVEL[_xtb.get_method(par)]
         except ValueError:
-            pass  # no method name: no method default
+            pass  # no or unknown method name: no method default
         req = max((req, *(_required_int_level(i) for i in interactions)))
 
     names = {i.label for i in interactions}
@@ -431,8 +431,39 @@ class Model:
 
         The setup is built on ``self.par.device`` at the higher precision of
         the parameters and ``dd["dtype"]``, then converted to ``dd`` via
-        :meth:`System.to`. Building with ``dd`` therefore produces the same
-        :class:`System` as building natively and calling ``system.to(**dd)``.
+        :meth:`System.to`. If the parameters are at least as precise as
+        ``dd["dtype"]`` (e.g., float64 parameters), building with ``dd``
+        therefore produces the same :class:`System` as building natively and
+        calling ``system.to(**dd)``. Lower-precision parameters are promoted
+        to ``dd["dtype"]`` before the setup, which differs from converting a
+        lower-precision :class:`System` afterwards.
+
+        ``numbers`` on another device are copied to ``self.par.device`` for
+        the setup; the returned :class:`System` lives on ``dd["device"]``.
+
+        Parameters
+        ----------
+        numbers : Tensor
+            Atomic numbers of a single molecule (shape: ``(nat,)``).
+        dd : DD | None, optional
+            Device and floating-point dtype of the returned :class:`System`.
+            Missing entries default to the device and dtype of the
+            parameters. Defaults to ``None``.
+
+        Returns
+        -------
+        System
+            Immutable setup of the molecule.
+
+        Raises
+        ------
+        TypeError
+            ``numbers`` is not a tensor with an integer dtype.
+        ValueError
+            ``numbers`` is not a non-empty 1D tensor on a concrete device.
+        StructureError
+            An atomic number is smaller than 1 or larger than
+            ``config.max_element``.
         """
         par, config = self.par, self.config
         _check_numbers(numbers, config.max_element)
@@ -452,11 +483,7 @@ class Model:
             "dtype": torch.promote_types(par.dtype, rdd["dtype"]),
         }
 
-        numbers = (
-            numbers.clone()
-            if numbers.device == par.device
-            else numbers.to(par.device)
-        )
+        numbers = numbers.to(par.device, copy=True)
         ihelp = IndexHelper.from_numbers(numbers, par, batch_mode=0)
 
         OutputHandler.write_stdout_nf(" - Interactions      ... ", v=4)

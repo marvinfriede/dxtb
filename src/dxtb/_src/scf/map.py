@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import functools
 import math
-from typing import Any
+from typing import Any, NamedTuple
 
 import torch
 from tad_mctc import storch
@@ -35,7 +35,7 @@ from dxtb._src.components.interactions.base import (
 )
 from dxtb._src.typing import Tensor
 from dxtb._src.utils.tensors import tracks_derivatives
-from dxtb._src.wavefunction.filling import _FermiCoreState
+from dxtb._src.wavefunction.filling import FermiStatus, _FermiCoreState
 
 from ..wavefunction import filling
 from .data import (
@@ -706,12 +706,52 @@ def _eval_raw_pot_tensors(
     return pot.mono, pot.dipole, pot.quadrupole
 
 
+class RawPrimalStep(NamedTuple):
+    """
+    Tensors of one detached primal SCF step (see :func:`primal_map_raw`),
+    materialized into an :class:`SCFStep` by :func:`materialize_primal_step`.
+    """
+
+    mapped_x: Tensor
+    """Mapped iterate in the layout of the SCF variable."""
+
+    hamiltonian: Tensor
+    """Fock matrix of the input iterate (shape: ``(..., nao, nao)``)."""
+
+    density: Tensor
+    """Density matrix (shape: ``(..., nao, nao)``)."""
+
+    emo: Tensor
+    """Orbital energies."""
+
+    coefficients: Tensor
+    """Orbital coefficients (shape: ``(..., nao, nao)``)."""
+
+    occupation: Tensor
+    """Orbital occupations."""
+
+    mono: Tensor
+    """Orbital-resolved Mulliken charges (shape: ``(..., nao)``)."""
+
+    dipole: Tensor | None
+    """Atom-resolved dipole moments (shape: ``(..., nat, 3)``), if needed."""
+
+    quadrupole: Tensor | None
+    """Atom-resolved quadrupole moments (shape: ``(..., nat, 6)``), if needed."""
+
+    fermi_status: FermiStatus | None
+    """Status of the Fermi energy search (``None`` without smearing)."""
+
+    fermi_state: _FermiCoreState | None
+    """Primal Fermi state (``None`` without smearing)."""
+
+
 def primal_map_raw(
     x: Tensor,
     inputs: SCFInputs,
     variable: str,
     potential_layout_obj: MultipoleLayout | None,
-) -> tuple[Tensor, tuple[Any, ...]]:
+) -> tuple[Tensor, RawPrimalStep]:
     """Evaluate one detached primal SCF step without ``Node`` allocations."""
     ints = inputs.integrals
     plan = inputs.potential_plan
@@ -778,23 +818,36 @@ def primal_map_raw(
             fast_1d=True,
         )
     f_status = None if f_state is None else f_state.result.status
-    return mx, (mx, h, d, emo, coeffs, occ, qm, qd, qq, f_status, f_state)
-
-
-def materialize_primal_step(raw: tuple[Any, ...], inputs: SCFInputs) -> SCFStep:
-    """Materialize a single ``SCFStep`` after the primal fixed-point loop."""
-    mx, h, d, emo, coeffs, occ, qm, qd, qq, f_status, f_state = raw
-    return SCFStep(
+    return mx, RawPrimalStep(
         mapped_x=mx,
         hamiltonian=h,
         density=d,
         emo=emo,
         coefficients=coeffs,
         occupation=occ,
-        charges=Charges(mono=qm, dipole=qd, quadrupole=qq),
-        orbital_energy=inputs.n0,
+        mono=qm,
+        dipole=qd,
+        quadrupole=qq,
         fermi_status=f_status,
         fermi_state=f_state,
+    )
+
+
+def materialize_primal_step(raw: RawPrimalStep, inputs: SCFInputs) -> SCFStep:
+    """Materialize a single ``SCFStep`` after the primal fixed-point loop."""
+    return SCFStep(
+        mapped_x=raw.mapped_x,
+        hamiltonian=raw.hamiltonian,
+        density=raw.density,
+        emo=raw.emo,
+        coefficients=raw.coefficients,
+        occupation=raw.occupation,
+        charges=Charges(
+            mono=raw.mono, dipole=raw.dipole, quadrupole=raw.quadrupole
+        ),
+        orbital_energy=inputs.n0,
+        fermi_status=raw.fermi_status,
+        fermi_state=raw.fermi_state,
         fenergy_trace=None,
     )
 

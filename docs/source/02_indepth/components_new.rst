@@ -197,24 +197,20 @@ evaluated fresh on each singlepoint call.
 Transforms, ``vmap``, and Differentiation
 -----------------------------------------
 
-- **Component labels**:
-  - *Interactions*: Distinct :class:`~dxtb.components.base.Interaction`
-    instances in a single ``System`` or ``Calculator`` (including
-    ``batch_mode=1`` padded batches and ``batch_mode=2`` conformer batches) must
-    have unique ``label`` strings so their per-geometry SCF caches remain
-    unambiguous; duplicate interaction labels raise :class:`ValueError`.
-  - *Classicals*: Reserved built-in classical labels (``Repulsion``,
-    ``ShortRangeBond``, ``DispersionD3``, ``DispersionD4``, ``IES``, ``Halogen``)
-    cannot be shared by distinct instances (:class:`ValueError`), and direct
-    single-``System`` :meth:`~dxtb.calculators.Model.setup` (``batch_mode=0``,
-    as well as initial 1D :class:`~dxtb.Calculator` setup) rejects duplicate
-    classical labels. Batched ``Model.setup`` (``batch_mode=1`` or ``2``) and
-    ``Calculator`` evaluations support multiple custom
-    :class:`~dxtb.components.base.Classical` instances sharing a non-reserved
-    ``label``: each component sees its real
-    ``self.label`` inside ``get_cache``, keeps an independent setup
-    or core descriptor, and contributes a separate ``(label, energy)`` entry in
-    ``Result.classical``.
+- **Component labels**: Distinct
+  :class:`~dxtb.components.base.Interaction` instances and distinct
+  :class:`~dxtb.components.base.Classical` instances must have unique
+  ``label`` strings, also with respect to the built-in components of the
+  parametrization (e.g., ``Repulsion``, ``ShortRangeBond``, ``DispersionD3``,
+  ``DispersionD4``, ``IES``, ``Halogen``). The label identifies a component's
+  cache and its ``(label, energy)`` entry in ``Result.classical``. Duplicate
+  labels raise :class:`ValueError` when the
+  :class:`~dxtb.calculators.Model` is created or when
+  :meth:`~dxtb.calculators.Model.setup` adds the built-in components. A
+  ``Calculator`` sets up every structure of a batch (``batch_mode=1`` padded
+  batches and ``batch_mode=2`` conformer batches) with the same
+  ``Model.setup``, so the same rule applies to batches. Passing the same
+  component object twice keeps it once.
 - **Components are Nodes**: Components and their caches are
   :class:`tad_mctc.tree.Node` objects: frozen dataclasses whose fields are
   declared with :func:`~tad_mctc.tree.child` (tensors, Nodes, lists, tuples

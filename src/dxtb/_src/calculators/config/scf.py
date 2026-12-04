@@ -21,6 +21,7 @@ from __future__ import annotations
 from dataclasses import MISSING, asdict, dataclass, field, fields
 from enum import Enum
 from math import isfinite
+from numbers import Real
 from operator import index
 from typing import TYPE_CHECKING, TypeVar
 
@@ -29,7 +30,6 @@ import torch
 from dxtb._src.constants import defaults, labels
 from dxtb._src.scf.problem import SCFDifferentiation
 from dxtb._src.typing import Any, Tensor
-from dxtb._src.utils.tensors import disable_functorch, unwrap_functorch_tensor
 
 if TYPE_CHECKING:
     from dxtb._src.scf.converger import SCFConverger
@@ -101,9 +101,7 @@ def _coerce_enum(val: Any, enum_cls: type[_E], msg: str) -> _E:
 
 def _check_tol(val: Any, name: str, *, pos: bool) -> None:
     bad = (
-        isinstance(val, bool)
-        or not isinstance(val, (int, float))
-        or not isfinite(val)
+        isinstance(val, bool) or not isinstance(val, Real) or not isfinite(val)
     )
     if bad or (val <= 0.0 if pos else val < 0.0):
         raise ValueError(
@@ -111,23 +109,42 @@ def _check_tol(val: Any, name: str, *, pos: bool) -> None:
         )
 
 
+def _check_int(val: Any, name: str, minimum: int, msg: str) -> int:
+    """
+    Return the integer ``val`` (also NumPy and other integer types) as
+    ``int``. Raise ``TypeError`` for other types (including ``bool``) and
+    ``ValueError`` with ``msg`` for values below ``minimum``.
+    """
+    msg_type = f"{name} must be an integer, got '{type(val).__name__}'."
+    if isinstance(val, bool):
+        raise TypeError(msg_type)
+    try:
+        val = index(val)
+    except TypeError:
+        raise TypeError(msg_type) from None
+    if val < minimum:
+        raise ValueError(msg)
+    return val
+
+
 def _check_etemp(val: Any) -> None:
+    """
+    Check that the electronic temperature is a finite non-negative real
+    number (also NumPy scalars) or real scalar tensor.
+    """
     if isinstance(val, Tensor):
-        if val.dtype is torch.bool or val.is_complex() or val.numel() != 1:
-            raise ValueError("Electronic Temperature must be non-negative.")
-        raw = unwrap_functorch_tensor(val, allow_vmap=False)
-        if raw is not None and raw.device.type != "meta":
-            with disable_functorch():
-                v = float(raw.detach().item())
-            if not isfinite(v) or v < 0.0:
-                raise ValueError("Electronic Temperature must be non-negative.")
-        return
-    if (
-        isinstance(val, bool)
-        or not isinstance(val, (int, float))
-        or not isfinite(val)
-        or val < 0.0
-    ):
+        bad_type = (
+            val.numel() != 1 or val.dtype is torch.bool or val.is_complex()
+        )
+    else:
+        bad_type = isinstance(val, bool) or not isinstance(val, Real)
+    if bad_type:
+        raise TypeError(
+            "The electronic temperature must be a real number or a real "
+            f"scalar tensor, got '{type(val).__name__}'."
+        )
+    v = float(val.detach() if isinstance(val, Tensor) else val)
+    if not isfinite(v) or v < 0.0:
         raise ValueError("Electronic Temperature must be non-negative.")
 
 
@@ -143,22 +160,22 @@ class ConfigFermi:
 
     def __post_init__(self) -> None:
         _check_etemp(self.etemp)
-        if (
-            isinstance(self.maxiter, bool)
-            or not isinstance(self.maxiter, int)
-            or self.maxiter < 0
-        ):
-            raise ValueError("Fermi maxiter must be non-negative.")
-        if isinstance(self.diff_order, bool) or not isinstance(
-            self.diff_order, int
-        ):
-            raise TypeError(
-                f"The derivative order of the Fermi occupations must be 'int', got '{type(self.diff_order)}'."
-            )
-        if self.diff_order < 0:
-            raise ValueError(
-                f"The derivative order of the Fermi occupations must not be negative ({self.diff_order})."
-            )
+        maxiter = _check_int(
+            self.maxiter,
+            "Fermi maxiter",
+            0,
+            "Fermi maxiter must be non-negative.",
+        )
+        diff_order = _check_int(
+            self.diff_order,
+            "The derivative order of the Fermi occupations",
+            0,
+            "The derivative order of the Fermi occupations must not be "
+            f"negative ({self.diff_order}).",
+        )
+        # store NumPy and other integer types as int (frozen dataclass)
+        object.__setattr__(self, "maxiter", maxiter)
+        object.__setattr__(self, "diff_order", diff_order)
         _check_label(self.partition, "partition", _PART, _PART_ERR)
 
     @classmethod
@@ -172,11 +189,6 @@ class ConfigFermi:
         partition: str | int = defaults.FERMI_PARTITION,
     ) -> ConfigFermi:
         """Create ``ConfigFermi`` from user string or integer input."""
-        if not isinstance(diff_order, bool):
-            try:
-                diff_order = index(diff_order)
-            except TypeError:
-                pass
         p = _label(partition, "partition", _PART, _PART_ERR)
         return cls(
             etemp=etemp,
@@ -306,22 +318,21 @@ class ConfigSCF(_ConfigSCFBase):
         )
         kw["fermi"] = ConfigFermi() if kw["fermi"] is None else kw["fermi"]
 
-        maxiter = kw["maxiter"]
-        if (
-            isinstance(maxiter, bool)
-            or not isinstance(maxiter, int)
-            or maxiter < 0
-        ):
-            raise ValueError("The SCF solver requires maxiter >= 0.")
+        kw["maxiter"] = _check_int(
+            kw["maxiter"],
+            "maxiter",
+            0,
+            "The SCF solver requires maxiter >= 0.",
+        )
 
         _check_tol(kw["response_rtol"], "response_rtol", pos=True)
         _check_tol(kw["response_atol"], "response_atol", pos=False)
-        rmax = kw["response_maxiter"]
-        if rmax is not None and (
-            isinstance(rmax, bool) or not isinstance(rmax, int) or rmax <= 0
-        ):
-            raise ValueError(
-                "response_maxiter must be None or a positive integer."
+        if kw["response_maxiter"] is not None:
+            kw["response_maxiter"] = _check_int(
+                kw["response_maxiter"],
+                "response_maxiter",
+                1,
+                "response_maxiter must be None or a positive integer.",
             )
         super().__init__(**kw)
 
