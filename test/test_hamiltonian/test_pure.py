@@ -14,9 +14,6 @@ from dxtb._src.integral.driver.pytorch import build_overlap
 from dxtb._src.integral.driver.pytorch.multipole import build_dipole
 from dxtb._src.scf.iterator import get_orbital_refocc
 from dxtb._src.xtb import (
-    build_eht_hcore,
-    build_gfn0_hcore,
-    build_hcore,
     setup_gfn0_h0,
     setup_gfn1_h0,
     setup_gfn2_h0,
@@ -47,20 +44,20 @@ def test_pure_h0_is_call_history_independent(method: str) -> None:
     charge = torch.tensor(0.0, dtype=positions.dtype, device=positions.device)
     charge_arg = charge if method == "gfn0" else None
 
-    first = build_hcore(setup, positions, overlap, charge=charge_arg)
+    first = setup.hcore(positions, overlap, charge=charge_arg)
     moved = positions + torch.tensor(
         [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0]], dtype=positions.dtype
     )
-    second = build_hcore(setup, moved, overlap, charge=charge_arg)
-    repeated = build_hcore(setup, positions.clone(), overlap, charge=charge_arg)
+    second = setup.hcore(moved, overlap, charge=charge_arg)
+    repeated = setup.hcore(positions.clone(), overlap, charge=charge_arg)
 
     torch.testing.assert_close(repeated, first)
     assert not torch.equal(second, first)
 
     leaf1 = positions.clone().requires_grad_()
     leaf2 = positions.clone().requires_grad_()
-    value1 = build_hcore(setup, leaf1, overlap, charge=charge_arg)
-    value2 = build_hcore(setup, leaf2, overlap, charge=charge_arg)
+    value1 = setup.hcore(leaf1, overlap, charge=charge_arg)
+    value2 = setup.hcore(leaf2, overlap, charge=charge_arg)
     grad1 = torch.autograd.grad(value1.sum(), leaf1, create_graph=True)[0]
     grad2 = torch.autograd.grad(value2.sum(), leaf2, create_graph=True)[0]
     torch.testing.assert_close(grad1, grad2)
@@ -72,12 +69,12 @@ def test_pure_h0_is_call_history_independent(method: str) -> None:
     assert torch.isfinite(third_derivative).all()
 
     jacobian = torch.func.jacfwd(
-        lambda p: build_hcore(setup, p, overlap, charge=charge_arg)
+        lambda p: setup.hcore(p, overlap, charge=charge_arg)
     )(positions)
     assert torch.isfinite(jacobian).all()
 
     _, tangent = torch.func.jvp(
-        lambda p: build_hcore(setup, p, overlap, charge=charge_arg),
+        lambda p: setup.hcore(p, overlap, charge=charge_arg),
         (positions,),
         (torch.ones_like(positions),),
     )
@@ -85,7 +82,7 @@ def test_pure_h0_is_call_history_independent(method: str) -> None:
 
     batched_positions = torch.stack((positions, moved))
     batched = torch.func.vmap(
-        lambda p: build_hcore(setup, p, overlap, charge=charge_arg)
+        lambda p: setup.hcore(p, overlap, charge=charge_arg)
     )(batched_positions)
     torch.testing.assert_close(batched[0], first)
     torch.testing.assert_close(batched[1], second)
@@ -128,12 +125,8 @@ def test_pure_h0_matches_per_method_builder_and_explicit_refocc(
     charge = torch.tensor(0.0, dtype=positions.dtype, device=positions.device)
     charge_arg = charge if method == "gfn0" else None
 
-    hcore = build_hcore(setup, positions, overlap, charge=charge_arg)
-    direct_hcore = (
-        build_gfn0_hcore(method_setup, positions, overlap, charge=charge_arg)
-        if method == "gfn0"
-        else build_eht_hcore(method_setup, positions, overlap)
-    )
+    hcore = setup.hcore(positions, overlap, charge=charge_arg)
+    direct_hcore = method_setup.hcore(positions, overlap, charge=charge_arg)
 
     torch.testing.assert_close(hcore, direct_hcore)
     torch.testing.assert_close(
@@ -144,15 +137,15 @@ def test_pure_h0_matches_per_method_builder_and_explicit_refocc(
     assert refocc.device == positions.device
 
     before = refocc.clone()
-    build_hcore(setup, positions + 0.01, overlap, charge=charge_arg)
+    setup.hcore(positions + 0.01, overlap, charge=charge_arg)
     torch.testing.assert_close(refocc, before)
 
     # Equal-valued, independent leaves must produce matching matrix and
     # overlap gradients.
     overlap1 = overlap.clone().requires_grad_()
     overlap2 = overlap.clone().requires_grad_()
-    h1 = build_hcore(setup, positions.clone(), overlap1, charge=charge_arg)
-    h2 = build_hcore(setup, positions.clone(), overlap2, charge=charge_arg)
+    h1 = setup.hcore(positions.clone(), overlap1, charge=charge_arg)
+    h2 = setup.hcore(positions.clone(), overlap2, charge=charge_arg)
     grad1 = torch.autograd.grad(h1.sum(), overlap1)[0]
     grad2 = torch.autograd.grad(h2.sum(), overlap2)[0]
     torch.testing.assert_close(h1, h2)
@@ -180,9 +173,7 @@ def test_pure_h0_survives_prior_backward_and_integral_call_order(
 
     first_positions = positions.clone().requires_grad_()
     first_overlap = build_overlap(integral_setup, first_positions)
-    first_hcore = build_hcore(
-        setup, first_positions, first_overlap, charge=charge_arg
-    )
+    first_hcore = setup.hcore(first_positions, first_overlap, charge=charge_arg)
     first_hcore.sum().backward()
     assert first_positions.grad is not None
     assert torch.isfinite(first_positions.grad).all()
@@ -194,9 +185,7 @@ def test_pure_h0_survives_prior_backward_and_integral_call_order(
     dipole = build_dipole(integral_setup, positions)
     moved_leaf = moved.clone().requires_grad_()
     second_overlap = build_overlap(integral_setup, moved_leaf)
-    second_hcore = build_hcore(
-        setup, moved_leaf, second_overlap, charge=charge_arg
-    )
+    second_hcore = setup.hcore(moved_leaf, second_overlap, charge=charge_arg)
     second_gradient = torch.autograd.grad(second_hcore.sum(), moved_leaf)[0]
     assert torch.isfinite(second_gradient).all()
     assert torch.isfinite(dipole).all()
@@ -207,8 +196,8 @@ def test_pure_h0_survives_prior_backward_and_integral_call_order(
     assert torch.isfinite(moved_dipole).all()
     repeated_leaf = positions.clone().requires_grad_()
     repeated_overlap = build_overlap(integral_setup, repeated_leaf)
-    third_hcore = build_hcore(
-        setup, repeated_leaf, repeated_overlap, charge=charge_arg
+    third_hcore = setup.hcore(
+        repeated_leaf, repeated_overlap, charge=charge_arg
     )
     third_gradient = torch.autograd.grad(third_hcore.sum(), repeated_leaf)[0]
 
@@ -232,9 +221,9 @@ def test_pure_gfn0_requires_charge() -> None:
     )
 
     with pytest.raises(TypeError, match="overlap"):
-        build_hcore(setup, positions)  # type: ignore[call-arg]
+        setup.hcore(positions)  # type: ignore[call-arg]
     with pytest.raises(ValueError, match="charge is required"):
-        build_hcore(setup, positions, overlap)
+        setup.hcore(positions, overlap)
 
 
 def test_pure_h0_without_overlap_gives_pre_overlap_factors() -> None:
@@ -252,10 +241,8 @@ def test_pure_h0_without_overlap_gives_pre_overlap_factors() -> None:
     eye = torch.eye(setup.ihelp.nao, dtype=positions.dtype)
     overlap = eye + 0.05 * (torch.ones_like(eye) - eye)
 
-    raw = build_hcore(setup, positions, None, charge)
-    torch.testing.assert_close(raw, setup.hcore(positions, None, charge))
-
-    weighted = build_hcore(setup, positions, overlap, charge)
+    raw = setup.hcore(positions, None, charge)
+    weighted = setup.hcore(positions, overlap, charge)
     offsite = eye == 0
     assert not torch.equal(weighted[offsite], raw[offsite])
     torch.testing.assert_close(weighted[offsite], (raw * overlap)[offsite])
@@ -279,7 +266,7 @@ def test_pure_h0_multispecies_multishell(method: str) -> None:
         ihelp.nao, dtype=positions.dtype, device=positions.device
     )
 
-    hcore = build_hcore(setup, positions, overlap)
+    hcore = setup.hcore(positions, overlap)
 
     assert hcore.shape == (ihelp.nao, ihelp.nao)
     assert torch.isfinite(hcore).all()
@@ -305,13 +292,13 @@ def test_pure_gfn0_nonzero_charge_and_charge_gradient() -> None:
     neutral = torch.tensor(0.0, dtype=positions.dtype, device=positions.device)
     charged = torch.tensor(1.0, dtype=positions.dtype, device=positions.device)
 
-    h_neutral = build_hcore(setup, positions, overlap, charge=neutral)
-    h_charged = build_hcore(setup, positions, overlap, charge=charged)
+    h_neutral = setup.hcore(positions, overlap, charge=neutral)
+    h_charged = setup.hcore(positions, overlap, charge=charged)
     assert not torch.equal(h_neutral, h_charged)
 
     differentiable_charge = charged.clone().requires_grad_()
-    h_differentiable = build_hcore(
-        setup, positions, overlap, charge=differentiable_charge
+    h_differentiable = setup.hcore(
+        positions, overlap, charge=differentiable_charge
     )
     charge_gradient = torch.autograd.grad(
         h_differentiable.sum(), differentiable_charge
@@ -350,8 +337,7 @@ def test_h0_parameter_training_rebuilds_setup_per_loss(method: str) -> None:
         charge = torch.tensor(
             0.0, dtype=positions.dtype, device=positions.device
         )
-        hcore = build_hcore(
-            setup,
+        hcore = setup.hcore(
             positions,
             overlap,
             charge=charge if method == "gfn0" else None,
@@ -407,8 +393,8 @@ def test_h0_parameter_gradients(method: str) -> None:
         device=positions.device,
     )
     charge = torch.tensor(0.0, dtype=positions.dtype, device=positions.device)
-    hcore = build_hcore(
-        setup, positions, overlap, charge=charge if method == "gfn0" else None
+    hcore = setup.hcore(
+        positions, overlap, charge=charge if method == "gfn0" else None
     )
     named_parameters = [
         (name, parameter)

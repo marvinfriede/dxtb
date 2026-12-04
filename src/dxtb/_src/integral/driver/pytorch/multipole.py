@@ -40,7 +40,6 @@ from tad_mctc.tools.compile import is_compiling
 
 from dxtb._src.constants import labels
 from dxtb._src.typing import Any, Callable, Tensor
-from dxtb._src.utils import wrap_gather
 from dxtb._src.utils.tensors import (
     has_batched_jvp,
     has_functorch_interpreter,
@@ -49,9 +48,8 @@ from dxtb._src.utils.tensors import (
     tracks_derivatives,
 )
 
-from .impls import pairs as pair_builder
 from .impls.kernels import get_kernel
-from .impls.pairs import AngularGroupPlan, PairPlan, assemble_matrix
+from .impls.pairs import AngularGroupPlan, PairPlan
 from .impls.pipeline import (
     DIPOLE_COMPONENTS,
     OVERLAP_COMPONENTS,
@@ -222,19 +220,8 @@ def _evaluate_grouped_moments(
     components: tuple[tuple[int, int, int], ...],
 ) -> Tensor:
     """Build origin-centered moment matrices in one fused angular-group pass."""
-    plan = pair_builder._resolve_plan(None, positions.device, setup.pair_plan)
+    plan = setup.pair_plan
     kernel = get_kernel(setup.algorithm)
-    if not plan.groups:
-        return assemble_matrix(
-            kernel,
-            None,
-            setup.alphas,
-            setup.coeffs,
-            positions,
-            components,
-            plan=plan,
-        )
-
     prim_groups = _resolve_group_primitives(setup, kernel)
     unique = tuple(dict.fromkeys(components))
     nuniq = len(unique)
@@ -279,90 +266,6 @@ def build_dipole(setup: PytorchIntegralSetup, positions: Tensor) -> Tensor:
 def build_quadrupole(setup: PytorchIntegralSetup, positions: Tensor) -> Tensor:
     """Build the origin-centered quadrupole matrix of shape ``(9, nao, nao)``."""
     return _evaluate_grouped_moments(setup, positions, QUADRUPOLE_COMPONENTS)
-
-
-def _shift_dipole_to_ket(
-    dipole: Tensor, overlap: Tensor, ket_positions: Tensor
-) -> Tensor:
-    r"""
-    Shift the dipole integral from the common origin to the ket atom.
-
-    With the ket atom at :math:`R_j`, the shifted operator is
-    :math:`r_a - R_{a,j}`:
-
-    .. math::
-
-        D_{a,ij} = \langle i | r_a - R_{a,j} | j \rangle
-                 = D^0_{a,ij} - R_{a,j} S_{ij}
-
-    Parameters
-    ----------
-    dipole : Tensor
-        Dipole integral :math:`D^0` about the common origin, shape
-        ``(..., 3, nao, nao)``.
-    overlap : Tensor
-        Overlap integral :math:`S`, shape ``(..., nao, nao)``.
-    ket_positions : Tensor
-        Position of the atom of each orbital, shape ``(..., nao, 3)``.
-
-    Returns
-    -------
-    Tensor
-        Ket-centered dipole integral, shape ``(..., 3, nao, nao)``.
-    """
-    # R_{a,j} S_ij for every axis a -> D_a = D^0_a - R_{a,j} S_ij
-    shift = ket_positions.transpose(-1, -2).unsqueeze(-2) * overlap.unsqueeze(
-        -3
-    )
-    return dipole - shift
-
-
-def _shift_quadrupole_to_ket(
-    quadrupole: Tensor,
-    dipole: Tensor,
-    overlap: Tensor,
-    ket_positions: Tensor,
-) -> Tensor:
-    r"""
-    Shift the six-component quadrupole integral from the common origin to the
-    ket atom.
-
-    Expanding the shifted operator gives, for every component :math:`ab`,
-
-    .. math::
-
-        \begin{align}
-            Q_{ab,ij} &= \langle i | (r_a - R_{a,j})(r_b - R_{b,j}) | j \rangle \\
-            &= Q^0_{ab,ij} - R_{b,j} D^0_{a,ij} - R_{a,j} D^0_{b,ij}
-               + R_{a,j} R_{b,j} S_{ij}
-        \end{align}
-
-    Parameters
-    ----------
-    quadrupole : Tensor
-        Quadrupole integral :math:`Q^0` about the common origin, shape
-        ``(..., 6, nao, nao)``, in the order xx, yx, yy, zx, zy, zz.
-    dipole : Tensor
-        Dipole integral :math:`D^0` about the *same* common origin (not the
-        ket-centered one), shape ``(..., 3, nao, nao)``.
-    overlap : Tensor
-        Overlap integral :math:`S`, shape ``(..., nao, nao)``.
-    ket_positions : Tensor
-        Position of the atom of each orbital, shape ``(..., nao, 3)``.
-
-    Returns
-    -------
-    Tensor
-        Ket-centered quadrupole integral, shape ``(..., 6, nao, nao)``.
-    """
-    # Ket-atom coordinates R_{a,j} and R_{b,j} for each of the 6 components
-    r_a = ket_positions[..., _AXIS_A].transpose(-1, -2).unsqueeze(-2)
-    r_b = ket_positions[..., _AXIS_B].transpose(-1, -2).unsqueeze(-2)
-    rb_da = r_b * dipole[..., _AXIS_A, :, :]  # R_{b,j} D^0_{a,ij}
-    ra_db = r_a * dipole[..., _AXIS_B, :, :]  # R_{a,j} D^0_{b,ij}
-    ra_rb_s = (r_a * r_b) * overlap.unsqueeze(-3)  # R_{a,j} R_{b,j} S_ij
-    # Q_ab = Q^0_ab - R_b D^0_a - R_a D^0_b + R_a R_b S
-    return quadrupole - rb_da - ra_db + ra_rb_s
 
 
 def _safe_jvp(
@@ -728,7 +631,7 @@ def evaluate_moments(
         xx, yx, yy, zx, zy, zz); higher moments are ``None`` when not
         requested by ``intlevel``.
     """
-    plan = pair_builder._resolve_plan(None, positions.device, setup.pair_plan)
+    plan = setup.pair_plan
     kernel = get_kernel(setup.algorithm)
 
     if intlevel >= labels.INTLEVEL_QUADRUPOLE:
@@ -743,29 +646,6 @@ def evaluate_moments(
         comps = OVERLAP_COMPONENTS
         emax = 0
         n_out = 1
-
-    if not plan.groups:
-        # Fallback for plans without prebuilt canonical groups: shift to the
-        # centroid to avoid cancellation when moving moments to the ket.
-        shifted = positions - positions.mean(dim=-2, keepdim=True)
-        raw = _evaluate_grouped_moments(setup, shifted, comps)
-        overlap = raw[0]
-        if intlevel < labels.INTLEVEL_DIPOLE:
-            return overlap, None, None
-
-        ket_positions = wrap_gather(
-            shifted, -2, plan.orbitals_to_atom, extra=True
-        )
-        raw_dipole = raw[1:4]
-        dipole = _shift_dipole_to_ket(raw_dipole, overlap, ket_positions)
-        if intlevel < labels.INTLEVEL_QUADRUPOLE:
-            return overlap, dipole, None
-
-        raw_quadrupole = raw[4:10]
-        quadrupole = _shift_quadrupole_to_ket(
-            raw_quadrupole, raw_dipole, overlap, ket_positions
-        )
-        return overlap, dipole, quadrupole
 
     prim_groups = _resolve_group_primitives(setup, kernel)
     nao = plan.nao

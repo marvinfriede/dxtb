@@ -137,7 +137,6 @@ def main() -> None:
     integrals = build_integral_matrices(
         case.system.integral_setup,
         case.system.h0_setup,
-        case.system.ihelp,
         positions,
         case.charge,
     )

@@ -132,12 +132,6 @@ class ElectricFieldGrad(Interaction):
     trace of :math:`G`, and the molecular quadrupole moment is obtained as
     :math:`\Theta_{ij} = -3 \, \partial E / \partial G_{ij}` (see
     :meth:`dxtb.Calculator.quadrupole`).
-
-    .. note::
-
-        There is no analytical nuclear gradient (``get_atom_gradient``) for
-        this interaction. Forces with an electric field gradient require
-        autograd.
     """
 
     field_grad: Tensor = child()
@@ -267,7 +261,7 @@ class ElectricFieldGrad(Interaction):
 
     @override
     def get_monopole_atom_potential(
-        self, cache: ElectricFieldGradCache, *_: Any, **__: Any
+        self, cache: ElectricFieldGradCache, qat: Tensor
     ) -> Tensor:
         """
         Calculate the monopolar potential of the electric field gradient.
@@ -276,17 +270,20 @@ class ElectricFieldGrad(Interaction):
         ----------
         cache : ElectricFieldGradCache
             Restart data for the interaction.
+        qat : Tensor
+            Atom-resolved partial charges (shape: ``(..., nat)``).
 
         Returns
         -------
         Tensor
             Atom-resolved monopolar potential (shape: ``(..., nat)``).
         """
+        _ = qat
         return cache.vat
 
     @override
     def get_dipole_atom_potential(
-        self, cache: ElectricFieldGradCache, *_: Any, **__: Any
+        self, cache: ElectricFieldGradCache, qat: Tensor
     ) -> Tensor:
         """
         Calculate the dipolar potential of the electric field gradient.
@@ -295,17 +292,20 @@ class ElectricFieldGrad(Interaction):
         ----------
         cache : ElectricFieldGradCache
             Restart data for the interaction.
+        qat : Tensor
+            Atom-resolved partial charges (shape: ``(..., nat)``).
 
         Returns
         -------
         Tensor
             Atom-resolved dipolar potential (shape: ``(..., nat, 3)``).
         """
+        _ = qat
         return cache.vdp
 
     @override
     def get_quadrupole_atom_potential(
-        self, cache: ElectricFieldGradCache, *_: Any, **__: Any
+        self, cache: ElectricFieldGradCache, qat: Tensor
     ) -> Tensor:
         """
         Calculate the quadrupolar potential of the electric field gradient.
@@ -314,12 +314,15 @@ class ElectricFieldGrad(Interaction):
         ----------
         cache : ElectricFieldGradCache
             Restart data for the interaction.
+        qat : Tensor
+            Atom-resolved partial charges (shape: ``(..., nat)``).
 
         Returns
         -------
         Tensor
             Atom-resolved quadrupolar potential (shape: ``(..., nat, 6)``).
         """
+        _ = qat
         return cache.vqp
 
     def __str__(self) -> str:  # pragma: no cover

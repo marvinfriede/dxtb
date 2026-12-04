@@ -202,7 +202,7 @@ def hcore(
         Core Hamiltonian of shape ``(nao, nao)``.
     """
     # pylint: disable=import-outside-toplevel
-    from dxtb._src.xtb import build_hcore, setup_h0
+    from dxtb._src.xtb import setup_h0
 
     _validate_structure(structure, allow_batch=False)
     numbers, positions = _extract_active_atoms(
@@ -215,9 +215,9 @@ def hcore(
     pm = as_param_module(par, **dd)
     ihelp = IndexHelper.from_numbers(numbers, pm)
     # set up H0 first: it validates the method name of the parametrization
-    setup = setup_h0(numbers, pm, ihelp, **dd).to(**dd)
+    setup = setup_h0(numbers, pm, ihelp, **dd)
     s = overlap(structure, pm, driver=driver)
-    return build_hcore(setup, positions, s.to(**dd), charge)
+    return setup.hcore(positions, s, charge)
 
 
 def _validate_structure(structure: Structure, *, allow_batch: bool) -> None:

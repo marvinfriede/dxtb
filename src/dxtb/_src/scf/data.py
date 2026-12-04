@@ -113,7 +113,6 @@ class SCFStep(Node):
     occupation: Tensor = child()
     charges: Charges = child()
     orbital_energy: Tensor = child()
-    driving_potential: Potential | None = child(default=None)
     fermi_status: FermiStatus | None = child(default=None, keep_dtype=True)
     fermi_state: _FermiCoreState | None = child(default=None, keep_dtype=True)
     fenergy_trace: Tensor | None = child(default=None)

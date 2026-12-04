@@ -65,9 +65,6 @@ class _List(ComponentList):
     def get_energy(self, *_: object, **__: object) -> torch.Tensor:
         return torch.zeros(())
 
-    def get_gradient(self, *_: object, **__: object) -> torch.Tensor:
-        return torch.zeros(())
-
     def get_cache(self, *_: object, **__: object) -> dict:
         return {}
 
@@ -203,7 +200,6 @@ class C:
 class L(ComponentList):
     component_type = object
     def get_energy(self, *args, **kwargs): pass
-    def get_gradient(self, *args, **kwargs): pass
     def get_cache(self, *args, **kwargs): pass
 items = [C('Z', 3), C('A', 1), C('M', 2)]
 print(','.join(x.label for x in L(*items).components))

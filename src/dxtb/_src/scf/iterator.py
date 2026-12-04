@@ -368,15 +368,6 @@ def _solve_implicit(
     )
 
 
-def _check_scf_cfg(config: ConfigSCF) -> None:
-    if config.maxiter < 0:
-        raise ValueError("The SCF solver requires maxiter >= 0.")
-    if config.fermi.etemp < 0.0:
-        raise ValueError("Electronic Temperature must be non-negative.")
-    if config.fermi.maxiter < 0:
-        raise ValueError("Fermi maxiter must be non-negative.")
-
-
 def solve(
     numbers: Tensor,
     positions: Tensor,
@@ -435,7 +426,6 @@ def solve(
     SCFConvergenceError
         Eager SCF did not converge and ``config.force_convergence`` is set.
     """
-    _check_scf_cfg(config)
     check_spin = eager or (
         not config.requires_iterations
         and unwrap_functorch_tensor(chrg, allow_vmap=False) is not None

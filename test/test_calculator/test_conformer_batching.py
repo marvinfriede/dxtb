@@ -98,6 +98,19 @@ def test_crest_external_vmap_properties_match_serial() -> None:
     with pytest.raises(ValueError, match="shape"):
         calc.singlepoint(pos_3d)
 
+    # 1D Calculator accepts batch_mode=0 and rejects batch_mode 1/2.
+    assert (
+        Calculator(
+            _H2O, GFN2_XTB, opts=_OPTS, batch_mode=0, dtype=DTYPE
+        ).batch_mode
+        == 0
+    )
+    for bad_bm in (1, 2):
+        with pytest.raises(ValueError, match="1D"):
+            Calculator(
+                _H2O, GFN2_XTB, opts=_OPTS, batch_mode=bad_bm, dtype=DTYPE
+            )
+
 
 def test_crest_external_vmap_shared_and_per_conformer_perturbations() -> None:
     """External vmap handles shared (in_dims=None) and per-conformer (in_dims=0) args."""

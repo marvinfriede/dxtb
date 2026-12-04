@@ -27,9 +27,7 @@ import torch
 from tad_mctc.convert import str_to_device
 
 from dxtb import GFN1_XTB, IndexHelper
-from dxtb._src.components.interactions import Charges
 from dxtb._src.components.interactions.coulomb import secondorder as es2
-from dxtb._src.typing import DD
 
 
 def test_none() -> None:
@@ -75,29 +73,6 @@ def test_cache_no_cull_restore() -> None:
     cache = es.get_cache(numbers=numbers, positions=positions, ihelp=ihelp)
     assert not hasattr(cache, "cull")
     assert not hasattr(cache, "restore")
-
-
-def test_grad_fail() -> None:
-    """Test failure upon invalid gradient input."""
-    numbers = torch.tensor([3, 1])
-    positions = torch.randn((2, 3), requires_grad=True)
-    charges = torch.randn(6)
-    ihelp = IndexHelper.from_numbers(numbers, GFN1_XTB)
-
-    dd: DD = {"device": positions.device, "dtype": positions.dtype}
-    es = es2.new_es2(numbers, GFN1_XTB, **dd)
-    assert es is not None
-
-    cache = es.get_cache(numbers=numbers, positions=positions, ihelp=ihelp)
-    energy = es.get_energy(cache, Charges(mono=charges), ihelp)
-
-    # zeroenergy
-    grad = es._gradient(torch.zeros_like(energy), positions)
-    assert (torch.zeros_like(positions) == grad).all()
-
-    with pytest.raises(RuntimeError):
-        pos = positions.clone().requires_grad_(False)
-        es._gradient(energy, pos)
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32, torch.float64])
@@ -161,17 +136,11 @@ def test_zeros_atom_resolved() -> None:
     cls = es2.new_es2(torch.unique(numbers), GFN1_XTB, shell_resolved=False)
     assert cls is not None
 
-    positions = torch.tensor(
-        [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], requires_grad=True
-    )
+    positions = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]])
     ihelp = IndexHelper.from_numbers(numbers, GFN1_XTB)
     cache = cls.get_cache(numbers=numbers, positions=positions, ihelp=ihelp)
     shell_energy = cls.get_monopole_shell_energy(cache, torch.zeros(ihelp.nsh))
     assert (shell_energy == torch.zeros_like(shell_energy)).all()
-    shell_gradient = cls.get_shell_gradient(
-        torch.zeros(ihelp.nsh), positions, cache
-    )
-    assert (shell_gradient == torch.zeros_like(shell_gradient)).all()
 
 
 def test_zeros_shell_resolved() -> None:
@@ -180,16 +149,10 @@ def test_zeros_shell_resolved() -> None:
     cls = es2.new_es2(torch.unique(numbers), GFN1_XTB)
     assert cls is not None
 
-    positions = torch.tensor(
-        [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], requires_grad=True
-    )
+    positions = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]])
     ihelp = IndexHelper.from_numbers(numbers, GFN1_XTB)
     cache = cls.get_cache(numbers=numbers, positions=positions, ihelp=ihelp)
     atom_energy = cls.get_monopole_atom_energy(
         cache, torch.zeros(numbers.numel())
     )
     assert (atom_energy == torch.zeros_like(atom_energy)).all()
-    atom_gradient = cls.get_atom_gradient(
-        torch.zeros(numbers.numel()), positions, cache
-    )
-    assert (atom_gradient == torch.zeros_like(atom_gradient)).all()

@@ -225,7 +225,7 @@ def test_autograd(dtype: torch.dtype, name: str) -> None:
     pos = positions.clone().requires_grad_(True)
 
     energy = disp.get_energy(pos, cache)
-    grad_autograd = disp.get_gradient(energy, pos)
+    (grad_autograd,) = torch.autograd.grad(energy.sum(), pos)
 
     assert pytest.approx(ref.cpu(), abs=tol) == grad_autograd.detach().cpu()
 
@@ -266,12 +266,11 @@ def test_autograd_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
     cache = disp.get_cache(numbers)
 
     energy = disp.get_energy(pos, cache)
-    grad_autograd = disp.get_gradient(energy, pos)
+    (grad_autograd,) = torch.autograd.grad(energy.sum(), pos)
 
     pos.detach_()
-    grad_autograd.detach_()
 
-    assert pytest.approx(ref.cpu(), abs=tol) == grad_autograd.cpu()
+    assert pytest.approx(ref.cpu(), abs=tol) == grad_autograd.detach().cpu()
 
 
 @pytest.mark.grad

@@ -15,30 +15,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """
-Orientation-aware shell-pair builder
-====================================
+Canonical shell-pair plan builder
+=================================
 
-Enumerates shell pairs for a single (unbatched) molecule and assembles a full
-integral matrix (overlap, dipole, quadrupole) through the
-shared ``compute_1d``-contract pipeline, with an out-of-place ``index_copy``
-scatter of the lower triangle followed by a symmetrization (no in-place
-writes into the result).
+Enumerates shell pairs for a single (unbatched) molecule and folds them into
+canonical ``lb >= lk`` angular-momentum groups (:class:`AngularGroupPlan`) on
+a :class:`PairPlan` Node.
 
-Pairs are grouped by the *ordered* unique-shell pair ``(ushell_bra,
-ushell_ket)``. Merging ``(a, b)`` with ``(b, a)`` would be harmless for the
-overlap, which depends only on the interatomic distance, but would transpose
-the shells of odd-parity multipole blocks (a sign flip for the dipole).
-
-Every shell pair with ``bra >= ket`` (shell index) is computed once and
-mirrored; this relies on the multipole integrals being symmetric, which holds
-for a common gauge origin. Same-atom pairs are *included* in the integrals
-(they are load-bearing for GFN2's AES2 term), and every shell is normalized
-exactly, so the overlap has a unit diagonal without forcing it.
+Every shell pair with ``bra >= ket`` (shell index) is stored once and mirrored
+during matrix assembly; same-atom pairs are included (load-bearing for GFN2's
+AES2 term), and every shell is normalized to unit self-overlap.
 """
 
 from __future__ import annotations
 
-from math import comb, gamma, pi
 from typing import Sequence
 
 import numpy as np
@@ -46,30 +36,22 @@ import torch
 from tad_mctc.tree import Node, child, context
 
 from dxtb import IndexHelper
-from dxtb._src.basis.indexhelper import PAD
 from dxtb._src.typing import Tensor
-from dxtb._src.utils import wrap_gather
 
 from .pipeline import (
     DIPOLE_COMPONENTS,
     OVERLAP_COMPONENTS,
     QUADRUPOLE_LOWER_COMPONENTS,
     Kernel1D,
-    assemble_multipole_1d,
     assemble_overlap_1d,
 )
 from .trafo import NLM_CART, TRAFO
 
 __all__ = [
     "AngularGroupPlan",
-    "assemble_matrix",
-    "PairClass",
     "PairPlan",
     "prepare",
-    "select_pairs",
 ]
-
-_SCREEN_CHUNK = 20000
 
 
 def _to_ints(t: Tensor) -> list[int]:
@@ -86,50 +68,6 @@ def _to_ints(t: Tensor) -> list[int]:
         return t.tolist()
     except RuntimeError:
         return [int(v) for v in t]
-
-
-class PairClass(Node):
-    """Immutable structural tensors for one ordered shell-pair class."""
-
-    ub: int = context()
-    uk: int = context()
-    lb: int = context()
-    lk: int = context()
-    ib: Tensor = child(keep_dtype=True)
-    jk: Tensor = child(keep_dtype=True)
-    idx: Tensor = child(keep_dtype=True)
-    weight: Tensor = child()
-
-    def _validate(self) -> None:
-        if self.ub < 0 or self.uk < 0 or self.lb < 0 or self.lk < 0:
-            raise ValueError(
-                "PairClass indices and angular momenta must be >= 0."
-            )
-        for name in ("ib", "jk", "idx"):
-            tensor = getattr(self, name)
-            if tensor.dtype is not torch.int64:
-                raise TypeError(
-                    f"PairClass.{name} must have dtype torch.int64, "
-                    f"got {tensor.dtype}."
-                )
-        if not self.weight.is_floating_point():
-            raise TypeError(
-                "PairClass.weight must have a floating-point dtype."
-            )
-        if (
-            self.ib.ndim < 1
-            or self.jk.shape != self.ib.shape
-            or self.weight.shape != self.ib.shape
-        ):
-            raise ValueError(
-                "PairClass ib, jk, and weight must share a non-scalar shape."
-            )
-        expected_idx_shape = (*self.ib.shape, 2 * self.lb + 1, 2 * self.lk + 1)
-        if self.idx.shape != expected_idx_shape:
-            raise ValueError(
-                f"PairClass.idx expected shape {expected_idx_shape}, "
-                f"got {tuple(self.idx.shape)}."
-            )
 
 
 class AngularGroupPlan(Node):
@@ -180,72 +118,131 @@ class AngularGroupPlan(Node):
     itrafo: Tensor | None = child(default=None)
     jtrafo_t: Tensor | None = child(default=None)
 
+    def _validate(self) -> None:
+        if self.lk < 0 or self.lb < self.lk:
+            raise ValueError(
+                "AngularGroupPlan angular momenta must satisfy lb >= lk >= 0."
+            )
+        for name in (
+            "ub_local",
+            "uk_local",
+            "atom_b",
+            "atom_k",
+            "idx_flat",
+            "idx_bk",
+            "ix",
+            "jx",
+            "iy",
+            "jy",
+            "iz",
+            "jz",
+        ):
+            tensor = getattr(self, name)
+            if tensor.dtype is not torch.int64:
+                raise TypeError(
+                    f"AngularGroupPlan.{name} must have dtype torch.int64, "
+                    f"got {tensor.dtype}."
+                )
+        if not self.weight.is_floating_point():
+            raise TypeError(
+                "AngularGroupPlan.weight must have a floating-point dtype."
+            )
+        for name in ("itrafo", "jtrafo_t"):
+            tensor = getattr(self, name)
+            if tensor is not None and not tensor.is_floating_point():
+                raise TypeError(
+                    f"AngularGroupPlan.{name} must have a floating-point dtype."
+                )
+        if (
+            self.atom_b.ndim < 1
+            or self.atom_k.shape != self.atom_b.shape
+            or self.ub_local.shape != self.atom_b.shape
+            or self.uk_local.shape != self.atom_b.shape
+        ):
+            raise ValueError(
+                "AngularGroupPlan pair index tensors must share a non-scalar "
+                "shape."
+            )
+        batch_shape = self.atom_b.shape[:-1]
+        npairs = self.atom_b.shape[-1]
+        expected_weight_shape = (*batch_shape, npairs, 1, 1, 1)
+        if self.weight.shape != expected_weight_shape:
+            raise ValueError(
+                f"AngularGroupPlan.weight expected shape "
+                f"{expected_weight_shape}, got {tuple(self.weight.shape)}."
+            )
+        expected_idx_shape = (
+            *batch_shape,
+            npairs * (2 * self.lb + 1) * (2 * self.lk + 1),
+        )
+        for name in ("idx_flat", "idx_bk"):
+            tensor = getattr(self, name)
+            if tensor.shape != expected_idx_shape:
+                raise ValueError(
+                    f"AngularGroupPlan.{name} expected shape "
+                    f"{expected_idx_shape}, got {tuple(tensor.shape)}."
+                )
+
 
 class PairPlan(Node):
     """
-    Transform-visible structural data for :func:`assemble_matrix` and multipole
-    origin shifts that depends only on the structure (angular momenta, unique
-    shells, shell-to-atom and orbital-to-atom maps), not on positions or basis
-    parameters.
+    Transform-visible structural plan of canonical angular-momentum groups
+    depending only on composition (angular momenta, unique shells, and
+    shell-to-atom maps), not on positions or basis parameters.
     """
 
     nao: int = context()
     unique_angular: tuple[int, ...] = context()
-    atom: Tensor = child(keep_dtype=True)
-    orbitals_to_atom: Tensor = child(keep_dtype=True)
-    classes: tuple[PairClass, ...] = child()
-    groups: tuple[AngularGroupPlan, ...] = child(default=())
+    groups: tuple[AngularGroupPlan, ...] = child()
     comp_axes: Tensor | None = child(default=None, keep_dtype=True)
 
     def _validate(self) -> None:
         if self.nao < 0:
             raise ValueError("PairPlan.nao must be non-negative.")
-        for name in ("atom", "orbitals_to_atom"):
-            tensor = getattr(self, name)
-            if tensor.dtype is not torch.int64:
-                raise TypeError(
-                    f"PairPlan.{name} must have dtype torch.int64, "
-                    f"got {tensor.dtype}."
-                )
-        if self.atom.ndim < 1:
-            raise ValueError("PairPlan.atom must be at least 1D.")
-        batch_shape = self.atom.shape[:-1]
-        if self.orbitals_to_atom.shape != (*batch_shape, self.nao):
+        if self.nao > 0 and not self.groups:
             raise ValueError(
-                "PairPlan.orbitals_to_atom must have shape "
-                f"{(*batch_shape, self.nao)}, got "
-                f"{tuple(self.orbitals_to_atom.shape)}."
+                "PairPlan with nao > 0 requires at least one AngularGroupPlan."
             )
         n_ushells = len(self.unique_angular)
-        for cls in self.classes:
-            if not isinstance(cls, PairClass):
-                raise TypeError("PairPlan.classes must hold PairClass nodes.")
-            if cls.ub >= n_ushells or cls.uk >= n_ushells:
-                raise ValueError(
-                    "PairClass unique-shell index exceeds unique_angular."
+        batch_shape: tuple[int, ...] | None = None
+        if self.comp_axes is not None:
+            if self.comp_axes.dtype is not torch.int64:
+                raise TypeError(
+                    "PairPlan.comp_axes must have dtype torch.int64, "
+                    f"got {self.comp_axes.dtype}."
                 )
-            if (
-                cls.lb != self.unique_angular[cls.ub]
-                or cls.lk != self.unique_angular[cls.uk]
-            ):
+            if self.comp_axes.ndim < 2 or self.comp_axes.shape[-2] != 3:
                 raise ValueError(
-                    "PairClass angular momenta do not match unique_angular."
+                    "PairPlan.comp_axes must have shape (..., 3, ncomp), "
+                    f"got {tuple(self.comp_axes.shape)}."
                 )
-            if cls.ib.shape[:-1] != batch_shape:
+            batch_shape = self.comp_axes.shape[:-2]
+        for grp in self.groups:
+            if not isinstance(grp, AngularGroupPlan):
+                raise TypeError(
+                    "PairPlan.groups must hold AngularGroupPlan nodes."
+                )
+            for u in (*grp.ub_unique, *grp.uk_unique):
+                if u < 0 or u >= n_ushells:
+                    raise ValueError(
+                        "AngularGroupPlan unique-shell index exceeds "
+                        "unique_angular."
+                    )
+            if any(
+                self.unique_angular[u] != grp.lb for u in grp.ub_unique
+            ) or any(self.unique_angular[u] != grp.lk for u in grp.uk_unique):
                 raise ValueError(
-                    "PairClass leading batch dimensions must match PairPlan."
+                    "AngularGroupPlan angular momenta do not match "
+                    "unique_angular."
                 )
-
-
-def _orbitals_to_atom(
-    shells_to_atom: Tensor, orbitals_to_shell: Tensor
-) -> Tensor:
-    """Map orbitals to atoms while preserving negative padding sentinels."""
-    pad = torch.full_like(orbitals_to_shell, PAD)
-    if shells_to_atom.shape[-1] == 0 or orbitals_to_shell.shape[-1] == 0:
-        return pad
-    gathered = wrap_gather(shells_to_atom, -1, orbitals_to_shell)
-    return torch.where(orbitals_to_shell >= 0, gathered, pad)
+            grp_batch = grp.atom_b.shape[:-1]
+            if batch_shape is None:
+                batch_shape = grp_batch
+            elif grp_batch != batch_shape:
+                raise ValueError(
+                    "AngularGroupPlan leading batch dimensions must match "
+                    "PairPlan."
+                )
 
 
 def prepare(
@@ -254,14 +251,12 @@ def prepare(
     dtype: torch.dtype = torch.float64,
 ) -> PairPlan:
     """
-    Build the structural plan of ``ihelp`` on ``dev``.
+    Build the canonical angular-group structural plan of ``ihelp`` on ``dev``.
 
-    The plan is owned by the caller, who passes it as ``plan`` to
-    :func:`assemble_matrix` and :func:`select_pairs` to avoid rebuilding it on
-    every call. This is required to trace :func:`assemble_matrix` with
-    ``torch.compile`` (``fullgraph``), which cannot read the index arrays on
-    the host. There is deliberately no global cache: a plan lives exactly as
-    long as its owner.
+    The plan is owned by :class:`PytorchIntegralSetup` so geometry evaluation
+    reuses it without host-side index bookkeeping, enabling fullgraph
+    ``torch.compile`` tracing. There is deliberately no global cache: a plan
+    lives exactly as long as its owner.
     """
     if ihelp.batch_mode != 0:
         raise ValueError("PyTorch pair plan requires one single System.")
@@ -277,28 +272,14 @@ def prepare(
     off_np = np.cumsum(nsph_np) - nsph_np
 
     nao = int(nsph_np.sum())
-    atom = (
-        ihelp.shells_to_atom
-        if ihelp.shells_to_atom.device == dev
-        and ihelp.shells_to_atom.dtype is torch.long
-        else ihelp.shells_to_atom.to(device=dev, dtype=torch.long)
-    )
-    orbitals_to_shell = (
-        ihelp.orbitals_to_shell
-        if ihelp.orbitals_to_shell.device == dev
-        and ihelp.orbitals_to_shell.dtype is torch.long
-        else ihelp.orbitals_to_shell.to(device=dev, dtype=torch.long)
-    )
-    orbitals_to_atom = _orbitals_to_atom(atom, orbitals_to_shell)
     unique_angular = tuple(_to_ints(ihelp.unique_angular))
 
     # ordered shell pairs with bra >= ket
-    atom_np = np.asarray(_to_ints(atom), dtype=np.int64)
+    atom_np = np.asarray(_to_ints(ihelp.shells_to_atom), dtype=np.int64)
     bra_np, ket_np = np.tril_indices(nsh)
     max_ush = int(ush_np.max()) + 1 if nsh > 0 else 1
     key_np = ush_np[bra_np] * max_ush + ush_np[ket_np]
 
-    classes: list[PairClass] = []
     group_buckets: dict[
         tuple[int, int],
         list[
@@ -331,19 +312,6 @@ def prepare(
         )
         idx = rows * nao + cols  # broadcasts to (npairs, nb, nk)
         w_np = np.where(ib_np == jk_np, 0.5, 1.0)
-
-        classes.append(
-            PairClass(
-                ub=ub,
-                uk=uk,
-                lb=lb,
-                lk=lk,
-                ib=torch.as_tensor(ib_np, dtype=torch.long, device=dev),
-                jk=torch.as_tensor(jk_np, dtype=torch.long, device=dev),
-                idx=torch.as_tensor(idx, dtype=torch.long, device=dev),
-                weight=torch.as_tensor(w_np, dtype=dtype, device=dev),
-            )
-        )
 
         # Fold into canonical l_first >= l_second group: when lb < lk, swap
         # shell centers and transpose the (2*lb+1, 2*lk+1) block axes in idx_g
@@ -453,35 +421,9 @@ def prepare(
     return PairPlan(
         nao=nao,
         unique_angular=unique_angular,
-        atom=atom,
-        orbitals_to_atom=orbitals_to_atom,
-        classes=tuple(classes),
         groups=tuple(groups),
         comp_axes=comp_axes,
     )
-
-
-def _resolve_plan(
-    ihelp: IndexHelper | None,
-    dev: torch.device,
-    plan: PairPlan | None,
-) -> PairPlan:
-    if plan is not None:
-        return plan
-
-    if ihelp is None:
-        raise ValueError(
-            "A prepared pair plan or an IndexHelper is required to assemble "
-            "integrals."
-        )
-
-    if torch.compiler.is_compiling():
-        raise RuntimeError(
-            "The pair plan cannot be built inside `torch.compile`. Create it "
-            "with `prepare(ihelp, device)` and pass it as `plan`."
-        )
-
-    return prepare(ihelp, dev)
 
 
 def _normalized(
@@ -514,419 +456,3 @@ def _normalized(
         eps = torch.finfo(a.dtype).eps
         out.append(c * torch.clamp(s[0, 0, 0], min=eps).rsqrt())
     return out
-
-
-def _mirror(
-    idx: list[Tensor],
-    val: list[Tensor],
-    ncomp: int,
-    nao: int,
-    like: Tensor,
-) -> Tensor:
-    """
-    Scatter the lower-triangular shell blocks into an ``(ncomp, nao, nao)``
-    matrix (dtype and device of ``like``) and add its transpose.
-    """
-    flat = torch.zeros(ncomp, nao * nao, dtype=like.dtype, device=like.device)
-    if idx:
-        # A single out-of-place scatter; every AO pair occurs at most once,
-        # so no accumulation is needed and the backward is a gather.
-        flat = flat.index_copy(1, torch.cat(idx), torch.cat(val, dim=1))
-
-    tri = flat.reshape(ncomp, nao, nao)
-    return tri + tri.transpose(-1, -2)
-
-
-def assemble_matrix(
-    kernel: Kernel1D,
-    ihelp: IndexHelper | None,
-    alphas: Sequence[Tensor],
-    coeffs: Sequence[Tensor],
-    positions: Tensor,
-    components: tuple[tuple[int, int, int], ...] | None = None,
-    origin: Tensor | None = None,
-    screening_threshold: float | None = None,
-    chunk_size: int | None = None,
-    checkpoint: bool = False,
-    pairs: Sequence[Tensor] | None = None,
-    plan: PairPlan | None = None,
-) -> Tensor:
-    """
-    Assemble the full AO integral matrix of one molecule. Every shell is
-    normalized to exactly unit self-overlap.
-
-    Parameters
-    ----------
-    kernel : Kernel1D
-        ``compute_1d``-contract kernel (OS supports ``emax > 0``).
-    ihelp : IndexHelper | None
-        Index helper of the (unbatched) molecule. May be omitted when a
-        prepared ``plan`` is supplied.
-    alphas, coeffs : Sequence[Tensor]
-        Per-unique-shell exponents and coefficients (``Basis.expand``).
-    positions : Tensor
-        Cartesian coordinates, shape ``(nat, 3)``.
-    components : tuple of (int, int, int) | None
-        Per-axis multipole orders of each output component. ``None`` gives
-        the overlap (single component, no ``sij``-free shortcut).
-    origin : Tensor | None
-        Multipole origin (default: Cartesian origin).
-    screening_threshold : float | None
-        Drop shell pairs on different atoms whose rigorous upper bound on the
-        largest element of the block (:func:`_bounds`) is below this value for
-        the overlap, dipole and quadrupole alike (:func:`_screen`), i.e., every
-        dropped element is smaller than the threshold in absolute value. Pairs on the same atom are always kept. The mask is computed
-        from detached positions, so autograd is unaffected (dropped blocks get
-        no gradient). ``None`` (default) computes every pair. The mask has a
-        data-dependent size: it works eagerly and under ``jacrev``/``jacfwd``,
-        but not under ``vmap`` or ``torch.compile``; use ``pairs`` there.
-    chunk_size : int | None
-        Maximum number of shell pairs of one class evaluated at once, to
-        bound the size of the intermediate tensors. ``None``: no chunking.
-    checkpoint : bool
-        Recompute the intermediate tensors of every chunk in the backward pass
-        (``torch.utils.checkpoint``) instead of storing them: less memory for
-        about one extra forward evaluation. Only affects autograd.
-    pairs : Sequence[Tensor] | None
-        Shell pairs to compute, one index tensor per pair class, as returned
-        by :func:`select_pairs` (excludes ``screening_threshold``). The
-        indices are constants, so everything is static and the function works
-        under ``vmap`` and ``torch.compile`` as well. The error bound of the
-        screening only holds for the geometries the selection was made for.
-    plan : PairPlan | None
-        Structural plan of `ihelp` from :func:`prepare`. Built on the fly if
-        not given (not possible inside ``torch.compile``).
-
-    Returns
-    -------
-    Tensor
-        Shape ``(ncomp, nao, nao)``; ``ncomp = 1`` for the overlap.
-    """
-    dev, dt = positions.device, positions.dtype
-
-    plan = _resolve_plan(ihelp, dev, plan)
-    nao, atom = plan.nao, plan.atom
-    if components is None:
-        components = OVERLAP_COMPONENTS
-    ncomp = len(components)
-
-    coeffs = _normalized(kernel, plan, alphas, coeffs)
-
-    if pairs is not None:
-        if screening_threshold is not None:
-            raise ValueError(
-                "Pass either `screening_threshold` or `pairs`, not both."
-            )
-        if len(pairs) != len(plan.classes):
-            raise ValueError(
-                f"Expected {len(plan.classes)} pair selections (one per "
-                f"class), got {len(pairs)}."
-            )
-    if (
-        pairs is None
-        and screening_threshold is not None
-        and torch.compiler.is_compiling()
-    ):
-        raise RuntimeError(
-            "`screening_threshold` selects pairs depending on the data, which "
-            "`torch.compile` cannot trace. Select the pairs eagerly with "
-            "`select_pairs` and pass them as `pairs`."
-        )
-
-    all_idx: list[Tensor] = []
-    all_val: list[Tensor] = []
-
-    for k, cl in enumerate(plan.classes):
-        ub, uk, lb, lk = cl.ub, cl.uk, cl.lb, cl.lk
-        keep: Tensor | None = None
-
-        if pairs is not None:
-            keep = pairs[k]
-        elif screening_threshold is not None:
-            keep = _screen(
-                torch.arange(cl.ib.numel(), device=dev),
-                cl.ib,
-                cl.jk,
-                atom,
-                positions.detach(),
-                alphas[ub].detach(),
-                alphas[uk].detach(),
-                coeffs[ub].detach(),
-                coeffs[uk].detach(),
-                (lb, lk),
-                screening_threshold,
-                None if origin is None else origin.detach(),
-            )
-
-        selections: list[Tensor | slice]
-        if keep is None and chunk_size is None:
-            # all pairs in one go: views instead of identity gathers
-            selections = [slice(None)]
-        else:
-            if keep is None:
-                keep = torch.arange(cl.ib.numel(), device=dev)
-            step = keep.numel() if chunk_size is None else int(chunk_size)
-            step = max(step, 1)
-            selections = [
-                keep[start : start + step]
-                for start in range(0, keep.numel(), step)
-            ]
-
-        for sel in selections:
-            ib, jk = cl.ib[sel], cl.jk[sel]
-
-            pos_a = positions[atom[ib]]
-            vec = positions[atom[jk]] - pos_a  # B - A
-
-            args = (
-                vec,
-                pos_a,
-                alphas[ub],
-                alphas[uk],
-                coeffs[ub],
-                coeffs[uk],
-            )
-
-            def _blocks(vec, pos_a, a_b, a_k, c_b, c_k, lb=lb, lk=lk):
-                return assemble_multipole_1d(
-                    kernel,
-                    (lb, lk),
-                    (a_b, a_k),
-                    (c_b, c_k),
-                    vec,
-                    pos_a,
-                    components,
-                    origin,
-                )
-
-            if checkpoint and torch.is_grad_enabled():
-                # pylint: disable=import-outside-toplevel
-                from torch.utils.checkpoint import checkpoint as _ckpt
-
-                blocks = _ckpt(_blocks, *args, use_reentrant=False)
-            else:
-                blocks = _blocks(*args)
-
-            # same-shell blocks are complete: halve them for the symmetrization
-            blocks = blocks * cl.weight[sel].to(dt)[:, None, None, None]
-
-            all_idx.append(cl.idx[sel].reshape(-1))
-            all_val.append(blocks.permute(1, 0, 2, 3).reshape(ncomp, -1))
-
-    return _mirror(all_idx, all_val, ncomp, nao, positions)
-
-
-_SCREEN_ORDERS = (0, 1, 2)
-"""
-Multipole orders (overlap, dipole, quadrupole) that share one screening mask.
-"""
-
-
-_SPH_NORM = tuple(float(np.abs(t).sum(-1).max()) for t in TRAFO)
-"""Largest absolute row sum of the Cartesian-to-spherical transform of each l."""
-
-
-def _bounds(
-    pa: Tensor,
-    pb: Tensor,
-    alpha_a: Tensor,
-    alpha_b: Tensor,
-    coeff_a: Tensor,
-    coeff_b: Tensor,
-    angular: tuple[int, int],
-    orders: Sequence[int],
-    origin: Tensor | None,
-) -> Tensor:
-    r"""
-    Rigorous upper bounds on the largest absolute element of the spherical
-    integral block of each shell pair of one class (centers ``pa`` and ``pb``
-    of shape ``(npairs, 3)``), for every multipole order ``e`` in ``orders``,
-    as a tensor of shape ``(len(orders), npairs)``. The quantities that do not
-    depend on the order are computed only once.
-
-    For a Cartesian monomial of the pair with total degrees ``(la, lb, e)``
-    about the centers :math:`A`, :math:`B` and the multipole origin :math:`C`,
-    :math:`|\prod (x-X)^n| \le |r-A|^{l_a} |r-B|^{l_b} |r-C|^e`, and
-    :math:`|r-X| \le \rho + |P-X|` with :math:`\rho = |r-P|` of the product
-    Gaussian center :math:`P`. With
-    :math:`\int \rho^k e^{-p\rho^2} d^3r = 2\pi\Gamma(\frac{k+3}{2})
-    p^{-(k+3)/2}`, the primitive pair is bounded by
-
-    .. math::
-
-        |c_i c_j| e^{-\mu R^2} \sum_{a,b,c} \binom{l_a}{a}
-        \binom{l_b}{b} \binom{e}{c} |PA|^a |PB|^b |PC|^c
-        \, 2\pi \Gamma(\tfrac{n+3}{2}) p^{-(n+3)/2},
-
-    with :math:`n = (l_a - a) + (l_b - b) + (e - c)`, :math:`|PA| = bR/p`,
-    :math:`|PB| = aR/p` and :math:`|PC| \le \max(|AC|, |BC|)`. The sum over
-    all primitive pairs is multiplied by the largest absolute row sums of the
-    two spherical transforms. With ``e = 0`` this is the overlap.
-    """
-    la, lb = angular
-    a, b = alpha_a[:, None], alpha_b[None, :]
-    p = a + b
-    cc = (coeff_a[:, None] * coeff_b[None, :]).abs()
-    mu = a * b / p
-    sph = _SPH_NORM[la] * _SPH_NORM[lb] * (1.0 + 1e-10)  # rounding margin
-
-    c = torch.zeros(3, dtype=pa.dtype, device=pa.device)
-    if origin is not None:
-        c = origin.to(pa.dtype).reshape(-1, 3)[0]
-
-    r = (pb - pa).norm(dim=-1)[:, None, None]
-    xc = torch.maximum((pa - c).norm(dim=-1), (pb - c).norm(dim=-1))
-    xc = xc[:, None, None]
-    xa, xb = b / p * r, a / p * r
-
-    # everything but the polynomial is independent of the order
-    prefactor = cc * torch.exp(-mu * r * r)
-    emax = max(orders)
-    mom = [
-        2.0 * pi * gamma((n + 3) / 2) * p ** (-(n + 3) / 2)
-        for n in range(la + lb + emax + 1)
-    ]
-    xa_pow = [xa**i for i in range(la + 1)]
-    xb_pow = [xb**j for j in range(lb + 1)]
-    xc_pow = [xc**k for k in range(emax + 1)]
-
-    bounds = []
-    for e in orders:
-        poly = 0.0
-        for i in range(la + 1):
-            for j in range(lb + 1):
-                for k in range(e + 1):
-                    n = (la - i) + (lb - j) + (e - k)
-                    poly = poly + (
-                        comb(la, i)
-                        * comb(lb, j)
-                        * comb(e, k)
-                        * xa_pow[i]
-                        * xb_pow[j]
-                        * xc_pow[k]
-                        * mom[n]
-                    )
-        bounds.append((prefactor * poly).sum((-2, -1)) * sph)
-
-    return torch.stack(bounds)
-
-
-def _screen(
-    cls: Tensor,
-    bra: Tensor,
-    ket: Tensor,
-    atom: Tensor,
-    positions: Tensor,
-    alpha_a: Tensor,
-    alpha_b: Tensor,
-    coeff_a: Tensor,
-    coeff_b: Tensor,
-    angular: tuple[int, int],
-    threshold: float,
-    origin: Tensor | None = None,
-) -> Tensor:
-    """
-    Indices (into ``bra``/``ket``) of the pairs of one class to keep: those
-    on the same atom and those for which the :func:`_bounds` of *any* multipole
-    order in :data:`_SCREEN_ORDERS` exceeds ``threshold``.
-
-    The mask is the same for the overlap, dipole and quadrupole. Dropping a
-    pair from the overlap but not from the dipole would leave an error of up
-    to ``|R| * threshold`` (``|R|^2`` for the quadrupole) once the multipoles
-    are shifted from the gauge origin to the atoms, which grows with the
-    distance of the molecule from the origin.
-    """
-    kept = []
-    for start in range(0, cls.numel(), _SCREEN_CHUNK):
-        sel = cls[start : start + _SCREEN_CHUNK]
-        pa, pb = positions[atom[bra[sel]]], positions[atom[ket[sel]]]
-        keep = (pb == pa).all(-1)
-        bound = _bounds(
-            pa,
-            pb,
-            alpha_a,
-            alpha_b,
-            coeff_a,
-            coeff_b,
-            angular,
-            _SCREEN_ORDERS,
-            origin,
-        )
-        keep = keep | (bound > threshold).any(0)
-        kept.append(sel[keep])
-
-    return torch.cat(kept) if kept else cls[:0]
-
-
-def select_pairs(
-    kernel: Kernel1D,
-    ihelp: IndexHelper | None,
-    alphas: Sequence[Tensor],
-    coeffs: Sequence[Tensor],
-    positions: Tensor,
-    threshold: float,
-    origin: Tensor | None = None,
-    plan: PairPlan | None = None,
-) -> tuple[Tensor, ...]:
-    """
-    Shell pairs to compute for the given geometries, for the ``pairs``
-    argument of :func:`assemble_matrix`: one index tensor per pair class.
-
-    The selection is made eagerly (the number of pairs depends on the data)
-    with the shared bound of :func:`_screen`, so it is valid for the overlap,
-    dipole and quadrupole. It is the union over all geometries in
-    ``positions``, which keeps the error bound for every one of them (a pair
-    that is kept although it is not needed is exact).
-
-    Parameters
-    ----------
-    kernel : Kernel1D
-        ``compute_1d``-contract kernel (normalizes the shells).
-    ihelp : IndexHelper | None
-        Index helper of the (unbatched) molecule. May be omitted when a
-        prepared ``plan`` is supplied.
-    alphas, coeffs : Sequence[Tensor]
-        Per-unique-shell exponents and coefficients (``Basis.expand``).
-    positions : Tensor
-        Cartesian coordinates, shape ``(nat, 3)`` or ``(nbatch, nat, 3)``.
-    threshold : float
-        Drop pairs whose bound is below this value.
-    origin : Tensor | None
-        Multipole origin (default: Cartesian origin).
-    plan : PairPlan | None
-        Structural plan of `ihelp` from :func:`prepare`. Built on the fly if
-        not given.
-
-    Returns
-    -------
-    tuple[Tensor, ...]
-        Indices of the kept pairs of each class.
-    """
-    dev = positions.device
-    plan = _resolve_plan(ihelp, dev, plan)
-    coeffs = [c.detach() for c in _normalized(kernel, plan, alphas, coeffs)]
-    geometries = positions.detach().reshape(-1, *positions.shape[-2:])
-    org = None if origin is None else origin.detach()
-
-    out = []
-    for cl in plan.classes:
-        every = torch.arange(cl.ib.numel(), device=dev)
-        kept = [
-            _screen(
-                every,
-                cl.ib,
-                cl.jk,
-                plan.atom,
-                pos,
-                alphas[cl.ub].detach(),
-                alphas[cl.uk].detach(),
-                coeffs[cl.ub],
-                coeffs[cl.uk],
-                (cl.lb, cl.lk),
-                threshold,
-                org,
-            )
-            for pos in geometries
-        ]
-        out.append(torch.unique(torch.cat(kept)))
-    return tuple(out)

@@ -46,16 +46,14 @@ from tad_mctc import Structure
 from dxtb import GFN1_XTB as par
 from dxtb import IndexHelper
 from dxtb._src.exlibs.available import has_libcint
-from dxtb._src.integral.driver.pytorch.impls.kernels import (
-    ALGORITHMS,
-    get_kernel,
-)
+from dxtb._src.integral.driver.pytorch import build_dipole, build_quadrupole
+from dxtb._src.integral.driver.pytorch.impls.kernels import ALGORITHMS
 from dxtb._src.typing import DD
 from dxtb.integrals.wrappers import overlap
 from dxtb.labels import INTDRIVER_LIBCINT, INTDRIVER_PYTORCH
 
 from ..conftest import DEVICE
-from ..utils import make_basis
+from ..utils import make_basis, pytorch_setup
 from .samples import samples
 
 try:
@@ -227,34 +225,26 @@ def test_os_multipoles_match_pyscf(
     ``int1e_rr`` with the common origin at (0, 0, 0): independent of dxtb's
     libcint wrapper.
     """
-    # pylint: disable=import-outside-toplevel
-    from dxtb._src.integral.driver.pytorch.impls.pairs import assemble_matrix
-    from dxtb._src.integral.driver.pytorch.impls.pipeline import (
-        DIPOLE_COMPONENTS,
-        QUADRUPOLE_COMPONENTS,
-    )
-
     dd: DD = {"dtype": torch.double, "device": DEVICE}
     sample = samples[name]
     numbers = sample["numbers"].to(DEVICE)
     positions = sample["positions"].to(**dd)
 
     ihelp = IndexHelper.from_numbers(numbers, par)
-    expansion = make_basis(numbers, par, ihelp, **dd).expand()
-    comps = DIPOLE_COMPONENTS if kind == "dipole" else QUADRUPOLE_COMPONENTS
-    mine = assemble_matrix(
-        get_kernel(algorithm),
-        ihelp,
-        expansion.alphas,
-        expansion.coeffs,
-        positions,
-        comps,
+    setup = pytorch_setup(
+        make_basis(numbers, par, ihelp, **dd), algorithm=algorithm
     )
+    if kind == "dipole":
+        mine = build_dipole(setup, positions)
+        ncomp = 3
+    else:
+        mine = build_quadrupole(setup, positions)
+        ncomp = 9
 
     mol = _build_pyscf_mol(numbers, positions)
     with mol.with_common_orig((0.0, 0.0, 0.0)):
         ref = mol.intor(
-            "int1e_r" if kind == "dipole" else "int1e_rr", comp=len(comps)
+            "int1e_r" if kind == "dipole" else "int1e_rr", comp=ncomp
         )
     ref = torch.from_numpy(ref).to(**dd)
 

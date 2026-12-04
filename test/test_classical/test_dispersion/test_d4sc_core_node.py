@@ -28,15 +28,14 @@ from torch.utils import _pytree
 from dxtb import GFN2_XTB, ParamModule
 from dxtb._src.calculators.model import Model
 from dxtb._src.components.interactions.dispersion.d4sc import (
-    DispersionD4SCSetup,
     DispersionD4SC,
+    DispersionD4SCSetup,
     build_d4sc_cache,
     new_d4sc,
     setup_d4sc,
 )
 from dxtb._src.typing import Tensor
 from dxtb.config import Config
-
 from tad_dftd import D4Model
 
 from ...utils import scf_options, system_interaction_caches
@@ -67,7 +66,7 @@ def _model() -> Model:
 
 
 def _setup_tensors(setup: DispersionD4SCSetup) -> list[Tensor]:
-    return [
+    tensors = [
         setup.numbers,
         *setup.param.values(),
         setup.rc6,
@@ -75,6 +74,18 @@ def _setup_tensors(setup: DispersionD4SCSetup) -> list[Tensor]:
         setup.r4r2,
         setup.pair_weight,
     ]
+    if setup.tables is not None:
+        tensors.extend(
+            [
+                setup.tables.ngw,
+                setup.tables.refcn,
+                setup.tables.valid_ref,
+                setup.tables.zeff_i,
+                setup.tables.gi,
+                setup.tables.qref_eff,
+            ]
+        )
+    return tensors
 
 
 def test_setup_roundtrip_has_complete_dynamic_tensor_leaves() -> None:
@@ -91,6 +102,7 @@ def test_setup_roundtrip_has_complete_dynamic_tensor_leaves() -> None:
         "rcov",
         "r4r2",
         "pair_weight",
+        "tables",
     ]
 
     leaves, spec = _pytree.tree_flatten(setup)
@@ -162,7 +174,6 @@ def test_system_owns_core_node_and_core_builder_matches_legacy() -> None:
     core_data = build_d4sc_cache(setup, positions)
     torch.testing.assert_close(core_data.cn, legacy_data.cn)
     torch.testing.assert_close(core_data.dispmat, legacy_data.dispmat)
-    torch.testing.assert_close(core_data.rc6, legacy_data.rc6)
     q = torch.tensor([0.1, -0.1], **DD)
     d4sc = system.term(DispersionD4SC).component
     torch.testing.assert_close(
@@ -250,9 +261,7 @@ def test_independent_systems_and_alternate_d4sc_setup_authority() -> None:
     class CustomD4SC(DispersionD4SC):
         pass
 
-    subclass = CustomD4SC(param=alternate.param, model=alternate.model).to(
-        **DD
-    )
+    subclass = CustomD4SC(param=alternate.param, model=alternate.model).to(**DD)
     sub_system = Model(
         par=model_a.par,
         config=Config.create(exclude=("es2", "es3", "aes2", "d4sc")),

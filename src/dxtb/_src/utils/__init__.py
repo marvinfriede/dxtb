@@ -21,7 +21,6 @@ Utility
 Collection of utility functions.
 """
 
-from .math import *
 from .misc import *
 from .scattergather import *
 from .tensors import *

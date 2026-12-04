@@ -46,7 +46,6 @@ class Config:
     method: int = defaults.METHOD
     grad: bool = False
     max_element: int = defaults.MAX_ELEMENT
-    anomaly: bool = False
     ints: ConfigIntegrals = field(default_factory=ConfigIntegrals)
     scf: ConfigSCF = field(default_factory=ConfigSCF)
 
@@ -67,11 +66,9 @@ class Config:
         exclude: str | list[str] | tuple[str, ...] = defaults.EXCLUDE,
         method: str | int = defaults.METHOD,
         grad: bool = False,
-        int_cutoff: float = defaults.INTCUTOFF,
         int_driver: str | int = defaults.INTDRIVER,
         int_level: int = defaults.INTLEVEL,
         int_algorithm: str | None = None,
-        anomaly: bool = False,
         max_element: int = defaults.MAX_ELEMENT,
         **scf_kwargs: Any,
     ) -> Self:
@@ -98,7 +95,6 @@ class Config:
 
         ints = ConfigIntegrals.create(
             level=int_level,
-            cutoff=int_cutoff,
             driver=int_driver,
             algorithm=int_algorithm,
         )
@@ -108,7 +104,6 @@ class Config:
             method=method,
             grad=grad,
             max_element=max_element,
-            anomaly=anomaly,
             ints=ints,
             scf=ConfigSCF.create(method=method, **scf_kwargs),
         )
@@ -121,11 +116,9 @@ class Config:
             exclude=args.exclude,
             method=args.method,
             grad=args.grad,
-            int_cutoff=args.int_cutoff,
             int_driver=args.int_driver,
             int_level=args.int_level,
             int_algorithm=getattr(args, "int_algorithm", None),
-            anomaly=args.detect_anomaly,
             maxiter=args.maxiter,
             mixer=getattr(args, "mixer", "broyden"),
             variable=getattr(args, "variable", None),

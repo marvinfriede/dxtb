@@ -58,8 +58,6 @@ __all__ = [
     "ANGULAR_LABELS",
     "H0Setup",
     "PAD",
-    "build_eht_hcore",
-    "build_hcore",
     "get_method",
     "setup_refocc",
 ]
@@ -86,9 +84,6 @@ class H0Setup(Node):
 
     numbers: Tensor = child(keep_dtype=True)
     """Atomic numbers of the atoms in the system (shape: ``(..., nat)``)."""
-
-    unique: Tensor = child(keep_dtype=True)
-    """Unique species of the system (shape: ``(nunique,)``)."""
 
     ihelp: IndexHelper = child(keep_dtype=True)
     """Helper class for indexing between species, atoms, shells, and orbitals."""
@@ -137,12 +132,33 @@ class H0Setup(Node):
         positions: Tensor,
         overlap: Tensor | None,
         charge: Tensor | float | int | None = None,
-        *,
-        ihelp: IndexHelper | None = None,
     ) -> Tensor:
         r"""
-        Build the extended-Hueckel core Hamiltonian (see
-        :func:`build_eht_hcore`).
+        Build the shared GFN1/GFN2 extended-Hueckel (EHT) core Hamiltonian
+        :math:`H^0`.
+
+        Implements Eqs. 23, 24, 28, and 29 of the GFN1-xTB paper (S. Grimme,
+        C. Bannwarth, P. Shushkov, *J. Chem. Theory Comput.* 2017, 13,
+        1989-2009), with the linear coordination-number self-energy shift
+        adapted to match the GFN2-xTB / ``tblite`` convention:
+
+        .. math::
+
+            H_{\mu\mu} &= h_A^l - k_{\mathrm{CN}, l} \, \mathrm{CN}_A \\
+            \Pi(R_{AB}, l, l') &=
+                \left(1 + k_{\mathrm{poly}, A}^l
+                \sqrt{\frac{R_{AB}}{R_{\mathrm{cov}, A} + R_{\mathrm{cov}, B}}}\right)
+                \left(1 + k_{\mathrm{poly}, B}^{l'}
+                \sqrt{\frac{R_{AB}}{R_{\mathrm{cov}, A} + R_{\mathrm{cov}, B}}}\right) \\
+            X(\mathrm{EN}_A, \mathrm{EN}_B) &=
+                1 + k_{\mathrm{EN}} (\mathrm{EN}_A - \mathrm{EN}_B)^2 \\
+            H_{\mu\nu}^{\mathrm{EHT}} &=
+                \frac{1}{2} K_{AB}^{ll'} S_{\mu\nu}
+                \left(H_{\mu\mu} + H_{\nu\nu}\right) \Pi(R_{AB}, l, l')
+                \quad (\mu \in A_l,\; \nu \in B_{l'},\; A \neq B)
+
+        On-site blocks (:math:`A = B`) omit the distance/pair scaling factors
+        :math:`\Pi` and :math:`K_{AB}^{ll'}`.
 
         Parameters
         ----------
@@ -155,8 +171,6 @@ class H0Setup(Node):
         charge : Tensor | float | int | None, optional
             Total molecular charge. Not used by the extended-Hueckel
             Hamiltonian. Defaults to ``None``.
-        ihelp : IndexHelper | None, optional
-            Optional explicit index helper overriding ``setup.ihelp``.
 
         Returns
         -------
@@ -164,7 +178,102 @@ class H0Setup(Node):
             Symmetric core Hamiltonian of shape ``(..., nao, nao)`` in
             Hartree.
         """
-        return build_eht_hcore(self, positions, overlap, ihelp=ihelp)
+        _ = charge
+        ihelp = self.ihelp
+
+        # masks
+        atom_mask = real_pairs(self.numbers, mask_diagonal=True)
+        shell_mask = real_pairs(
+            ihelp.spread_atom_to_shell(self.numbers), mask_diagonal=False
+        )
+        shell_diagonal = ihelp.spread_atom_to_shell(atom_mask, dim=(-2, -1))
+        zero = torch.tensor(0.0, device=positions.device, dtype=positions.dtype)
+
+        # ----------------
+        # Eq.29: H_(mu,mu)
+        # ----------------
+        if self.cn is None:
+            cn = torch.zeros_like(
+                self.numbers, device=positions.device, dtype=positions.dtype
+            )
+        elif isinstance(self.cn, CNModel):
+            cn = self.cn(Structure(numbers=self.numbers, positions=positions))
+        else:
+            cn = self.cn(self.numbers, positions)
+
+        kcn = ihelp.spread_ushell_to_shell(self.kcn)
+
+        # formula differs from paper to be consistent with GFN2 -> "kcn" adapted
+        selfenergy = ihelp.spread_ushell_to_shell(
+            self.selfenergy
+        ) - kcn * ihelp.spread_atom_to_shell(cn)
+
+        # ----------------------
+        # Eq.24: PI(R_AB, l, l')
+        # ----------------------
+        distances = storch.cdist(positions, positions, p=2)
+        rad = ihelp.spread_uspecies_to_atom(self.rad)
+
+        rr = storch.safe_divide(
+            distances, rad.unsqueeze(-1) + rad.unsqueeze(-2)
+        )
+        rr_shell = ihelp.spread_atom_to_shell(
+            torch.where(atom_mask, storch.safe_sqrt(rr), zero), (-2, -1)
+        )
+
+        shpoly = ihelp.spread_ushell_to_shell(self.shpoly)
+        var_pi = (1.0 + shpoly.unsqueeze(-1) * rr_shell) * (
+            1.0 + shpoly.unsqueeze(-2) * rr_shell
+        )
+
+        # --------------------
+        # Eq.28: X(EN_A, EN_B)
+        # --------------------
+        en = ihelp.spread_uspecies_to_shell(self.en)
+        var_x = torch.where(
+            shell_diagonal,
+            1.0
+            + self.enscale
+            * torch.pow(en.unsqueeze(-1) - en.unsqueeze(-2), 2.0),
+            zero,
+        )
+
+        # --------------------
+        # Eq.23: K_{AB}^{l,l'}
+        # --------------------
+        kpair = ihelp.spread_uspecies_to_shell(self.kpair, dim=(-2, -1))
+        hscale = ihelp.spread_ushell_to_shell(self.hscale, dim=(-2, -1))
+        valence = ihelp.spread_ushell_to_shell(self.valence)
+
+        var_k = torch.where(
+            valence.unsqueeze(-1) * valence.unsqueeze(-2),
+            hscale * kpair * var_x,
+            hscale,
+        )
+
+        # ------------
+        # Eq.23: H_EHT
+        # ------------
+        var_h = torch.where(
+            shell_mask,
+            0.5 * (selfenergy.unsqueeze(-1) + selfenergy.unsqueeze(-2)),
+            zero,
+        )
+
+        hcore = ihelp.spread_shell_to_orbital(
+            torch.where(
+                shell_diagonal,
+                var_pi * var_k * var_h,  # scale only off-diagonals
+                var_h,
+            ),
+            dim=(-2, -1),
+        )
+
+        if overlap is not None:
+            hcore = hcore * overlap
+
+        # force symmetry to avoid problems through numerical errors
+        return symmetrize(hcore, force=True)
 
 
 def setup_refocc(
@@ -193,18 +302,10 @@ def setup_refocc(
     Tensor
         Unique-shell reference occupation numbers of shape ``(nushell,)``.
     """
-    if not isinstance(par, ParamModule):
-        raise TypeError(
-            "The parametrization must be a ParamModule instance, got "
-            f"{type(par).__name__}."
-        )
-    target_device = (
-        numbers.device if device is None else normalize_device(device)
-    )
-    if numbers.device != target_device:
-        raise ValueError("All input tensors must be on the same device")
     dd: DD = {
-        "device": target_device,
+        "device": (
+            numbers.device if device is None else normalize_device(device)
+        ),
         "dtype": par.dtype if dtype is None else dtype,
     }
     unique = torch.unique(numbers)
@@ -213,7 +314,7 @@ def setup_refocc(
 
 def get_method(par: ParamModule) -> str:
     """
-    Obtain the xTB method of a parametrization.
+    Obtain the normalized xTB method identifier of a parametrization.
 
     Parameters
     ----------
@@ -223,14 +324,14 @@ def get_method(par: ParamModule) -> str:
     Returns
     -------
     str
-        Method identifier (``"gfn0"``, ``"gfn1"``, or ``"gfn2"``).
+        Normalized method identifier (e.g., ``"gfn0"``, ``"gfn1"``, ``"gfn2"``).
 
     Raises
     ------
     TypeError
-        `par` is not a :class:`~dxtb._src.param.ParamModule`.
+        ``par`` is not a :class:`~dxtb._src.param.ParamModule`.
     ValueError
-        The parametrization has no or an unsupported method name.
+        The parametrization does not specify a method name.
     """
     if not isinstance(par, ParamModule):
         raise TypeError(
@@ -240,28 +341,26 @@ def get_method(par: ParamModule) -> str:
     if par.is_none("meta.name"):
         raise ValueError("The parametrization must specify a method name.")
     assert par.meta is not None and par.meta.name is not None
-    name = par.meta.name.casefold().replace("-xtb", "")
-    if name not in ("gfn0", "gfn1", "gfn2"):
-        raise ValueError(f"Unsupported Hamiltonian type: {par.meta.name}")
-    return name
+    return par.meta.name.casefold().removesuffix("-xtb")
 
 
 def _validate_h0_inputs(
-    method: str,
+    method: str | None,
     numbers: Tensor,
     par: ParamModule,
     ihelp: IndexHelper,
     *,
     device: torch.device | None = None,
     dtype: torch.dtype | None = None,
-) -> DD:
-    """Validate the H0 setup inputs of `method` and resolve the target dd."""
+) -> tuple[DD, str]:
+    """Validate H0 setup inputs once at the setup boundary and resolve ``(dd, method)``."""
     target_device = (
         numbers.device if device is None else normalize_device(device)
     )
     if numbers.device != target_device or ihelp.device != target_device:
         raise ValueError("All input tensors must be on the same device")
-    if get_method(par) != method:
+    actual = get_method(par)
+    if method is not None and actual != method:
         raise ValueError(
             f"Expected {method.upper()}-xTB parametrization, "
             f"got {par.meta.name}."  # type: ignore[union-attr]
@@ -269,10 +368,11 @@ def _validate_h0_inputs(
     if par.is_none("hamiltonian"):
         raise RuntimeError("Parametrization does not specify Hamiltonian.")
     assert target_device is not None
-    return {
+    dd: DD = {
         "device": target_device,
         "dtype": par.dtype if dtype is None else dtype,
     }
+    return dd, actual
 
 
 def _shell_pair_param(
@@ -295,7 +395,7 @@ def _gather_common_h0(
     *,
     dd: DD,
     element_pad: int = PAD,
-) -> dict[str, Tensor]:
+) -> tuple[dict[str, Tensor], Tensor]:
     """Gather element and pair H0 tables shared across GFN0/GFN1/GFN2."""
     unique = torch.unique(numbers)
 
@@ -326,202 +426,17 @@ def _gather_common_h0(
     kpair = par.get_pair_param([int(num) for num in unique]).to(**dd)
 
     # unit conversion (dxtb keeps H0 in Hartree; parameter tables are in eV)
-    return {
-        "numbers": numbers.clone(),
-        "unique": unique.clone(),
-        "rad": rad,
-        "en": en.clone(),
-        "enscale": enscale,
-        "valence": valence.clone(),
-        "kcn": kcn * EV2AU,
-        "selfenergy": selfenergy * EV2AU,
-        "shpoly": shpoly.clone(),
-        "kpair": kpair,
-    }
-
-
-def build_eht_hcore(
-    setup: H0Setup,
-    positions: Tensor,
-    overlap: Tensor | None = None,
-    *,
-    ihelp: IndexHelper | None = None,
-) -> Tensor:
-    r"""
-    Build the shared GFN1/GFN2 extended-Hueckel (EHT) core Hamiltonian
-    :math:`H^0`.
-
-    Implements Eqs. 23, 24, 28, and 29 of the GFN1-xTB paper (S. Grimme,
-    C. Bannwarth, P. Shushkov, *J. Chem. Theory Comput.* 2017, 13, 1989-2009),
-    with the linear coordination-number self-energy shift adapted to match the
-    GFN2-xTB / ``tblite`` convention:
-
-    .. math::
-
-        H_{\mu\mu} &= h_A^l - k_{\mathrm{CN}, l} \, \mathrm{CN}_A \\
-        \Pi(R_{AB}, l, l') &=
-            \left(1 + k_{\mathrm{poly}, A}^l
-            \sqrt{\frac{R_{AB}}{R_{\mathrm{cov}, A} + R_{\mathrm{cov}, B}}}\right)
-            \left(1 + k_{\mathrm{poly}, B}^{l'}
-            \sqrt{\frac{R_{AB}}{R_{\mathrm{cov}, A} + R_{\mathrm{cov}, B}}}\right) \\
-        X(\mathrm{EN}_A, \mathrm{EN}_B) &=
-            1 + k_{\mathrm{EN}} (\mathrm{EN}_A - \mathrm{EN}_B)^2 \\
-        H_{\mu\nu}^{\mathrm{EHT}} &=
-            \frac{1}{2} K_{AB}^{ll'} S_{\mu\nu}
-            \left(H_{\mu\mu} + H_{\nu\nu}\right) \Pi(R_{AB}, l, l')
-            \quad (\mu \in A_l,\; \nu \in B_{l'},\; A \neq B)
-
-    On-site blocks (:math:`A = B`) omit the distance/pair scaling factors
-    :math:`\Pi` and :math:`K_{AB}^{ll'}`.
-
-    Parameters
-    ----------
-    setup : H0Setup
-        Composition-dependent GFN1 or GFN2 H0 setup data.
-    positions : Tensor
-        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-    overlap : Tensor | None, optional
-        AO overlap matrix of shape ``(..., nao, nao)``. If ``None``, returns
-        the pre-overlap core Hamiltonian factors without multiplying by
-        :math:`S_{\mu\nu}`. Defaults to ``None``.
-    ihelp : IndexHelper | None, optional
-        Optional explicit index helper overriding ``setup.ihelp``.
-
-    Returns
-    -------
-    Tensor
-        Symmetric core Hamiltonian of shape ``(..., nao, nao)`` in Hartree.
-    """
-    ihelp = setup.ihelp if ihelp is None else ihelp
-
-    # masks
-    atom_mask = real_pairs(setup.numbers, mask_diagonal=True)
-    shell_mask = real_pairs(
-        ihelp.spread_atom_to_shell(setup.numbers), mask_diagonal=False
+    return (
+        {
+            "numbers": numbers.clone(),
+            "rad": rad,
+            "en": en.clone(),
+            "enscale": enscale,
+            "valence": valence.clone(),
+            "kcn": kcn * EV2AU,
+            "selfenergy": selfenergy * EV2AU,
+            "shpoly": shpoly.clone(),
+            "kpair": kpair,
+        },
+        unique,
     )
-    shell_diagonal = ihelp.spread_atom_to_shell(atom_mask, dim=(-2, -1))
-    zero = torch.tensor(0.0, device=positions.device, dtype=positions.dtype)
-
-    # ----------------
-    # Eq.29: H_(mu,mu)
-    # ----------------
-    if setup.cn is None:
-        cn = torch.zeros_like(
-            setup.numbers, device=positions.device, dtype=positions.dtype
-        )
-    elif isinstance(setup.cn, CNModel):
-        cn = setup.cn(
-            Structure(
-                numbers=setup.numbers.expand(positions.shape[:-1]),
-                positions=positions,
-            )
-        )
-    else:
-        cn = setup.cn(setup.numbers, positions)
-
-    kcn = ihelp.spread_ushell_to_shell(setup.kcn)
-
-    # formula differs from paper to be consistent with GFN2 -> "kcn" adapted
-    selfenergy = ihelp.spread_ushell_to_shell(
-        setup.selfenergy
-    ) - kcn * ihelp.spread_atom_to_shell(cn)
-
-    # ----------------------
-    # Eq.24: PI(R_AB, l, l')
-    # ----------------------
-    distances = storch.cdist(positions, positions, p=2)
-    rad = ihelp.spread_uspecies_to_atom(setup.rad)
-
-    rr = storch.safe_divide(distances, rad.unsqueeze(-1) + rad.unsqueeze(-2))
-    rr_shell = ihelp.spread_atom_to_shell(
-        torch.where(atom_mask, storch.safe_sqrt(rr), zero), (-2, -1)
-    )
-
-    shpoly = ihelp.spread_ushell_to_shell(setup.shpoly)
-    var_pi = (1.0 + shpoly.unsqueeze(-1) * rr_shell) * (
-        1.0 + shpoly.unsqueeze(-2) * rr_shell
-    )
-
-    # --------------------
-    # Eq.28: X(EN_A, EN_B)
-    # --------------------
-    en = ihelp.spread_uspecies_to_shell(setup.en)
-    var_x = torch.where(
-        shell_diagonal,
-        1.0
-        + setup.enscale * torch.pow(en.unsqueeze(-1) - en.unsqueeze(-2), 2.0),
-        zero,
-    )
-
-    # --------------------
-    # Eq.23: K_{AB}^{l,l'}
-    # --------------------
-    kpair = ihelp.spread_uspecies_to_shell(setup.kpair, dim=(-2, -1))
-    hscale = ihelp.spread_ushell_to_shell(setup.hscale, dim=(-2, -1))
-    valence = ihelp.spread_ushell_to_shell(setup.valence)
-
-    var_k = torch.where(
-        valence.unsqueeze(-1) * valence.unsqueeze(-2),
-        hscale * kpair * var_x,
-        hscale,
-    )
-
-    # ------------
-    # Eq.23: H_EHT
-    # ------------
-    var_h = torch.where(
-        shell_mask,
-        0.5 * (selfenergy.unsqueeze(-1) + selfenergy.unsqueeze(-2)),
-        zero,
-    )
-
-    hcore = ihelp.spread_shell_to_orbital(
-        torch.where(
-            shell_diagonal,
-            var_pi * var_k * var_h,  # scale only off-diagonals
-            var_h,
-        ),
-        dim=(-2, -1),
-    )
-
-    if overlap is not None:
-        hcore = hcore * overlap
-
-    # force symmetry to avoid problems through numerical errors
-    return symmetrize(hcore, force=True)
-
-
-def build_hcore(
-    setup: H0Setup,
-    positions: Tensor,
-    overlap: Tensor | None,
-    charge: Tensor | float | int | None = None,
-    *,
-    ihelp: IndexHelper | None = None,
-) -> Tensor:
-    r"""
-    Build the xTB core Hamiltonian :math:`H^0` of the method of ``setup``
-    (shorthand for :meth:`H0Setup.hcore`).
-
-    Parameters
-    ----------
-    setup : H0Setup
-        Composition-dependent H0 setup data.
-    positions : Tensor
-        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-    overlap : Tensor | None
-        AO overlap matrix of shape ``(..., nao, nao)``. If ``None``, returns
-        the pre-overlap core Hamiltonian factors without multiplying the
-        off-site blocks by :math:`S_{\mu\nu}`.
-    charge : Tensor | float | int | None, optional
-        Total molecular charge. Required by GFN0-xTB and ignored by
-        GFN1-xTB/GFN2-xTB. Defaults to ``None``.
-    ihelp : IndexHelper | None, optional
-        Optional explicit index helper overriding ``setup.ihelp``.
-
-    Returns
-    -------
-    Tensor
-        Symmetric core Hamiltonian of shape ``(..., nao, nao)`` in Hartree.
-    """
-    return setup.hcore(positions, overlap, charge, ihelp=ihelp)

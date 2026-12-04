@@ -30,7 +30,6 @@ from dxtb._src.calculators.model import Model, System
 from dxtb._src.calculators.singlepoint import Scalar
 from dxtb._src.constants import defaults
 from dxtb._src.typing import DD, Tensor
-from dxtb._src.utils.tensors import normalize_device
 
 __all__ = [
     "BatchRunner",
@@ -41,19 +40,6 @@ __all__ = [
 ]
 
 _T = TypeVar("_T")
-
-
-def _setup_on(model: Model, numbers: Tensor, dd: DD) -> System:
-    """Build a 1D ``System`` on ``model.par.device``, then move to ``dd['device']``."""
-    par_dev = model.par.device
-    raw_dev = dd.get("device")
-    t_dev = par_dev if raw_dev is None else normalize_device(raw_dev)
-    sdd: DD = {
-        "device": par_dev,
-        "dtype": dd.get("dtype") or model.par.dtype,
-    }
-    sys = model.setup(numbers.to(par_dev), dd=sdd)
-    return sys if t_dev == par_dev else sys.to(device=t_dev)
 
 
 def _map_unique(
@@ -183,7 +169,7 @@ class SingleSystem:
         return SingleSystem(self.system.to(device=device, dtype=dtype))
 
     def rebuild(self, model: Model, dd: DD) -> SingleSystem:
-        return SingleSystem(_setup_on(model, self.system.numbers, dd))
+        return SingleSystem(model.setup(self.system.numbers, dd=dd))
 
 
 @dataclass(frozen=True)
@@ -250,7 +236,7 @@ class PaddedBatch:
 
     def rebuild(self, model: Model, dd: DD) -> PaddedBatch:
         def setup(s: System) -> System:
-            return _setup_on(model, s.numbers, dd)
+            return model.setup(s.numbers, dd=dd)
 
         return PaddedBatch(
             _map_unique(self.systems, setup),
@@ -271,7 +257,11 @@ def make_runner(
     if not isinstance(numbers, Tensor):
         raise TypeError("Atomic numbers must be a torch.Tensor.")
     if numbers.ndim == 1:
-        sys = model.setup(numbers, batch_mode=batch_mode, dd=dd)
+        if batch_mode not in (None, 0):
+            raise ValueError(
+                f"1D atomic numbers require batch_mode 0 or None, got {batch_mode!r}."
+            )
+        sys = model.setup(numbers, dd=dd)
         return sys.numbers, SingleSystem(sys)
     if numbers.ndim != 2 or numbers.numel() == 0:
         raise ValueError(
@@ -306,7 +296,12 @@ def make_runner(
 
     if mode == 2:
         sys = model.setup(numbers[0], dd=dd)
-        return numbers.clone(), PaddedBatch((sys,), len(nats), max_nat, 2)
+        nums_out = (
+            numbers.clone()
+            if numbers.device == sys.device
+            else numbers.to(sys.device)
+        )
+        return nums_out, PaddedBatch((sys,), len(nats), max_nat, 2)
     cache: dict[tuple[int, ...], System] = {}
     systems: list[System] = []
     for b, ni in enumerate(nats):
@@ -314,4 +309,6 @@ def make_runner(
         if key not in cache:
             cache[key] = model.setup(numbers[b, :ni], dd=dd)
         systems.append(cache[key])
-    return numbers.clone(), PaddedBatch(tuple(systems), len(nats), max_nat, 1)
+    dev = systems[0].device
+    nums_out = numbers.clone() if numbers.device == dev else numbers.to(dev)
+    return nums_out, PaddedBatch(tuple(systems), len(nats), max_nat, 1)

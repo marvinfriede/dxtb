@@ -70,13 +70,13 @@ from dxtb._src.typing import (
     DD,
     Any,
     Tensor,
-    TensorOrTensors,
     get_default_dtype,
     override,
 )
 from dxtb._src.typing.exceptions import DeviceError
 from dxtb._src.utils.tensors import normalize_device
 
+from ...base import numbers_to_tensors
 from ..base import Interaction, InteractionCache
 from .born import get_born_radii
 
@@ -259,20 +259,14 @@ def setup_generalized_born(
     """
     dd = component.dd
 
-    def as_tensor(value: Tensor | float) -> Tensor:
-        # own copy on the setup's device and dtype (keeping autograd edges)
-        if isinstance(value, Tensor):
-            return value.to(**dd).clone()
-        return torch.tensor(value, **dd)
-
     return GeneralizedBornSetup(
         numbers=numbers.clone(),
         kernel=component.kernel,
         alpbet=component.alpbet.clone(),
         keps=component.keps.clone(),
         rvdw=component.rvdw.clone(),
-        born_scale=as_tensor(component.born_scale),
-        born_offset=as_tensor(component.born_offset),
+        born_scale=component.born_scale.to(**dd, copy=True),
+        born_offset=component.born_offset.to(**dd, copy=True),
         # parameters of the Born radii integration (defaults of tblite)
         cutoff=torch.tensor(66.0, **dd),
         descreening=torch.full(numbers.shape, 0.8, **dd),
@@ -346,11 +340,20 @@ class GeneralizedBorn(Interaction):
     rvdw: Tensor = child()
     """Van der Waals radii of all atoms for the Born radii integration."""
 
-    born_scale: Tensor | float = child(keep_dtype=True)
+    born_scale: Tensor = child()
     """Scaling factor of the Born radii."""
 
-    born_offset: Tensor | float = child(keep_dtype=True)
+    born_offset: Tensor = child()
     """Offset of the Born radii."""
+
+    def _normalize(self) -> dict[str, Any]:
+        # scalar parameters may be given as Python numbers
+        return {
+            **super()._normalize(),
+            **numbers_to_tensors(
+                self, ("born_scale", "born_offset"), self.keps
+            ),
+        }
 
     @classmethod
     def create(
@@ -384,8 +387,8 @@ class GeneralizedBorn(Interaction):
             rvdw=any_to_tensor(
                 VDW_D3(**dd)[numbers] if rvdw is None else rvdw, **dd
             ),
-            born_scale=born_scale,
-            born_offset=born_offset,
+            born_scale=any_to_tensor(born_scale, **dd),
+            born_offset=any_to_tensor(born_offset, **dd),
         )
 
     # pylint: disable=unused-argument
@@ -505,8 +508,6 @@ class GeneralizedBorn(Interaction):
         self,
         cache: GeneralizedBornCache,
         qat: Tensor,
-        qdp: Tensor | None = None,
-        qqp: Tensor | None = None,
     ) -> Tensor:
         """
         Calculate the atom-resolved solvation potential.
@@ -524,18 +525,6 @@ class GeneralizedBorn(Interaction):
             Atom-resolved solvation potential.
         """
         return (cache.mat @ qat.unsqueeze(-1)).squeeze(-1)
-
-    # TODO: Implement gradient before using solvation in SCF
-    def get_atom_gradient(
-        self,
-        charges: Tensor,
-        positions: Tensor,
-        cache: GeneralizedBornCache,
-        grad_outputs: TensorOrTensors | None = None,
-        retain_graph: bool | None = True,
-        create_graph: bool | None = None,
-    ) -> Tensor:
-        raise NotImplementedError("Solvation gradient not implemented")
 
 
 def new_solvation(
@@ -573,7 +562,7 @@ def new_solvation(
     if device is not None:
         if normalize_device(device) != numbers.device:
             raise DeviceError(
-                f"Passed device ({device}) and device of electric field "
+                f"Passed device ({device}) and device of atomic numbers "
                 f"({numbers.device}) do not match."
             )
 

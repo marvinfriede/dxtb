@@ -29,8 +29,10 @@ from dxtb.config import ConfigIntegrals as Cfg
 
 def test_default() -> None:
     cfg = Cfg.create()
-    assert cfg.cutoff == defaults.INTCUTOFF
+    assert not hasattr(cfg, "cutoff")
     assert cfg.level == defaults.INTLEVEL
+    with pytest.raises(TypeError, match="cutoff"):
+        Cfg.create(cutoff=50.0)  # type: ignore[call-arg]
 
 
 def test_default_driver() -> None:

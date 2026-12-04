@@ -32,7 +32,6 @@ from dxtb import GFN1_XTB, IndexHelper
 from dxtb._src.param import Param, as_param_module
 from dxtb._src.typing import DD, Tensor
 from dxtb._src.xtb.gfn1 import setup_gfn1_h0
-from dxtb._src.xtb.h0 import build_hcore
 
 from ..conftest import DEVICE
 from ..test_overlap.utils import calc_overlap
@@ -69,7 +68,7 @@ def run(
 
     s = calc_overlap(numbers, positions, par, dd)
 
-    h = build_hcore(h0, positions, s)
+    h = h0.hcore(positions, s)
     assert pytest.approx(h.cpu(), abs=tol) == h.mT.cpu()
     assert pytest.approx(h.cpu(), abs=tol) == ref.cpu()
 
@@ -211,6 +210,6 @@ def test_no_cn(dtype: torch.dtype) -> None:
 
     s = calc_overlap(numbers, positions, par, dd)
 
-    h = build_hcore(h0, positions, s)
+    h = h0.hcore(positions, s)
     assert pytest.approx(h.cpu(), abs=tol) == h.mT.cpu()
     assert pytest.approx(h.cpu(), abs=tol) == ref.cpu()

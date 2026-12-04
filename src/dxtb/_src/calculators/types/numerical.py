@@ -152,7 +152,6 @@ class NumericalCalculator(EnergyCalculator):
         Tensor
             Atomic forces of shape ``(..., nat, 3)``.
         """
-        kwargs.pop("linebreak", None)
         check_singlepoint_options(kwargs, "forces_numerical")
         fn = partial(
             self.energy,

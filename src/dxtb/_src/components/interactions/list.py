@@ -26,7 +26,6 @@ from dxtb import IndexHelper
 from dxtb._src.typing import (
     Literal,
     Tensor,
-    TensorOrTensors,
     overload,
     override,
 )
@@ -125,55 +124,6 @@ class InteractionList(ComponentList[Interaction]):
             )
             for interaction in self.components
         }
-
-    @override
-    def get_gradient(
-        self,
-        charges: Charges,
-        positions: Tensor,
-        cache: InteractionListCache,
-        ihelp: IndexHelper,
-        grad_outputs: TensorOrTensors | None = None,
-        retain_graph: bool | None = True,
-        create_graph: bool | None = None,
-    ) -> Tensor:
-        """
-        Calculate gradient for a list of interactions.
-
-        Parameters
-        ----------
-        charges : Charges
-            Collection of charges. Monopolar partial charges are
-            orbital-resolved.
-        positions : Tensor
-            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-        cache : InteractionListCache
-            Restart data for the interaction.
-        ihelp : IndexHelper
-            Index mapping for the basis set.
-
-        Returns
-        -------
-        Tensor
-            Nuclear gradient of all interactions.
-        """
-        if len(self.components) <= 0:
-            return torch.zeros_like(positions)
-
-        return torch.stack(
-            [
-                interaction.get_gradient(
-                    charges,
-                    positions,
-                    cache[interaction.label],
-                    ihelp,
-                    grad_outputs=grad_outputs,
-                    retain_graph=retain_graph,
-                    create_graph=create_graph,
-                )
-                for interaction in self.components
-            ]
-        ).sum(dim=0)
 
     @override
     def get_cache(

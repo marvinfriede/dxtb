@@ -73,6 +73,7 @@ from dxtb._src.scf.iterator import get_refocc
 from dxtb._src.scf.map import (
     _transitional_diagonalize,
     evaluate_hamiltonian,
+    potential_to_hamiltonian,
 )
 from dxtb._src.scf.problem import SCFProblem, SCFVariable
 from dxtb._src.scf.solver import (
@@ -156,7 +157,6 @@ def _prepare_case(
     integrals = build_integral_matrices(
         system.integral_setup,
         system.h0_setup,
-        system.ihelp,
         positions,
         charge_tensor,
     )
@@ -460,17 +460,16 @@ def _check_raw_map_invariants(case: SimpleNamespace, x: torch.Tensor) -> None:
 
     input_charges = Charges.unpack(x, case.inputs.charge_layout)
     expected_potential = potential_from_charges(input_charges, case.inputs)
-    _assert_tensor_equal(actual.driving_potential.mono, expected_potential.mono)
-    if expected_potential.dipole is not None:
-        assert actual.driving_potential.dipole is not None
-        _assert_tensor_equal(
-            actual.driving_potential.dipole, expected_potential.dipole
-        )
-    if expected_potential.quadrupole is not None:
-        assert actual.driving_potential.quadrupole is not None
-        _assert_tensor_equal(
-            actual.driving_potential.quadrupole, expected_potential.quadrupole
-        )
+    ints = case.inputs.integrals
+    expected_h = potential_to_hamiltonian(
+        ints.hcore,
+        ints.overlap,
+        ints.dipole,
+        ints.quadrupole,
+        case.inputs.index,
+        expected_potential,
+    )
+    _assert_tensor_equal(actual.hamiltonian, expected_h)
 
     # Coefficients are compared through their occupation-weighted
     # projector, which is invariant to eigenvector column signs.
@@ -871,12 +870,28 @@ def test_map_uses_input_potential_and_output_charge_potential_is_distinct() -> (
     x = case.x.clone()
     x[0] += 0.4
     result = scf_map(x, case.inputs)
+    input_potential = potential_from_charges(
+        Charges.unpack(x, case.inputs.charge_layout), case.inputs
+    )
     output_potential = potential_from_charges(result.charges, case.inputs)
 
-    assert result.driving_potential.mono is not None
+    ints = case.inputs.integrals
+    _assert_tensor_equal(
+        result.hamiltonian,
+        potential_to_hamiltonian(
+            ints.hcore,
+            ints.overlap,
+            ints.dipole,
+            ints.quadrupole,
+            case.inputs.index,
+            input_potential,
+        ),
+    )
+    assert not hasattr(result, "driving_potential")
+    assert input_potential.mono is not None
     assert output_potential.mono is not None
     difference = torch.max(
-        torch.abs(result.driving_potential.mono - output_potential.mono)
+        torch.abs(input_potential.mono - output_potential.mono)
     )
     assert difference > 1.0e-5
 
@@ -907,13 +922,12 @@ def test_full_finalization_recomputes_potential_from_returned_charges() -> None:
     result = solve_scf_problem(guess, problem, settings, LinearConverger())
     expected_potential = potential_from_charges(result.charges, case.inputs)
     _assert_tensor_equal(result.potential.mono, expected_potential.mono)
-    assert outcome.step.driving_potential is not None
+    input_potential = potential_from_charges(
+        Charges.unpack(outcome.root_x, case.inputs.charge_layout), case.inputs
+    )
+    assert input_potential.mono is not None
     assert (
-        torch.max(
-            torch.abs(
-                result.potential.mono - outcome.step.driving_potential.mono
-            )
-        )
+        torch.max(torch.abs(result.potential.mono - input_potential.mono))
         > 1.0e-5
     )
 
@@ -1383,7 +1397,6 @@ def test_b6a_functional_interaction_boundary_is_history_independent() -> None:
         integrals = build_integral_matrices(
             current_system.integral_setup,
             current_system.h0_setup,
-            current_system.ihelp,
             positions,
             case.charge,
         )
@@ -1511,7 +1524,6 @@ def test_interaction_aggregates_match_legacy() -> None:
     integrals = build_integral_matrices(
         system.integral_setup,
         system.h0_setup,
-        system.ihelp,
         case.positions,
         case.charge,
     )

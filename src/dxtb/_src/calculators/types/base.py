@@ -375,10 +375,6 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
         """Convert the calculator and its systems in place to ``dtype``."""
         if self.dtype == dtype:
             return self
-        if not self.__slots__:
-            raise RuntimeError(
-                f"Missing `__slots__` on '{self.__class__.__name__}'."
-            )
         if dtype not in self.allowed_dtypes:
             raise DtypeError(
                 f"Only '{self.allowed_dtypes}' allowed (got '{dtype}')."
@@ -409,10 +405,6 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
         dt = self.dtype if dtype is None else dtype
         if dev == self.device and dt == self.dtype:
             return self
-        if not self.__slots__:
-            raise RuntimeError(
-                f"Missing `__slots__` on '{self.__class__.__name__}'."
-            )
         if dt not in self.allowed_dtypes:
             raise DtypeError(
                 f"Only '{self.allowed_dtypes}' allowed (got '{dt}')."

@@ -41,7 +41,6 @@ from __future__ import annotations
 
 import math
 import warnings
-from dataclasses import dataclass
 from numbers import Integral
 
 import torch
@@ -88,7 +87,7 @@ class _FermiCoreState(Node):
     result: FermiOccupationResult = child()
     chemical_potential_ref: Tensor = child(keep_dtype=True)
     chemical_potential_offset: Tensor = child(keep_dtype=True)
-    gap: Tensor = child()
+    gap: Tensor = child(keep_dtype=True)
     below: Tensor = child(keep_dtype=True)
     active: Tensor = child(keep_dtype=True)
     full: Tensor = child(keep_dtype=True)
@@ -721,6 +720,8 @@ def get_fermi_occupation(
         raise ValueError(
             f"Electronic temperature must be a scalar (shape {kt.shape})."
         )
+    if maxiter < 0:
+        raise ValueError("Fermi maxiter must be non-negative.")
     # a CPU scalar would be mixed with the tensors on the device of `emo`
     kt = kt.reshape(()).to(emo.device)
 
@@ -867,14 +868,6 @@ def _get_fermi_occupation_core_state(
     flag per trip and stops once every channel is done, with bitwise the
     same result (see `_fermi_energy_search_until_done`).
     """
-    if not isinstance(kt, Tensor):
-        raise TypeError("Electronic temperature must be `Tensor`.")
-    if kt.numel() != 1:
-        raise ValueError(
-            f"Electronic temperature must be a scalar (shape {kt.shape})."
-        )
-    if maxiter < 0:
-        raise ValueError("Fermi maxiter must be non-negative.")
     if diff_order is None:
         diff_order = defaults.FERMI_DIFF_ORDER
     steps = _diff_steps(diff_order)
@@ -942,10 +935,9 @@ def _get_fermi_occupation_core_state(
         with disable_functorch(), torch.no_grad():
             n0, below, above = _partition(target_raw, emo_raw, valid_raw)
             e_fermi = _initial_fermi_energy(target_raw, emo_raw, mask_raw)
-            (ref, offset), resid, done, lo, hi = search(
+            (ref, offset), resid, done = search(
                 target_raw - n0,
                 below,
-                above,
                 emo_raw,
                 kt_raw,
                 e_fermi,
@@ -972,10 +964,9 @@ def _get_fermi_occupation_core_state(
         )
         n0, below, above = _partition(target_d, emo_d, valid_s)
         e_fermi = _initial_fermi_energy(target_d, emo_d, mask_s)
-        (ref, offset), resid, done, lo, hi = search(
+        (ref, offset), resid, done = search(
             target_d - n0,
             below,
-            above,
             emo_d,
             kt_d,
             e_fermi,
@@ -1190,7 +1181,6 @@ def _primal_fermi_unwrapped(
 def _fermi_energy_search_fixed(
     delta: Tensor,
     below: Tensor,
-    above: Tensor,
     emo: Tensor,
     kt: Tensor,
     e_fermi: Tensor,
@@ -1198,7 +1188,7 @@ def _fermi_energy_search_fixed(
     valid: Tensor | None,
     thresh: Tensor,
     maxiter: int,
-) -> tuple[tuple[Tensor, Tensor], Tensor, Tensor, Tensor, Tensor]:
+) -> tuple[tuple[Tensor, Tensor], Tensor, Tensor]:
     """Run the shared safeguarded search for a static number of trips."""
     ref, emo, e_fermi, lo, hi, active = _fermi_search_start(
         emo, kt, e_fermi, active, valid
@@ -1220,7 +1210,7 @@ def _fermi_energy_search_fixed(
         )
         if step < maxiter:
             e_fermi, lo, hi = next_e, next_lo, next_hi
-    return (ref, e_fermi), resid, done, lo, hi
+    return (ref, e_fermi), resid, done
 
 
 def _can_collapse_primal_spin_search(
@@ -1303,7 +1293,6 @@ def _all_done_host(done: Tensor) -> bool:
 def _fermi_energy_search_until_done(
     delta: Tensor,
     below: Tensor,
-    above: Tensor,
     emo: Tensor,
     kt: Tensor,
     e_fermi: Tensor,
@@ -1311,7 +1300,7 @@ def _fermi_energy_search_until_done(
     valid: Tensor | None,
     thresh: Tensor,
     maxiter: int,
-) -> tuple[tuple[Tensor, Tensor], Tensor, Tensor, Tensor, Tensor]:
+) -> tuple[tuple[Tensor, Tensor], Tensor, Tensor]:
     """
     Run `_fermi_energy_search_fixed`, but stop once every channel is done.
 
@@ -1344,7 +1333,7 @@ def _fermi_energy_search_until_done(
         e_fermi, lo, hi = next_e, next_lo, next_hi
         if _all_done_host(done):
             break
-    return (ref, e_fermi), resid, done, lo, hi
+    return (ref, e_fermi), resid, done
 
 
 def _fermi_search_start(
@@ -1914,24 +1903,6 @@ def _fermi_energy_search(
     RuntimeError
         Fermi energy fails to converge.
     """
-    # Bracket: the number of electrons is monotonic in the Fermi energy and
-    # zero (all orbitals) far below (above) the lowest (highest) orbital.
-    # (padding is not part of the spectrum and would only widen the bracket)
-    if valid is None:
-        emin, emax = emo.amin(-1, keepdim=True), emo.amax(-1, keepdim=True)
-    else:
-        inf = torch.full_like(emo, torch.inf)
-        emin = torch.where(valid, emo, inf).amin(-1, keepdim=True)
-        emax = torch.where(valid, emo, -inf).amax(-1, keepdim=True)
-        # channels without orbitals are never active, keep them finite
-        emin = torch.where(torch.isfinite(emin), emin, 0.0)
-        emax = torch.where(torch.isfinite(emax), emax, 0.0)
-
-    lo = emin - 60.0 * kt  # [b, 2, 1]
-    hi = emax + 60.0 * kt  # [b, 2, 1]
-    e_fermi, lo, hi, active = torch.broadcast_tensors(e_fermi, lo, hi, active)
-    ref = torch.minimum(torch.maximum(e_fermi, lo), hi)
-
     # The Fermi energy is searched relative to the initial guess `ref`. In
     # single precision, one ulp of an absolute Fermi energy of a few Hartree
     # (5e-7) can change the number of electrons by more than the threshold
@@ -1939,8 +1910,9 @@ def _fermi_energy_search(
     # representable Fermi energy is converged. Relative to `ref`, the
     # resolution is that of the (small) offset, and the orbital energies
     # close to the Fermi energy are exact after the subtraction.
-    emo, lo, hi = emo - ref, lo - ref, hi - ref
-    e_fermi = torch.zeros_like(ref)
+    ref, emo, e_fermi, lo, hi, active = _fermi_search_start(
+        emo, kt, e_fermi, active, valid
+    )
 
     # iterate the Fermi energy of each channel, `fermi` and `dfermi` are
     # [b, 2, n], everything else ([b, 2, 1]) is per channel; `maxiter` updates

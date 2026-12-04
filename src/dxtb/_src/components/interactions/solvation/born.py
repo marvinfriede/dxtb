@@ -61,11 +61,11 @@ def get_born_radii(
     numbers: Tensor,
     positions: Tensor,
     rvdw: Tensor | None = None,
-    cutoff: Tensor = torch.tensor(66.0),
-    born_scale: float = 1.0,
-    born_offset: float = 0.0,
+    cutoff: float | Tensor = 66.0,
+    born_scale: float | Tensor = 1.0,
+    born_offset: float | Tensor = 0.0,
     descreening: float | Tensor = 0.8,
-    obc: Tensor = torch.tensor([1.0, 0.8, 4.85]),
+    obc: Tensor | None = None,
 ) -> Tensor:
     """
     Calculate Born radii for a set of atoms using the Onufriev-Bashford-Case
@@ -109,6 +109,8 @@ def get_born_radii(
 
     if rvdw is None:
         rvdw = VDW_D3(**dd)[numbers]
+    if obc is None:
+        obc = torch.tensor([1.0, 0.8, 4.85], **dd)
     if numbers.shape != rvdw.shape:
         raise ValueError(
             f"Shape of covalent radii ({rvdw.shape}) is not consistent with "
@@ -154,7 +156,7 @@ def compute_psi(
     numbers: Tensor,
     positions: Tensor,
     rvdw: Tensor,
-    cutoff: Tensor = torch.tensor(66.0),
+    cutoff: float | Tensor = 66.0,
     descreening: float | Tensor = 0.8,
 ) -> Tensor:
     """Compute dielectric descreening integral I.
@@ -194,9 +196,7 @@ def compute_psi(
 
     # mask for contributions from overlapping atoms
     # (emulates "(rij + rho_j) > rvdw_i" and "(rij + rho_i) > rvdw_j")
-    mask_ovlp_contr = (distances + rho.unsqueeze(-1)) > (
-        rvdw.unsqueeze(-2) * rvdw.new_ones(rvdw.shape).unsqueeze(-1)
-    )
+    mask_ovlp_contr = (distances + rho.unsqueeze(-1)) > rvdw.unsqueeze(-2)
 
     # temporary variables
     d_pl = distances + rho.unsqueeze(-1)

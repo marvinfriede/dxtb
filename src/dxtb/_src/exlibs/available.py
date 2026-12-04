@@ -25,12 +25,5 @@ try:
 except ImportError:
     has_pyscf = False
 
-try:
-    from scipy import __version__  # type: ignore
 
-    has_scipy = True
-except ImportError:
-    has_scipy = False
-
-
-__all__ = ["has_libcint", "has_pyscf", "has_scipy"]
+__all__ = ["has_libcint", "has_pyscf"]

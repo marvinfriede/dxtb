@@ -80,8 +80,12 @@ def test_get_method_fail() -> None:
         get_method(ParamModule(par))
 
     par.meta.name = "GFN3-xTB"
+    pm = ParamModule(par)
+    assert get_method(pm) == "gfn3"
+    numbers = torch.tensor([1])
+    ihelp = IndexHelper.from_numbers(numbers, pm)
     with pytest.raises(ValueError, match="Unsupported Hamiltonian type"):
-        get_method(ParamModule(par))
+        setup_h0(numbers, pm, ihelp)
 
 
 def test_setup_with_wrong_method_fail() -> None:

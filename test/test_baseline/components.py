@@ -472,7 +472,7 @@ def _hcore(method: str) -> Target:
             build_overlap,
             setup_integrals,
         )
-        from dxtb._src.xtb import build_hcore, setup_h0
+        from dxtb._src.xtb import setup_h0
 
         numbers, positions = _lih()
         par = _par(method)
@@ -482,7 +482,7 @@ def _hcore(method: str) -> Target:
 
         def f(x: Tensor) -> Tensor:
             overlap = build_overlap(integral_setup, x)
-            return build_hcore(h0_setup, x, overlap)
+            return h0_setup.hcore(x, overlap)
 
         return f, _leaf(positions)
 

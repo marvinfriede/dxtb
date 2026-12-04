@@ -156,13 +156,10 @@ def ies_energy(
         charge, device=positions.device, dtype=positions.dtype
     )
 
-    # The setup may hold one structure for several geometries (e.g., the
-    # conformers of a molecule), so the numbers follow the positions' shape.
-    numbers = setup.numbers.expand(positions.shape[:-1])
     structure = Structure(
-        numbers=numbers,
+        numbers=setup.numbers,
         positions=positions,
-        charge=structure_charge(total_charge, numbers),
+        charge=structure_charge(total_charge, setup.numbers),
     )
 
     # coordination numbers with the error-function counting function

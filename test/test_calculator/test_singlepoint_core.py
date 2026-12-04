@@ -549,19 +549,19 @@ def test_production_negative_temperature_is_rejected(
     """Negative electronic temperature fails before SCF iteration."""
     from test.test_scf.test_map import _prepare_case
 
-    case = _prepare_case(
-        GFN1_XTB,
-        scf_options={
-            **scf_options(converger, "charge"),
-            "maxiter": 1,
-            "fermi_etemp": -1.0,
-        },
-        setup_functional=False,
-    )
     OutputHandler.clear_warnings()
     with pytest.raises(
         ValueError, match="Electronic Temperature must be non-negative"
     ):
+        case = _prepare_case(
+            GFN1_XTB,
+            scf_options={
+                **scf_options(converger, "charge"),
+                "maxiter": 1,
+                "fermi_etemp": -1.0,
+            },
+            setup_functional=False,
+        )
         singlepoint(case.system, case.positions)
     assert OutputHandler.warnings == []
 

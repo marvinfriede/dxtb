@@ -30,7 +30,6 @@ from dxtb import GFN1_XTB, labels
 from dxtb._src.param import ParamModule
 from dxtb._src.scf import (
     Charges,
-    Potential,
     SCFProblem,
     SCFSolverSettings,
     SCFStep,
@@ -53,7 +52,6 @@ def _step(mapped: torch.Tensor, driving: torch.Tensor) -> SCFStep:
     """Build a synthetic ``SCFStep`` for controller transform tests."""
     return SCFStep(
         mapped_x=mapped,
-        driving_potential=Potential(mono=driving),
         charges=Charges(mono=mapped),
         hamiltonian=driving,
         density=driving,
@@ -210,6 +208,8 @@ def test_solver_settings_tolerance_resolution_and_validation(
     )
     with pytest.raises(ValueError, match="maxiter >= 0"):
         setup_solver_settings(replace(config, maxiter=-1), torch.float64)
+    with pytest.raises(ValueError, match="maxiter >= 0"):
+        SCFSolverSettings(-1, True, 0.4, 1.0e-6, 1.0e-6)
 
 
 def test_affine_solver_reverse_jvp_jacfwd_and_vmap() -> None:

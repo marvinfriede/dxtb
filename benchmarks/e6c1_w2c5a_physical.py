@@ -55,8 +55,8 @@ from dxtb._src.scf import solver as solver_module  # noqa: E402
 from dxtb._src.scf import spectral as spectral_module  # noqa: E402
 from dxtb.config import Config  # noqa: E402
 from dxtb.scf import (  # noqa: E402
-    SCFVariable,
     SCFStrategy,
+    SCFVariable,
     strategy_preset,
 )
 
@@ -205,9 +205,7 @@ def _model_and_case(
         high_temperature = case_id.endswith("10000K")
         method = GFN2_XTB if gfn2_case else GFN1_XTB
         method_label = labels.GFN2_XTB if gfn2_case else labels.GFN1_XTB
-        variable = (
-            SCFVariable.FOCK if gfn2_case else SCFVariable.CHARGE
-        )
+        variable = SCFVariable.FOCK if gfn2_case else SCFVariable.CHARGE
         temperature = 10_000.0 if high_temperature else 300.0
         system_id = case_id
     else:
@@ -233,7 +231,7 @@ def _model_and_case(
         force_convergence=False,
     )
     model = Model(par=parameters, config=config, auto_int_level=True)
-    system = model.setup(numbers, batch_mode=0)
+    system = model.setup(numbers)
     return model, system, numbers, positions, system_id
 
 

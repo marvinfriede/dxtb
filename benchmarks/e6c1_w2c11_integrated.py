@@ -52,8 +52,8 @@ from dxtb._src.calculators.batch_streaming import (  # noqa: E402
 from dxtb._src.calculators.model import Model  # noqa: E402
 from dxtb.config import Config  # noqa: E402
 from dxtb.scf import (  # noqa: E402
-    SCFVariable,
     SCFStrategy,
+    SCFVariable,
     strategy_preset,
 )
 
@@ -165,9 +165,7 @@ def get_environment_metadata() -> dict[str, Any]:
 def _anderson_strategy(variable: str) -> SCFStrategy:
     """Return the Anderson preset Stage on the given SCF variable."""
     stage = strategy_preset("anderson").stages[0]
-    return SCFStrategy(
-        (replace(stage, variable=SCFVariable(variable)),)
-    )
+    return SCFStrategy((replace(stage, variable=SCFVariable(variable)),))
 
 
 def setup_w2_model_and_system(
@@ -193,7 +191,7 @@ def setup_w2_model_and_system(
     for p in model.par.parameters():
         if p.is_floating_point():
             p.requires_grad_(trainable)
-    system = model.setup(numbers, batch_mode=0)
+    system = model.setup(numbers)
     return model, system
 
 
@@ -367,7 +365,7 @@ def run_serial_reference(
 
     for idx in range(nconformers):
         lane_t0 = time.perf_counter()
-        sys_i = model.setup(numbers, batch_mode=0)
+        sys_i = model.setup(numbers)
         pos_i = positions[idx : idx + 1].detach().clone().requires_grad_(True)
         prep_i = prepare_converged_root_batch(
             sys_i,

@@ -35,7 +35,7 @@ from dxtb._src.param import GFN0_XTB
 from dxtb._src.scf.data import SCFResult
 from dxtb._src.scf.iterator import solve
 from dxtb._src.typing import Tensor
-from dxtb._src.xtb import H0Setup, build_hcore, setup_h0, setup_refocc
+from dxtb._src.xtb import H0Setup, setup_h0, setup_refocc
 from dxtb.config import ConfigSCF
 
 from ..utils import get_param_module, interaction_entries, scf_options
@@ -68,7 +68,7 @@ def build_problem(
         GFN0_XTB,
         driver=labels.INTDRIVER_PYTORCH,
     )
-    h0 = build_hcore(h0_setup, positions, ovlp, charge=charge)
+    h0 = h0_setup.hcore(positions, ovlp, charge=charge)
     integrals = IntegralMatrices(
         hcore=h0,
         overlap=ovlp,
@@ -211,8 +211,7 @@ def test_gfn0_generalized_eigensolve_has_position_gradient() -> None:
         GFN0_XTB,
         driver=labels.INTDRIVER_PYTORCH,
     )
-    hamiltonian = build_hcore(
-        h0_setup,
+    hamiltonian = h0_setup.hcore(
         positions,
         overlap_matrix,
         charge=torch.tensor(0.0, dtype=torch.float64),
@@ -269,7 +268,7 @@ def test_heterogeneous_batch_matches_separate_solves() -> None:
         GFN0_XTB,
         driver=labels.INTDRIVER_PYTORCH,
     )
-    h0 = build_hcore(h0_setup, positions, ovlp, charge=charges)
+    h0 = h0_setup.hcore(positions, ovlp, charge=charges)
     integrals = IntegralMatrices(
         hcore=h0,
         overlap=ovlp,

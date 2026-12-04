@@ -23,14 +23,12 @@ selfconsistent or non-density-dependent) energy terms.
 
 Every contribution produces setup data via :meth:`~Classical.get_cache` for
 position-independent variables. Therefore, the positions must always be
-supplied to the :meth:`~Classical.get_energy` (or :meth:`~Classical.get_gradient`) method.
+supplied to the :meth:`~Classical.get_energy` method.
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-
-import torch
 
 from dxtb import IndexHelper
 from dxtb._src.typing import Any, Tensor
@@ -102,44 +100,3 @@ class Classical(ClassicalABC, Component):
     """
     Base class for calculation of classical contributions.
     """
-
-    def get_gradient(
-        self,
-        energy: Tensor,
-        positions: Tensor,
-        grad_outputs: Tensor | None = None,
-    ) -> Tensor:
-        """
-        Calculates nuclear gradient of a classical energy contribution via
-        PyTorch's autograd engine.
-
-        Parameters
-        ----------
-        energy : Tensor
-            Energy that will be differentiated.
-        positions : Tensor
-            Nuclear positions. Needs ``requires_grad=True``.
-        grad_outputs : Tensor | None, optional
-            Vector in the vector-Jacobian product. If ``None``, the vector is
-            initialized to ones.
-
-        Returns
-        -------
-        Tensor
-            Nuclear gradient of ``energy``.
-
-        Raises
-        ------
-        RuntimeError
-            ``positions`` tensor does not have ``requires_grad=True``.
-        """
-        if positions.requires_grad is False:
-            raise RuntimeError("Position tensor needs ``requires_grad=True``.")
-
-        # avoid autograd call if energy is zero (autograd fails anyway)
-        if torch.equal(energy, torch.zeros_like(energy)):
-            return torch.zeros_like(positions)
-
-        g = torch.ones_like(energy) if grad_outputs is None else grad_outputs
-        (gradient,) = torch.autograd.grad(energy, positions, grad_outputs=g)
-        return gradient

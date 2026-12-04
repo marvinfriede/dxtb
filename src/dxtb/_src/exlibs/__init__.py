@@ -28,13 +28,12 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from . import libcint as libcint
     from . import pyscf as pyscf
-    from . import scipy as scipy
 else:
     import dxtb._src.loader.lazy as _lazy
 
     __getattr__, __dir__, __all__ = _lazy.attach_module(
         __name__,
-        ["libcint", "pyscf", "scipy"],
+        ["libcint", "pyscf"],
     )
 
     del _lazy

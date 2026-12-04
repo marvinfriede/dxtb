@@ -21,7 +21,7 @@ from __future__ import annotations
 import torch
 from tad_mctc.exceptions import DeviceError, DtypeError
 
-from dxtb import IndexHelper, labels
+from dxtb import labels
 from dxtb._src import scf
 from dxtb._src.calculators.model import System
 from dxtb._src.calculators.result import Result
@@ -42,7 +42,7 @@ from dxtb._src.integral.evaluation import IntegralSetup, evaluate_integrals
 from dxtb._src.scf.data import InteractionEntry
 from dxtb._src.timing import timer
 from dxtb._src.typing import Any, Tensor
-from dxtb._src.xtb.h0 import H0Setup, build_hcore
+from dxtb._src.xtb.h0 import H0Setup
 
 __all__ = [
     "_singlepoint_core",
@@ -93,7 +93,6 @@ def _build_entries(
 def build_integral_matrices(
     integral_setup: IntegralSetup,
     h0_setup: H0Setup,
-    ihelp: IndexHelper,
     positions: Tensor,
     charge: Scalar,
 ) -> IntegralMatrices:
@@ -106,8 +105,6 @@ def build_integral_matrices(
         Integral setup of the System.
     h0_setup : H0Setup
         Core Hamiltonian setup of the System.
-    ihelp : IndexHelper
-        Index mapping for the basis set.
     positions : Tensor
         Cartesian coordinates of all atoms (shape: ``(nat, 3)``).
     charge : Tensor | float | int
@@ -119,10 +116,8 @@ def build_integral_matrices(
         Core Hamiltonian, overlap, and multipole integral matrices.
     """
     ovlp, dip, quad = evaluate_integrals(integral_setup, positions)
-    hc = build_hcore(h0_setup, positions, ovlp, charge=charge, ihelp=ihelp)
-    return IntegralMatrices(
-        hcore=hc.to(positions.device), overlap=ovlp, dipole=dip, quadrupole=quad
-    )
+    hc = h0_setup.hcore(positions, ovlp, charge=charge)
+    return IntegralMatrices(hcore=hc, overlap=ovlp, dipole=dip, quadrupole=quad)
 
 
 def _check_tensor(
@@ -285,9 +280,7 @@ def _singlepoint_core(
             f"Core Hamiltonian missing (int_level='{cfg.ints.level}')."
         )
 
-    mats = build_integral_matrices(
-        sys.integral_setup, sys.h0_setup, sys.ihelp, pos, chrg
-    )
+    mats = build_integral_matrices(sys.integral_setup, sys.h0_setup, pos, chrg)
     entries = _build_entries(sys, pos, f, fg)
     sr = scf.solve(
         sys.numbers,

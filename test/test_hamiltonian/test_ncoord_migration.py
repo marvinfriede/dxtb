@@ -38,7 +38,7 @@ from dxtb._src.components.classicals.shortrangebond import (
 )
 from dxtb._src.components.interactions.coulomb import AES2
 from dxtb._src.components.interactions.coulomb.multipole import build_aes2_cache
-from dxtb._src.xtb import build_hcore, setup_h0
+from dxtb._src.xtb import setup_h0
 from dxtb._src.xtb.gfn0 import (
     GFN0H0Setup,
     get_gfn0_cn_model,
@@ -156,10 +156,12 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
         )
         assert not torch.allclose(cn_batch[0], cn_batch[1])
         if method == "gfn0":
-            cn_b = get_gfn0_coordination_number(core, batched_pos)
+            cn_b = vmap(lambda p: get_gfn0_coordination_number(core, p))(
+                batched_pos
+            )
             torch.testing.assert_close(cn_b, cn_batch, rtol=1e-12, atol=1e-13)
-            q_b = get_gfn0_eeq_charges(
-                core, batched_pos, torch.zeros(2, dtype=positions.dtype), cn_b
+            q_b = vmap(lambda p, q, c: get_gfn0_eeq_charges(core, p, q, c))(
+                batched_pos, torch.zeros(2, dtype=positions.dtype), cn_b
             )
             assert q_b.shape == (2, numbers.shape[-1])
             assert not torch.allclose(q_b[0], q_b[1])
@@ -168,17 +170,11 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
             ihelp.nao, device=positions.device, dtype=positions.dtype
         )
         charge_scalar = 0.0 if method == "gfn0" else None
-        h_batch = vmap(
-            lambda p: build_hcore(
-                core, p, overlap, charge=charge_scalar, ihelp=ihelp
-            )
-        )(batched_pos)
-        h0 = build_hcore(
-            core, batched_pos[0], overlap, charge=charge_scalar, ihelp=ihelp
+        h_batch = vmap(lambda p: core.hcore(p, overlap, charge=charge_scalar))(
+            batched_pos
         )
-        h1 = build_hcore(
-            core, batched_pos[1], overlap, charge=charge_scalar, ihelp=ihelp
-        )
+        h0 = core.hcore(batched_pos[0], overlap, charge=charge_scalar)
+        h1 = core.hcore(batched_pos[1], overlap, charge=charge_scalar)
         assert not torch.allclose(h0, h1)
         torch.testing.assert_close(
             h_batch, torch.stack((h0, h1), dim=0), rtol=1e-12, atol=1e-13
@@ -202,9 +198,7 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
         # Stacked setup vmap and packed batch parity
         stacked_core = stack((core, core))
         h_stacked = vmap(
-            lambda s, p: build_hcore(
-                s, p, overlap, charge=charge_scalar, ihelp=ihelp
-            )
+            lambda s, p: s.hcore(p, overlap, charge=charge_scalar)
         )(stacked_core, batched_pos)
         torch.testing.assert_close(h_stacked, h_batch, rtol=1e-12, atol=1e-13)
 
@@ -215,8 +209,8 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
         packed_charge = (
             torch.zeros(2, dtype=positions.dtype) if method == "gfn0" else None
         )
-        h_packed = build_hcore(
-            packed_setup, batched_pos, packed_overlap, charge=packed_charge
+        h_packed = packed_setup.hcore(
+            batched_pos, packed_overlap, charge=packed_charge
         )
         torch.testing.assert_close(h_packed, h_batch, rtol=1e-12, atol=1e-13)
 
@@ -233,14 +227,14 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
         gfn0_sys.term(IES) is not None
         and gfn0_sys.term(ShortRangeBond) is not None
     )
-    e_ies = ies_energy(
-        gfn0_sys.term(IES).setup,
-        batched_no2,
-        torch.zeros(2, dtype=torch.float64),
+    e_ies = vmap(lambda p, q: ies_energy(gfn0_sys.term(IES).setup, p, q))(
+        batched_no2, torch.zeros(2, dtype=torch.float64)
     ).sum(-1)
-    e_srb = short_range_bond_energy(
-        gfn0_sys.term(ShortRangeBond).setup, batched_no2
-    ).sum(-1)
+    e_srb = vmap(
+        lambda p: short_range_bond_energy(
+            gfn0_sys.term(ShortRangeBond).setup, p
+        )
+    )(batched_no2).sum(-1)
     assert not torch.allclose(e_ies[0], e_ies[1])
     assert not torch.allclose(e_srb[0], e_srb[1])
     torch.testing.assert_close(e_ies, _REF_IES_ENERGY, rtol=1e-12, atol=1e-13)
@@ -337,7 +331,9 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
     torch.testing.assert_close(
         e_d4_packed, _REF_D4_ENERGY, rtol=1e-12, atol=1e-13
     )
-    aes2_data = build_aes2_cache(gfn2_sys.term(AES2).setup, batched_lih)
+    aes2_data = vmap(lambda p: build_aes2_cache(gfn2_sys.term(AES2).setup, p))(
+        batched_lih
+    )
     mrad_sum = aes2_data.mrad.sum(-1)
     assert not torch.allclose(mrad_sum[0], mrad_sum[1])
     torch.testing.assert_close(
@@ -452,26 +448,20 @@ def test_cn_model_callers_compile_fullgraph() -> None:
             ihelp.nao, device=positions.device, dtype=positions.dtype
         )
         chrg = 0.0 if method == "gfn0" else None
-        eager_h = build_hcore(
-            core, positions, overlap, charge=chrg, ihelp=ihelp
-        )
+        eager_h = core.hcore(positions, overlap, charge=chrg)
         compiled_h0 = torch.compile(
-            lambda s, p, o: build_hcore(s, p, o, charge=chrg, ihelp=ihelp),
+            lambda s, p, o: s.hcore(p, o, charge=chrg),
             fullgraph=True,
         )
         comp_h = compiled_h0(core, positions, overlap)
         torch.testing.assert_close(comp_h, eager_h, rtol=1e-12, atol=1e-13)
 
         stacked_core = stack((core, core))
-        eager_vmap_h = vmap(
-            lambda s, p: build_hcore(s, p, overlap, charge=chrg, ihelp=ihelp)
-        )(stacked_core, batched_pos)
+        eager_vmap_h = vmap(lambda s, p: s.hcore(p, overlap, charge=chrg))(
+            stacked_core, batched_pos
+        )
         compiled_vmap_h0 = torch.compile(
-            vmap(
-                lambda s, p: build_hcore(
-                    s, p, overlap, charge=chrg, ihelp=ihelp
-                )
-            ),
+            vmap(lambda s, p: s.hcore(p, overlap, charge=chrg)),
             fullgraph=True,
         )
         comp_vmap_h = compiled_vmap_h0(stacked_core, batched_pos)

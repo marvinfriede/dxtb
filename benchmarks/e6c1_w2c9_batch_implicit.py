@@ -58,8 +58,8 @@ from dxtb._src.calculators.batch_implicit import (  # noqa: E402
 from dxtb._src.calculators.model import Model  # noqa: E402
 from dxtb.config import Config  # noqa: E402
 from dxtb.scf import (  # noqa: E402
-    SCFVariable,
     SCFStrategy,
+    SCFVariable,
     strategy_preset,
 )
 
@@ -145,7 +145,7 @@ def setup_w2_model_and_system(
     for p in model.par.parameters():
         if p.is_floating_point():
             p.requires_grad_(trainable)
-    system = model.setup(numbers, batch_mode=0)
+    system = model.setup(numbers)
     return model, system
 
 
@@ -492,7 +492,7 @@ def run_batch_benchmark(
         serial_pos_grads = []
         serial_param_accum = [None] * len(model_param_items)
         for idx in range(nconformers):
-            serial_system = model.setup(numbers, batch_mode=0)
+            serial_system = model.setup(numbers)
             s_pos = (
                 positions[idx : idx + 1].detach().clone().requires_grad_(True)
             )

@@ -145,7 +145,7 @@ def _numhess(numbers: Tensor, positions: Tensor) -> Tensor:
     def _gradfcn(pos: Tensor) -> Tensor:
         pos.requires_grad_(True)
         energy = disp.get_energy(pos, cache)
-        gradient = disp.get_gradient(energy, pos)
+        (gradient,) = torch.autograd.grad(energy.sum(), pos)
         pos.detach_()
         return gradient.detach()
 
@@ -242,8 +242,6 @@ def test_gfn2_d4_nested_jacrev_jacfwd_and_small_nat(
     """Verify jacrev(jacrev), jacrev(jacfwd), jacfwd(jacfwd), and nat = 1, 2."""
     from torch.func import grad, jacfwd
 
-    from dxtb._src.components.classicals.dispersion.d4 import _eval_d4_general
-
     dd: DD = {"dtype": dtype, "device": DEVICE}
     tol = 1e-12 if dtype is torch.float64 else 1e-4
     numbers = torch.tensor(nums_list, device=DEVICE)
@@ -261,16 +259,8 @@ def test_gfn2_d4_nested_jacrev_jacfwd_and_small_nat(
         """Atom-resolved ATM dispersion energy vector."""
         return dispersion_d4_energy(setup, pos, 0.0)
 
-    def e_sum_ref(pos: Tensor) -> Tensor:
-        """Pure-ATen scalar ATM dispersion reference."""
-        return _eval_d4_general(setup, pos, pos.new_tensor(0.0), None).sum()
-
-    def e_vec_ref(pos: Tensor) -> Tensor:
-        """Pure-ATen atom-resolved ATM dispersion reference."""
-        return _eval_d4_general(setup, pos, pos.new_tensor(0.0), None)
-
-    h_ref = jacrev(grad(e_sum_ref))(positions)
-    hv_ref = jacrev(jacrev(e_vec_ref))(positions)
+    h_ref = jacrev(grad(e_sum))(positions)
+    hv_ref = jacfwd(jacrev(e_vec))(positions)
 
     torch.testing.assert_close(
         jacrev(jacrev(e_sum))(positions), h_ref, atol=tol, rtol=tol

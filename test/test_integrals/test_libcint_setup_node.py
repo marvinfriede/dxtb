@@ -144,7 +144,7 @@ def test_libcint_setup_node_schema_snapshot_and_conversion(
     assert all(a.dtype == torch.float64 for a in core.alphas)
     assert all(c.dtype == torch.float64 for c in core.coeffs)
     assert core.numbers.dtype in (torch.int32, torch.int64)
-    assert core.active_atoms is None
+    assert not hasattr(core, "active_atoms")
 
     flat, spec = tree_flatten(core)
     rebuilt = tree_unflatten(flat, spec)
@@ -238,21 +238,13 @@ def test_libcint_system_node_history_and_parity(
     a = positions.clone().requires_grad_()
     b = positions.clone()
     b[1, 0] += 0.07
-    core_a = build_integral_matrices(
-        core_outer, calc.system.h0_setup, node_ihelp, a, 0.0
-    )
-    sys_a = build_integral_matrices(
-        system_outer, calc.system.h0_setup, calc.system.ihelp, a, 0.0
-    )
+    core_a = build_integral_matrices(core_outer, calc.system.h0_setup, a, 0.0)
+    sys_a = build_integral_matrices(system_outer, calc.system.h0_setup, a, 0.0)
     for name in ("overlap", "dipole", "quadrupole", "hcore"):
         torch.testing.assert_close(getattr(core_a, name), getattr(sys_a, name))
 
-    build_integral_matrices(
-        core_outer, calc.system.h0_setup, node_ihelp, b, 0.0
-    )
-    repeated = build_integral_matrices(
-        core_outer, calc.system.h0_setup, node_ihelp, a, 0.0
-    )
+    build_integral_matrices(core_outer, calc.system.h0_setup, b, 0.0)
+    repeated = build_integral_matrices(core_outer, calc.system.h0_setup, a, 0.0)
     for name in ("overlap", "dipole", "quadrupole", "hcore"):
         torch.testing.assert_close(
             getattr(repeated, name), getattr(core_a, name)
@@ -486,7 +478,7 @@ def test_libcint_eval_does_not_reexpand_cgtos_and_builds_basis_once(
     )
     s2g_calls = 0
     lc_basis_calls = 0
-    build_integral_matrices(isetup, calc.system.h0_setup, ihelp, positions, 0.0)
+    build_integral_matrices(isetup, calc.system.h0_setup, positions, 0.0)
     assert s2g_calls == 0
     assert lc_basis_calls == 1
 
@@ -515,7 +507,6 @@ def test_libcint_native_ket_moments_match_pytorch(name: str) -> None:
             build_integral_matrices(
                 calc.system.integral_setup,
                 calc.system.h0_setup,
-                calc.system.ihelp,
                 positions,
                 0.0,
             )
@@ -524,7 +515,6 @@ def test_libcint_native_ket_moments_match_pytorch(name: str) -> None:
         matrices = build_integral_matrices(
             calc.system.integral_setup,
             calc.system.h0_setup,
-            calc.system.ihelp,
             variable_positions,
             0.0,
         )
@@ -606,19 +596,14 @@ def test_libcint_full_singlepoint_matches_pytorch(
     )
 
 
-def test_zero_padded_single_system_moments_match_unpadded_on_both_drivers() -> (
-    None
-):
-    """Zero-padded Z=0 slots evaluate cleanly and match unpadded moments."""
-    from dxtb._src.integral.driver.libcint import (
-        evaluate_moments as evaluate_libcint_moments,
-    )
+def test_setup_libcint_rejects_zero_padded_numbers() -> None:
+    """setup_libcint rejects Z <= 0 padding slots; wrappers strip padding first."""
+    from tad_mctc import Structure
+
     from dxtb._src.integral.driver.pytorch import (
         evaluate_moments as evaluate_pytorch_moments,
     )
-    from dxtb._src.integral.driver.pytorch import (
-        setup_integrals as setup_pytorch,
-    )
+    from dxtb.integrals.wrappers import overlap
 
     par = ParamModule(GFN2_XTB, dtype=torch.float64)
     nums_ref = torch.tensor([8, 1])
@@ -642,21 +627,22 @@ def test_zero_padded_single_system_moments_match_unpadded_on_both_drivers() -> (
     ovlp_pt, dip_pt, quad_pt = evaluate_pytorch_moments(
         pytorch_setup(bas_pad), pos_pad, labels.INTLEVEL_QUADRUPOLE
     )
-    lc_setup = libcint_setup(nums_pad, bas_pad)
-    assert lc_setup.active_atoms is not None
-    ovlp_lc, dip_lc, quad_lc = evaluate_libcint_moments(
-        lc_setup, pos_pad, labels.INTLEVEL_QUADRUPOLE
-    )
+    assert dip_pt is not None and dip_ref is not None
+    assert quad_pt is not None and quad_ref is not None
+    torch.testing.assert_close(ovlp_pt, ovlp_ref, atol=1e-12, rtol=1e-12)
+    torch.testing.assert_close(dip_pt, dip_ref, atol=1e-12, rtol=1e-12)
+    torch.testing.assert_close(quad_pt, quad_ref, atol=1e-12, rtol=1e-12)
 
-    for actual_o, actual_d, actual_q in (
-        (ovlp_pt, dip_pt, quad_pt),
-        (ovlp_lc, dip_lc, quad_lc),
-    ):
-        assert actual_d is not None and dip_ref is not None
-        assert actual_q is not None and quad_ref is not None
-        torch.testing.assert_close(actual_o, ovlp_ref, atol=1e-12, rtol=1e-12)
-        torch.testing.assert_close(actual_d, dip_ref, atol=1e-12, rtol=1e-12)
-        torch.testing.assert_close(actual_q, quad_ref, atol=1e-12, rtol=1e-12)
+    with pytest.raises(ValueError, match="positive atomic numbers"):
+        libcint_setup(nums_pad, bas_pad)
+
+    # Wrappers strip Z <= 0 padding before setup_libcint.
+    ovlp_wrap = overlap(
+        Structure(numbers=nums_pad, positions=pos_pad),
+        par,
+        driver=labels.INTDRIVER_LIBCINT,
+    )
+    torch.testing.assert_close(ovlp_wrap, ovlp_ref, atol=1e-12, rtol=1e-12)
 
 
 def test_independent_backward_passes_and_functional_slater_jacrev() -> None:
@@ -680,17 +666,13 @@ def test_independent_backward_passes_and_functional_slater_jacrev() -> None:
         assert isetup is not None and h0_setup is not None
 
         p1 = pos1.clone().requires_grad_(True)
-        m1 = build_integral_matrices(
-            isetup, h0_setup, calc.system.ihelp, p1, 0.0
-        )
+        m1 = build_integral_matrices(isetup, h0_setup, p1, 0.0)
         assert m1.quadrupole is not None
         (m1.overlap.square().sum() + m1.quadrupole.square().sum()).backward()
         assert p1.grad is not None and torch.isfinite(p1.grad).all()
 
         p2 = pos2.clone().requires_grad_(True)
-        m2 = build_integral_matrices(
-            isetup, h0_setup, calc.system.ihelp, p2, 0.0
-        )
+        m2 = build_integral_matrices(isetup, h0_setup, p2, 0.0)
         assert m2.quadrupole is not None
         (m2.overlap.square().sum() + m2.quadrupole.square().sum()).backward()
         assert p2.grad is not None and torch.isfinite(p2.grad).all()
@@ -746,62 +728,39 @@ def test_setup_libcint_rejects_mismatched_numbers_and_index_helper() -> None:
         libcint_setup(torch.unique(numbers), mismatched_basis)
 
 
-def test_libcint_noncontiguous_padding_unsorted_masks_and_unstack() -> None:
-    """WP3: noncontiguous Z=0 padding, unsorted Fe/Si/H, masks, and unstacking."""
+def test_libcint_unsorted_elements_padding_rejection_and_unstack() -> None:
+    """Unsorted Fe/Si/H parity, Z <= 0 rejection, shape check, and unstacking."""
     import copy
 
     from dxtb._src.xtb import setup_h0
 
     par = ParamModule(GFN2_XTB, dtype=torch.float64)
     nums_pad = torch.tensor([0, 26, 0, 14, 0, 1], dtype=torch.long)
-    pos_pad = torch.tensor(
-        [
-            [10.0, 20.0, 30.0],
-            [0.0, 0.0, 0.0],
-            [-5.0, -6.0, -7.0],
-            [0.0, 0.0, 4.1],
-            [11.0, 12.0, 13.0],
-            [0.0, 2.9, 1.2],
-        ],
+    ihelp_pad = IndexHelper.from_numbers(nums_pad, par)
+    with pytest.raises(ValueError, match="positive atomic numbers"):
+        setup_integral_evaluation(
+            nums_pad,
+            par,
+            ihelp_pad,
+            driver_type=labels.INTDRIVER_LIBCINT,
+            intlevel=labels.INTLEVEL_QUADRUPOLE,
+            dtype=torch.float64,
+        )
+
+    nums_act = torch.tensor([26, 14, 1], dtype=torch.long)
+    pos_act = torch.tensor(
+        [[0.0, 0.0, 0.0], [0.0, 0.0, 4.1], [0.0, 2.9, 1.2]],
         dtype=torch.float64,
     )
-    ihelp_pad = IndexHelper.from_numbers(nums_pad, par)
-    pt_pad = setup_integral_evaluation(
-        nums_pad,
+    ihelp_act = IndexHelper.from_numbers(nums_act, par)
+    pt_act = setup_integral_evaluation(
+        nums_act,
         par,
-        ihelp_pad,
+        ihelp_act,
         driver_type=labels.INTDRIVER_PYTORCH,
         intlevel=labels.INTLEVEL_QUADRUPOLE,
         dtype=torch.float64,
     )
-    lc_pad = setup_integral_evaluation(
-        nums_pad,
-        par,
-        ihelp_pad,
-        driver_type=labels.INTDRIVER_LIBCINT,
-        intlevel=labels.INTLEVEL_QUADRUPOLE,
-        dtype=torch.float64,
-    )
-    assert (
-        pt_pad is not None and lc_pad is not None and lc_pad.libcint is not None
-    )
-    assert lc_pad.libcint.active_atoms is not None
-    assert lc_pad.libcint.active_atoms.tolist() == [1, 3, 5]
-    assert all(num > 0 for num, _ in lc_pad.libcint.shell_layout)
-
-    h0_pad = setup_h0(
-        nums_pad,
-        par,
-        ihelp_pad,
-        device=torch.device("cpu"),
-        dtype=torch.float64,
-    )
-    m_pt = build_integral_matrices(pt_pad, h0_pad, ihelp_pad, pos_pad, 0.0)
-    m_lc = build_integral_matrices(lc_pad, h0_pad, ihelp_pad, pos_pad, 0.0)
-
-    nums_act = torch.tensor([26, 14, 1], dtype=torch.long)
-    pos_act = pos_pad[[1, 3, 5]]
-    ihelp_act = IndexHelper.from_numbers(nums_act, par)
     lc_act = setup_integral_evaluation(
         nums_act,
         par,
@@ -810,7 +769,11 @@ def test_libcint_noncontiguous_padding_unsorted_masks_and_unstack() -> None:
         intlevel=labels.INTLEVEL_QUADRUPOLE,
         dtype=torch.float64,
     )
-    assert lc_act is not None
+    assert (
+        pt_act is not None and lc_act is not None and lc_act.libcint is not None
+    )
+    assert all(num > 0 for num, _ in lc_act.libcint.shell_layout)
+
     h0_act = setup_h0(
         nums_act,
         par,
@@ -818,7 +781,8 @@ def test_libcint_noncontiguous_padding_unsorted_masks_and_unstack() -> None:
         device=torch.device("cpu"),
         dtype=torch.float64,
     )
-    m_act = build_integral_matrices(lc_act, h0_act, ihelp_act, pos_act, 0.0)
+    m_pt = build_integral_matrices(pt_act, h0_act, pos_act, 0.0)
+    m_lc = build_integral_matrices(lc_act, h0_act, pos_act, 0.0)
 
     torch.testing.assert_close(
         m_lc.overlap, m_pt.overlap, atol=1e-13, rtol=1e-13
@@ -828,25 +792,14 @@ def test_libcint_noncontiguous_padding_unsorted_masks_and_unstack() -> None:
         m_lc.quadrupole, m_pt.quadrupole, atol=1e-13, rtol=1e-13
     )
     torch.testing.assert_close(m_lc.hcore, m_pt.hcore, atol=1e-13, rtol=1e-13)
-    torch.testing.assert_close(m_lc.overlap, m_act.overlap, atol=0.0, rtol=0.0)
-    torch.testing.assert_close(
-        m_lc.quadrupole, m_act.quadrupole, atol=0.0, rtol=0.0
-    )
 
-    # Mask overlapping Z=0 padding slots still strips Z<=0 placeholders safely.
-    mask_with_zero = torch.tensor([True, True, True, False, False, True])
-    b_mask, s_mask = lc_pad.libcint.create_libcint(pos_pad, mask=mask_with_zero)
-    ov_mask = libcint.overlap(b_mask, s_mask)
     nums_feh = torch.tensor([26, 1], dtype=torch.long)
-    pos_feh = pos_pad[[1, 5]]
+    pos_feh = pos_act[[0, 2]]
     _, lc_feh = _basis_and_setup(nums_feh, par)
-    ov_feh = libcint.overlap(*lc_feh.create_libcint(pos_feh))
-    torch.testing.assert_close(ov_mask, ov_feh, atol=0.0, rtol=0.0)
-
     with pytest.raises(ValueError, match="Expected positions of shape"):
         lc_feh.create_libcint(pos_feh[:1])
-    with pytest.raises(ValueError, match="Expected mask of shape"):
-        lc_feh.create_libcint(pos_feh, mask=torch.tensor([True]))
+    with pytest.raises(TypeError):
+        lc_feh.create_libcint(pos_feh, mask=torch.tensor([True, True]))  # type: ignore[call-arg]
 
     # Stack and unstack roundtrip preserves modified parameter values.
     par_alt = copy.deepcopy(GFN2_XTB)
@@ -929,14 +882,12 @@ def test_cuda_system_with_cpu_libcint_and_native_pytorch_no_index_transfer(
         m_pt = build_integral_matrices(
             calc_pt.system.integral_setup,
             calc_pt.system.h0_setup,
-            calc_pt.system.ihelp,
             p_pt,
             0.0,
         )
         m_lc = build_integral_matrices(
             calc_lc.system.integral_setup,
             calc_lc.system.h0_setup,
-            calc_lc.system.ihelp,
             p_lc,
             0.0,
         )
@@ -984,7 +935,6 @@ def test_cuda_system_with_cpu_libcint_and_native_pytorch_no_index_transfer(
         matrices = build_integral_matrices(
             calc.system.integral_setup,
             calc.system.h0_setup,
-            calc.system.ihelp,
             pos_a,
             0.0,
         )

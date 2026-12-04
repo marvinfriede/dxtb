@@ -95,7 +95,6 @@ class LibcintIntegralSetup(Node):
     numbers: Tensor = child(keep_dtype=True)
     alphas: tuple[Tensor, ...] = child()
     coeffs: tuple[Tensor, ...] = child()
-    active_atoms: Tensor | None = child(default=None, keep_dtype=True)
     shell_layout: ShellLayout = context()
 
     def _validate(self) -> None:
@@ -125,19 +124,6 @@ class LibcintIntegralSetup(Node):
                 )
 
         tensors: list[Tensor] = [self.numbers, *self.alphas, *self.coeffs]
-        if self.active_atoms is not None:
-            if (
-                self.active_atoms.is_floating_point()
-                or self.active_atoms.dtype is torch.bool
-                or self.active_atoms.ndim != self.numbers.ndim
-                or self.active_atoms.shape[:-1] != batch_shape
-                or self.active_atoms.shape[-1] > self.numbers.shape[-1]
-            ):
-                raise ValueError(
-                    "LibcintIntegralSetup.active_atoms must be an integer "
-                    "index tensor bounded by numbers."
-                )
-            tensors.append(self.active_atoms)
 
         seen_elements: set[int] = set()
         for number, element_shells in self.shell_layout:
@@ -172,8 +158,6 @@ class LibcintIntegralSetup(Node):
     def create_libcint(
         self,
         positions: Tensor,
-        *,
-        mask: Tensor | None = None,
     ) -> tuple[libcint.Basis, libcint.Structure]:
         """Construct call-local libcint basis and structure for ``positions``."""
         # pylint: disable=import-outside-toplevel
@@ -208,28 +192,9 @@ class LibcintIntegralSetup(Node):
                 for angmom, shell_idx in element_shells
             ]
 
-        numbers = self.numbers
-        if mask is not None:
-            if mask.shape != numbers.shape:
-                raise ValueError(
-                    f"Expected mask of shape {tuple(numbers.shape)}, "
-                    f"got {tuple(mask.shape)}."
-                )
-            if mask.device.type != "cpu":
-                mask = mask.to(device=torch.device("cpu"))
-            if self.active_atoms is not None:
-                mask = mask & (numbers > 0)
-            numbers = torch.masked_select(numbers, mask)
-            positions = torch.masked_select(
-                positions, mask.unsqueeze(-1)
-            ).reshape((-1, 3))
-        elif self.active_atoms is not None:
-            numbers = numbers.index_select(0, self.active_atoms)
-            positions = positions.index_select(-2, self.active_atoms)
-
         return (
             libcint.Basis(shells=shells_by_element),
-            libcint.Structure(numbers=numbers, positions=positions),
+            libcint.Structure(numbers=self.numbers, positions=positions),
         )
 
 
@@ -246,7 +211,7 @@ def setup_libcint(
     Parameters
     ----------
     numbers : Tensor
-        Atomic numbers of one single System (shape: ``(nat,)``).
+        Positive atomic numbers of one single System (shape: ``(nat,)``).
     ihelp : IndexHelper
         Index helper of ``numbers``.
     expansion : CGTOExpansion
@@ -265,7 +230,13 @@ def setup_libcint(
         )
 
     cpu = torch.device("cpu")
-    numbers = numbers.to(device=cpu)
+    numbers = numbers.to(device=cpu).clone()
+    if any(z <= 0 for z in _to_int_list(numbers)):
+        raise ValueError(
+            "Libcint setup requires positive atomic numbers (Z > 0); "
+            "strip padding atoms before calling setup_libcint."
+        )
+
     alphas = tuple(alpha.to(device=cpu) for alpha in expansion.alphas)
     coeffs = tuple(coeff.to(device=cpu) for coeff in expansion.coeffs)
 
@@ -273,20 +244,9 @@ def setup_libcint(
         torch.unique(numbers), ihelp.ushells_per_unique, ihelp.unique_angular
     )
 
-    numbers = numbers.clone()
-    active_atoms: Tensor | None = None
-    num_list = _to_int_list(numbers)
-    if any(z <= 0 for z in num_list):
-        active_atoms = torch.tensor(
-            [idx for idx, z in enumerate(num_list) if z > 0],
-            dtype=torch.long,
-            device=cpu,
-        )
-
     return LibcintIntegralSetup(
         numbers=numbers,
         alphas=alphas,
         coeffs=coeffs,
-        active_atoms=active_atoms,
         shell_layout=shell_layout,
     )

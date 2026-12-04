@@ -162,7 +162,12 @@ class PytorchIntegralSetup(Node):
                 "PyTorch integral setup alphas and coeffs must match "
                 "pair_plan.unique_angular."
             )
-        batch_shape = self.pair_plan.atom.shape[:-1]
+        if self.pair_plan.groups:
+            batch_shape = self.pair_plan.groups[0].atom_b.shape[:-1]
+        elif self.pair_plan.comp_axes is not None:
+            batch_shape = self.pair_plan.comp_axes.shape[:-2]
+        else:
+            batch_shape = self.alphas[0].shape[:-1] if self.alphas else ()
         for alpha, coeff in zip(self.alphas, self.coeffs):
             if (
                 alpha.ndim < 1

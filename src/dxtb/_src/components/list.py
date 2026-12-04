@@ -72,12 +72,6 @@ class ComponentListABC(ABC):
         """
 
     @abstractmethod
-    def get_gradient(self, *args: Any, **kwargs: Any) -> Tensor:
-        """
-        Compute the gradient for a list of components.
-        """
-
-    @abstractmethod
     def get_cache(self, *args: Any, **kwargs: Any) -> ComponentListCacheABC:
         """
         Create restart data for all components.

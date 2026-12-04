@@ -18,7 +18,7 @@
 Test availability of external libraries.
 """
 
-from dxtb._src.exlibs.available import has_libcint, has_pyscf, has_scipy
+from dxtb._src.exlibs.available import has_libcint, has_pyscf
 
 
 def test_libcint() -> None:
@@ -33,10 +33,3 @@ def test_pyscf() -> None:
         assert has_pyscf is True
     else:
         assert has_pyscf is False
-
-
-def test_scipy() -> None:
-    if has_scipy is True:
-        assert has_scipy is True
-    else:
-        assert has_scipy is False

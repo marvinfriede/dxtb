@@ -35,12 +35,13 @@ from tad_mctc import Structure, storch
 from tad_mctc.batch import real_pairs
 from tad_mctc.exceptions import DeviceError
 from tad_mctc.ncoord import cn_gfn2
+from tad_mctc.tools.compile import is_compiling
 from tad_mctc.tree import Node, child
 
 from dxtb import IndexHelper
 from dxtb._src.param import Param, ParamModule, as_param_module
 from dxtb._src.typing import DD, Tensor, override
-from dxtb._src.utils.tensors import normalize_device
+from dxtb._src.utils.tensors import disable_functorch, normalize_device
 
 from ..base import Interaction, InteractionCache
 
@@ -56,6 +57,24 @@ __all__ = [
 
 LABEL_AES2 = "AES2"
 """Label for the 'AES2' interaction, coinciding with the class name."""
+
+_QUAD_SCALE = (1.0, 2.0, 1.0, 2.0, 2.0, 1.0)
+_QUAD_SCALE_CACHE: dict[tuple[torch.dtype, torch.device], Tensor] = {}
+
+
+def _quad_scale(like: Tensor) -> Tensor:
+    """Return cached ``[1, 2, 1, 2, 2, 1]`` packed-quadrupole weights."""
+    if is_compiling():
+        return like.new_tensor(_QUAD_SCALE)
+    key = (like.dtype, like.device)
+    scale = _QUAD_SCALE_CACHE.get(key)
+    if scale is None:
+        with disable_functorch():
+            scale = torch.tensor(
+                _QUAD_SCALE, dtype=like.dtype, device=like.device
+            )
+        _QUAD_SCALE_CACHE[key] = scale
+    return scale
 
 
 class AES2Setup(Node):
@@ -149,14 +168,7 @@ def build_aes2_cache(setup: AES2Setup, positions: Tensor) -> AES2Cache:
     AES2Cache
         Cache for the anisotropic second-order electrostatics.
     """
-    # The setup may hold one structure for several geometries (e.g., the
-    # conformers of a molecule), so the numbers follow the positions' shape.
-    cn = cn_gfn2(
-        Structure(
-            numbers=setup.numbers.expand(positions.shape[:-1]),
-            positions=positions,
-        )
-    )
+    cn = cn_gfn2(Structure(numbers=setup.numbers, positions=positions))
     # tblite: coulomb/multipole.f90::get_mrad (Eq.29: CN-damped multipole radii)
     t1 = torch.exp(-setup.kexp * (cn - setup.vcn - setup.shift))
     t2 = (setup.rmax - setup.rad) / (1.0 + t1)
@@ -176,20 +188,6 @@ def build_aes2_cache(setup: AES2Setup, positions: Tensor) -> AES2Cache:
         amat_sd=amat_sd,
         amat_dd=amat_dd,
         amat_sq=amat_sq,
-        amat_dd_2d=_dipole_dipole_matrix(amat_dd),
-    )
-
-
-def _dipole_dipole_matrix(amat_dd: Tensor) -> Tensor:
-    """
-    Reshape the dipole-dipole interaction ``(..., nat, nat, 3, 3)`` to a
-    ``(..., 3 * nat, 3 * nat)`` matrix for matrix-vector products.
-    """
-    nat = amat_dd.shape[-3]
-    return (
-        amat_dd.movedim(-2, -3)
-        .contiguous()
-        .reshape(*amat_dd.shape[:-4], nat * 3, nat * 3)
     )
 
 
@@ -216,19 +214,13 @@ class AES2Cache(InteractionCache):
     amat_dd: Tensor = child()
     """
     Interaction matrix for dipoles and dipoles
-    (shape: ``(..., nat, nat, 3, 3)``).
+    (shape: ``(..., 3 * nat, 3 * nat)``).
     """
 
     amat_sq: Tensor = child()
     """
     Interaction matrix for charges and quadrupoles
     (shape: ``(..., nat, nat, 6)``).
-    """
-
-    amat_dd_2d: Tensor | None = child(default=None)
-    """
-    ``amat_dd`` as a ``(..., 3 * nat, 3 * nat)`` matrix. ``None`` derives it
-    from ``amat_dd`` when needed.
     """
 
 
@@ -384,12 +376,7 @@ class AES2(Interaction):
         vdp_sd = (
             qat.unsqueeze(-2) @ cache.amat_sd.reshape(*lead, nat, nat * 3)
         ).reshape(*lead, nat, 3)
-        dd_2d = (
-            cache.amat_dd_2d
-            if cache.amat_dd_2d is not None
-            else _dipole_dipole_matrix(cache.amat_dd)
-        )
-        vdp_dd = 0.5 * (qdp.reshape(*lead, 1, nat * 3) @ dd_2d).reshape(
+        vdp_dd = 0.5 * (qdp.reshape(*lead, 1, nat * 3) @ cache.amat_dd).reshape(
             *lead, nat, 3
         )
 
@@ -437,8 +424,7 @@ class AES2(Interaction):
         # tblite: coulomb/multipole.f90::get_kernel_energy
         # (ke = qk * dot(qqp * scale, qqp)); the off-diagonal components of
         # the packed quadrupole count twice
-        scale = qqp.new_tensor([1, 2, 1, 2, 2, 1])
-        ke = (cache.qkernel * qqp * scale * qqp).sum(dim=-1)
+        ke = (cache.qkernel * qqp * _quad_scale(qqp) * qqp).sum(dim=-1)
 
         return ke + (vqp * qqp).sum(dim=-1)
 
@@ -517,12 +503,9 @@ class AES2(Interaction):
         vdp_sd = (
             qat.unsqueeze(-2) @ cache.amat_sd.reshape(*lead, nat, nat * 3)
         ).reshape(*lead, nat, 3)
-        dd_2d = (
-            cache.amat_dd_2d
-            if cache.amat_dd_2d is not None
-            else _dipole_dipole_matrix(cache.amat_dd)
+        vdp_dd = (qdp.reshape(*lead, 1, nat * 3) @ cache.amat_dd).reshape(
+            *lead, nat, 3
         )
-        vdp_dd = (qdp.reshape(*lead, 1, nat * 3) @ dd_2d).reshape(*lead, nat, 3)
 
         # tblite: coulomb/multipole.f90::get_kernel_potential
         kernel_pot_dp = 2 * cache.dkernel * qdp
@@ -564,8 +547,7 @@ class AES2(Interaction):
         ).reshape(*lead, nat, 6)
 
         # tblite: coulomb/multipole.f90::get_kernel_potential
-        scale = qqp.new_tensor([1, 2, 1, 2, 2, 1])
-        kernel_pot_qp = 2 * cache.qkernel * qqp * scale
+        kernel_pot_qp = 2 * cache.qkernel * qqp * _quad_scale(qqp)
 
         return vqp + kernel_pot_qp
 
@@ -599,7 +581,7 @@ def _build_atom_coulomb_matrix(
     tuple[Tensor, Tensor, Tensor]
         Interaction matrices for:
         - charges and dipoles (shape: ``(..., nat, nat, 3)``),
-        - dipoles and dipoles (shape: ``(..., nat, nat, 3, 3)``),
+        - dipoles and dipoles (shape: ``(..., 3 * nat, 3 * nat)``),
         - charges and quadrupoles (shape: ``(..., nat, nat, 6)``).
     """
     # Invalid atom pairs include padded atoms and the physical diagonal. Make
@@ -608,60 +590,45 @@ def _build_atom_coulomb_matrix(
     # coincident padded coordinates.
     pair_mask = mask.to(dtype=torch.bool, device=positions.device)
     displacement = positions.unsqueeze(-2) - positions.unsqueeze(-3)
-    safe_displacement = torch.zeros_like(displacement) + positions.new_tensor(
-        (1.0, 0.0, 0.0)
-    )
     displacement = torch.where(
-        pair_mask.unsqueeze(-1), displacement, safe_displacement
+        pair_mask.unsqueeze(-1),
+        displacement,
+        positions.new_tensor((1.0, 0.0, 0.0)),
     )
     dist = torch.linalg.vector_norm(displacement, dim=-1)
     dist = torch.where(pair_mask, dist, torch.ones_like(dist))
 
-    # (nb, nat, nat)
+    # (..., nat, nat)
     g1 = storch.safe_reciprocal(dist)
     g3 = g1 * g1 * g1
     g5 = g3 * g1 * g1
 
-    # (nb, nat, nat)
+    # (..., nat, nat)
     rr = 0.5 * (rad.unsqueeze(-1) + rad.unsqueeze(-2)) * g1
     fdmp3 = 1.0 / (1.0 + 6.0 * rr**dmp3)
     fdmp5 = 1.0 / (1.0 + 6.0 * rr**dmp5)
 
-    # (nb, nat, nat, 3)
+    # (..., nat, nat, 3)
     rij = torch.where(pair_mask.unsqueeze(-1), displacement, 0.0)
 
-    # Monopole / Dipole
+    # Monopole / Dipole: (..., nat, nat, 3)
+    sd = rij * (g3 * fdmp3).unsqueeze(-1)
 
-    # (nb, nat, nat, 1)
-    _g3 = g3.unsqueeze(-1)
-    _fdmp3 = fdmp3.unsqueeze(-1)
-
-    # (nb, nat, nat, 3) * (nb, nat, nat, 1) -> (nb, nat, nat, 3)
-    sd = rij * _g3 * _fdmp3
-
-    # Dipole / Dipole
-
-    # (nb, nat, nat, 1)
-    _g5 = g5.unsqueeze(-1)
-    _fdmp5 = fdmp5.unsqueeze(-1)
-    g5_fdmp5 = _g5 * _fdmp5
-
-    # (nb, nat, nat, 1, 1)
-    _g5_fdmp5 = g5_fdmp5.unsqueeze(-1)
-
-    # (nb, 1, 1, 3, 3)
-    unity = torch.eye(3, device=positions.device, dtype=positions.dtype)
-    unity = unity.unsqueeze(-3).unsqueeze(-3)
-
-    # (nb, nat, nat, 3, 3)
+    # Dipole / Dipole: build directly in (..., nat, 3, nat, 3) layout so
+    # flattening to (..., 3 * nat, 3 * nat) is a zero-copy view.
+    nat = positions.shape[-2]
+    g5_fdmp5 = g5 * fdmp5
+    unity = torch.eye(3, device=positions.device, dtype=positions.dtype).view(
+        1, 3, 1, 3
+    )
     dd = (
-        unity * _g3.unsqueeze(-1) * _fdmp5.unsqueeze(-1)
-        - rij.unsqueeze(-1) * rij.unsqueeze(-2) * 3 * _g5_fdmp5
+        unity * (g3 * fdmp5)[..., :, None, :, None]
+        - rij.movedim(-1, -2).unsqueeze(-1)
+        * rij.unsqueeze(-3)
+        * (3.0 * g5_fdmp5)[..., :, None, :, None]
     )
 
-    # Monopole / Quadrupole
-
-    # (nb, nat, nat, 6)
+    # Monopole / Quadrupole: (..., nat, nat, 6)
     sq = torch.stack(
         (
             rij[..., 0] * rij[..., 0],
@@ -673,15 +640,15 @@ def _build_atom_coulomb_matrix(
         ),
         dim=-1,
     )
-
-    # (nb, nat, nat, 6) * (nb, nat, nat, 1) -> (nb, nat, nat, 6)
-    sq = sq * g5_fdmp5
+    sq = sq * g5_fdmp5.unsqueeze(-1)
 
     # Explicitly clear every invalid pair. In particular, the isotropic part
     # of ``dd`` is nonzero even when ``rij`` is zero, so masking only the
     # displacement does not suppress padded dipole couplings.
     sd = torch.where(pair_mask.unsqueeze(-1), sd, 0.0)
-    dd = torch.where(pair_mask[..., None, None], dd, 0.0)
+    dd = torch.where(pair_mask[..., :, None, :, None], dd, 0.0).reshape(
+        *positions.shape[:-2], nat * 3, nat * 3
+    )
     sq = torch.where(pair_mask.unsqueeze(-1), sq, 0.0)
 
     return sd, dd, sq

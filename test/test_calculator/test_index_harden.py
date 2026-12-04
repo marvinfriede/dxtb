@@ -66,14 +66,16 @@ def _build_water_systems() -> (
 def test_strictly_1d_model_setup_validation() -> None:
     """Model.setup enforces strictly 1D single-molecule atomic numbers."""
     model, _, sys_oh2, sys_hoh, _, _ = _build_water_systems()
-    assert sys_oh2.batch_mode == 0 and sys_hoh.batch_mode == 0
+    assert not hasattr(sys_oh2, "batch_mode") and not hasattr(
+        sys_hoh, "batch_mode"
+    )
+    assert sys_oh2.ihelp.batch_mode == 0 and sys_hoh.ihelp.batch_mode == 0
     assert not torch.equal(
         sys_oh2.ihelp.atom_to_unique, sys_hoh.ihelp.atom_to_unique
     )
 
-    for bad_bm in (1, 2):
-        with pytest.raises(ValueError, match="1D"):
-            model.setup(sys_oh2.numbers, batch_mode=bad_bm)
+    with pytest.raises(TypeError):
+        model.setup(sys_oh2.numbers, batch_mode=1)  # type: ignore[call-arg]
 
     with pytest.raises(ValueError, match="1D"):
         model.setup(torch.tensor([[8, 1, 1], [8, 1, 1]], dtype=torch.int64))
@@ -160,7 +162,7 @@ def test_dynamo_fullgraph_kernels() -> None:
         assert sys_oh2.integral_setup is not None
         assert sys_oh2.h0_setup is not None
         mats = build_integral_matrices(
-            sys_oh2.integral_setup, sys_oh2.h0_setup, sys_oh2.ihelp, p, chrg0
+            sys_oh2.integral_setup, sys_oh2.h0_setup, p, chrg0
         )
         return mats.overlap, mats.hcore
 

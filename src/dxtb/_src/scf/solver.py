@@ -257,8 +257,6 @@ def setup_solver_settings(
     config: ConfigSCF, dtype: torch.dtype
 ) -> SCFSolverSettings:
     """Build ``SCFSolverSettings`` from ``config`` and working ``dtype``."""
-    if config.maxiter < 0:
-        raise ValueError("The SCF solver requires maxiter >= 0.")
     assert config.x_atol is not None and config.x_atol_max is not None
     dyn = DynamicDampingSettings(
         config.damp_dynamic, config.damp_dynamic_factor
@@ -345,7 +343,7 @@ def _eval_cand_raw(
     mx_raw, raw = problem.map_primal(x)
     cx = proj_state(mx_raw) if (proj_fock and proj_state) else mx_raw
     res = SCFConvergence.residual(cx - x, proj_res)
-    d, emo, f_status = raw[2], raw[3], raw[10]
+    d, emo, f_status = raw[2], raw[3], raw[9]
     fin = (
         torch.isfinite(cx).all()
         & torch.isfinite(emo).all()

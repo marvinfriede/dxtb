@@ -29,7 +29,6 @@ from dxtb import IndexHelper
 from dxtb._src.integral.driver.pytorch import build_overlap
 from dxtb._src.typing import DD, Callable, Tensor
 from dxtb._src.xtb.gfn1 import setup_gfn1_h0
-from dxtb._src.xtb.h0 import build_hcore
 
 from ..conftest import DEVICE
 from ..test_overlap.utils import calc_overlap, overlap_setup
@@ -61,7 +60,7 @@ def gradchecker(
 
     def func(p: Tensor) -> Tensor:
         s = build_overlap(setup, p)
-        return build_hcore(h0, p, s)
+        return h0.hcore(p, s)
 
     return func, pos
 
@@ -146,7 +145,7 @@ def gradchecker_batch(
 
     def func(p: Tensor) -> Tensor:
         s = calc_overlap(numbers, p, par, dd, mask=mask)
-        return build_hcore(h0, p, s)
+        return h0.hcore(p, s)
 
     return func, pos
 

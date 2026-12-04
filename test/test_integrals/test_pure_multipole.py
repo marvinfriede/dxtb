@@ -25,23 +25,12 @@ import torch
 from torch.func import jvp, vmap
 
 from dxtb import GFN1_XTB, GFN2_XTB, IndexHelper
-from dxtb._src.integral.driver.pytorch.impls.kernels import (
-    ALGORITHMS,
-    get_kernel,
-)
-from dxtb._src.integral.driver.pytorch.impls.pairs import assemble_matrix
-from dxtb._src.integral.driver.pytorch.impls.pipeline import (
-    DIPOLE_COMPONENTS,
-    QUADRUPOLE_COMPONENTS,
-)
+from dxtb._src.integral.driver.pytorch.impls.kernels import ALGORITHMS
 from dxtb._src.integral.driver.pytorch.multipole import (
     build_dipole,
     build_quadrupole,
 )
-from dxtb._src.integral.driver.pytorch.setup import (
-    PytorchIntegralSetup,
-    setup_integrals,
-)
+from dxtb._src.integral.driver.pytorch.setup import PytorchIntegralSetup
 from dxtb._src.param import Param, ParamModule
 
 from ..conftest import DEVICE
@@ -68,25 +57,14 @@ def test_pure_multipole_reuses_setup_without_call_state(
     assert isinstance(setup, PytorchIntegralSetup)
 
     first = build(setup, positions)
-    components = (
-        DIPOLE_COMPONENTS if build is build_dipole else QUADRUPOLE_COMPONENTS
-    )
-    direct = assemble_matrix(
-        get_kernel(algorithm),
-        ihelp,
-        list(setup.alphas),
-        list(setup.coeffs),
-        positions,
-        components,
-        plan=setup.pair_plan,
-    )
+    fresh = build(pytorch_setup(basis, algorithm=algorithm), positions)
     changed = positions.clone()
     changed[1, 0] += 0.17
     second = build(setup, changed)
     repeated = build(setup, positions.clone())
 
     assert first.shape[0] == (3 if build is build_dipole else 9)
-    assert torch.allclose(first, direct, atol=1.0e-12, rtol=1.0e-12)
+    assert torch.allclose(first, fresh, atol=1.0e-12, rtol=1.0e-12)
     assert torch.allclose(first, repeated, atol=1.0e-12, rtol=1.0e-12)
     assert not torch.allclose(first, second, atol=1.0e-10, rtol=1.0e-10)
 

@@ -61,7 +61,6 @@ from .h0 import (
 
 __all__ = [
     "GFN0H0Setup",
-    "build_gfn0_hcore",
     "gather_gfn0_hscale",
     "get_gfn0_cn_model",
     "get_gfn0_coordination_number",
@@ -133,11 +132,31 @@ class GFN0H0Setup(H0Setup):
         positions: Tensor,
         overlap: Tensor | None,
         charge: Tensor | float | int | None = None,
-        *,
-        ihelp: IndexHelper | None = None,
     ) -> Tensor:
         r"""
-        Build the GFN0-xTB core Hamiltonian (see :func:`build_gfn0_hcore`).
+        Build the charge- and EEQ-dependent GFN0-xTB core Hamiltonian
+        :math:`H^0`.
+
+        Implements the non-self-consistent GFN0-xTB Hamiltonian of Pracht et
+        al., *ChemRxiv* (2019), DOI: `10.26434/chemrxiv.8326202.v1
+        <https://doi.org/10.26434/chemrxiv.8326202.v1>`__:
+
+        .. math::
+
+            H_{\mu\nu}^0 = \frac{1}{2} K_{AB}^{ll'} S_{\mu\nu}
+                \left(H_{A,l} + H_{B,l'}\right)
+                \Pi(R_{AB}, l, l') \, X(\mathrm{EN}_A, \mathrm{EN}_B, l, l')
+                \quad (A \neq B), \qquad
+            H_{\mu\mu}^0 = H_{A,l}
+
+        with environment-shifted levels
+        :math:`H_{A,l}(\mathrm{CN}_A, q_A^{\mathrm{EEQ}})` from
+        :func:`get_gfn0_selfenergy`, Slater-exponent-weighted
+        :math:`K_{AB}^{ll'}` (Eq. 10), shell-dependent quadratic/quartic
+        electronegativity polynomial
+        :math:`X = 1 + c_{ll'} \Delta\mathrm{EN}_{AB}^2 + k_{\mathrm{EN}}^{(4)} c_{ll'} \Delta\mathrm{EN}_{AB}^4`,
+        and ``kdiff`` scaling for valence/non-valence pairs (hydrogen's second
+        :math:`s`-shell).
 
         Parameters
         ----------
@@ -145,21 +164,98 @@ class GFN0H0Setup(H0Setup):
             Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
         overlap : Tensor | None
             AO overlap matrix of shape ``(..., nao, nao)``. If ``None``,
-            returns the pre-overlap core Hamiltonian factors without
-            multiplying the off-site blocks by :math:`S_{\mu\nu}`.
+            off-site blocks are returned in pre-overlap form.
         charge : Tensor | float | int | None, optional
-            Total molecular charge. Required by the EEQ model of GFN0-xTB.
+            Total molecular charge (required by GFN0's EEQ model).
             Defaults to ``None``.
-        ihelp : IndexHelper | None, optional
-            Optional explicit index helper overriding ``setup.ihelp``.
 
         Returns
         -------
         Tensor
-            Symmetric core Hamiltonian of shape ``(..., nao, nao)`` in
+            Symmetric GFN0 core Hamiltonian of shape ``(..., nao, nao)`` in
             Hartree.
         """
-        return build_gfn0_hcore(self, positions, overlap, charge, ihelp=ihelp)
+        if charge is None:
+            raise ValueError("Total molecular charge is required for GFN0 H0.")
+        ihelp = self.ihelp
+
+        # ------------------------------------------------------------
+        # H_(mu,mu): Environment-shifted self-energies (CN + EEQ q/q^2)
+        # ------------------------------------------------------------
+        cn = get_gfn0_coordination_number(self, positions)
+        charges = get_gfn0_eeq_charges(self, positions, charge, cn)
+        selfenergy = get_gfn0_selfenergy(self, cn, charges)
+
+        # masks
+        atom_pairs = real_pairs(self.numbers, mask_diagonal=True)
+        shell_pairs = ihelp.spread_atom_to_shell(atom_pairs, dim=(-2, -1))
+        zero = torch.tensor(0.0, device=positions.device, dtype=positions.dtype)
+
+        # -----------------------------------------------------
+        # PI(R_AB, l, l'): Distance-dependent shell polynomial
+        # -----------------------------------------------------
+        # Exact GFN0 distance-dependent shell polynomial. The stored shpoly
+        # values already contain the reference function's factor of 0.01.
+        distances = storch.cdist(positions, positions, p=2)
+        h0rad = ihelp.spread_uspecies_to_atom(self.h0rad)
+        reduced = storch.safe_divide(
+            distances, h0rad.unsqueeze(-1) + h0rad.unsqueeze(-2)
+        )
+        root_reduced = ihelp.spread_atom_to_shell(
+            torch.where(atom_pairs, storch.safe_sqrt(reduced), zero),
+            dim=(-2, -1),
+        )
+        shpoly = ihelp.spread_ushell_to_shell(self.shpoly)
+        distance_scale = (1.0 + shpoly.unsqueeze(-1) * root_reduced) * (
+            1.0 + shpoly.unsqueeze(-2) * root_reduced
+        )
+
+        # ------------------------------------------------------
+        # X(EN_A, EN_B, l, l'): Quartic EN polynomial (enscale4)
+        # ------------------------------------------------------
+        # Shell-dependent quadratic and quartic electronegativity polynomial.
+        # 0.005 = 0.5 * 0.01 averages the percent-scaled shell EN factors.
+        angular = ihelp.unique_angular.clamp(min=0)
+        shell_en = self.enshell[angular]
+        enscale = 0.005 * (shell_en.unsqueeze(-1) + shell_en.unsqueeze(-2))
+        enscale = ihelp.spread_ushell_to_shell(enscale, dim=(-2, -1))
+        en = ihelp.spread_uspecies_to_shell(self.en)
+        den2 = (en.unsqueeze(-1) - en.unsqueeze(-2)) ** 2
+        enpoly = 1.0 + enscale * den2 + self.enscale4 * enscale * den2**2
+
+        # ------------------------------------------------------
+        # K_{AB}^{l,l'}: Off-site shell-pair and valence scaling
+        # ------------------------------------------------------
+        kpair = ihelp.spread_uspecies_to_shell(self.kpair, dim=(-2, -1))
+        hscale = ihelp.spread_ushell_to_shell(self.hscale, dim=(-2, -1))
+        scale = hscale * kpair * enpoly
+
+        # Scale mixed valence/non-valence shell pairs (duplicate H 2s shell) by
+        # kdiff; non-valence/non-valence off-site blocks vanish.
+        valence = ihelp.spread_ushell_to_shell(self.valence)
+        both_valence = valence.unsqueeze(-1) & valence.unsqueeze(-2)
+        one_nonvalence = valence.unsqueeze(-1) ^ valence.unsqueeze(-2)
+        scale = torch.where(
+            both_valence,
+            scale,
+            torch.where(one_nonvalence, scale * self.kdiff, zero),
+        )
+
+        # --------------------------------------------------
+        # H_EHT: Off-diagonal overlap-scaled & on-site H_0
+        # --------------------------------------------------
+        average = 0.5 * (selfenergy.unsqueeze(-1) + selfenergy.unsqueeze(-2))
+        shell_h0 = torch.where(
+            shell_pairs, distance_scale * scale * average, zero
+        )
+        h0 = ihelp.spread_shell_to_orbital(shell_h0, dim=(-2, -1))
+        if overlap is not None:
+            h0 = h0 * overlap
+
+        # The reference sets only true orbital diagonals on-site. In
+        # particular, the duplicate hydrogen s shells have no on-site block.
+        diagonal = ihelp.spread_shell_to_orbital(selfenergy)
+        return symmetrize(h0, force=True) + torch.diag_embed(diagonal)
 
 
 def gather_gfn0_hscale(
@@ -212,7 +308,7 @@ def gather_gfn0_hscale(
     )
 
     # The valence/non-valence pairs are scaled with kdiff in
-    # build_gfn0_hcore.
+    # GFN0H0Setup.hcore.
     result = torch.ones((len(angular), len(angular)), **dd)
     for i, label_i in enumerate(angular_labels):
         for j, label_j in enumerate(angular_labels):
@@ -229,45 +325,19 @@ def gather_gfn0_hscale(
     return result * zweight
 
 
-def setup_gfn0_h0(
+def _setup_gfn0_h0(
     numbers: Tensor,
     par: ParamModule,
     ihelp: IndexHelper,
-    *,
-    device: torch.device | None = None,
-    dtype: torch.dtype | None = None,
+    dd: DD,
 ) -> GFN0H0Setup:
-    """
-    Gather composition-dependent GFN0-xTB H0 data and main EEQ model.
-
-    Parameters
-    ----------
-    numbers : Tensor
-        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
-    par : ParamModule
-        GFN0-xTB parametrization module.
-    ihelp : IndexHelper
-        Helper class for indexing.
-    device : torch.device | None, optional
-        Target device. Defaults to ``numbers.device``.
-    dtype : torch.dtype | None, optional
-        Target floating-point dtype. Defaults to ``par.dtype``.
-
-    Returns
-    -------
-    GFN0H0Setup
-        Composition-dependent GFN0-xTB H0 container.
-    """
-    dd = _validate_h0_inputs(
-        "gfn0", numbers, par, ihelp, device=device, dtype=dtype
-    )
+    """Build :class:`GFN0H0Setup` from pre-validated setup inputs."""
     if par.is_none("eeq"):
         raise RuntimeError("GFN0 Hamiltonian requires EEQ parameters.")
     if par.get("eeq.cn") != "erf":
         raise ValueError("GFN0 Hamiltonian only supports erf CN.")
 
-    common = _gather_common_h0(numbers, par, dd=dd, element_pad=0)
-    unique = common["unique"]
+    common, unique = _gather_common_h0(numbers, par, dd=dd, element_pad=0)
     hscale = gather_gfn0_hscale(unique, ihelp, par, dd)
 
     # EEQModel indexes parameters directly by atomic number 0..Z_max
@@ -312,6 +382,41 @@ def setup_gfn0_h0(
     )
 
 
+def setup_gfn0_h0(
+    numbers: Tensor,
+    par: ParamModule,
+    ihelp: IndexHelper,
+    *,
+    device: torch.device | None = None,
+    dtype: torch.dtype | None = None,
+) -> GFN0H0Setup:
+    """
+    Gather composition-dependent GFN0-xTB H0 data and main EEQ model.
+
+    Parameters
+    ----------
+    numbers : Tensor
+        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+    par : ParamModule
+        GFN0-xTB parametrization module.
+    ihelp : IndexHelper
+        Helper class for indexing.
+    device : torch.device | None, optional
+        Target device. Defaults to ``numbers.device``.
+    dtype : torch.dtype | None, optional
+        Target floating-point dtype. Defaults to ``par.dtype``.
+
+    Returns
+    -------
+    GFN0H0Setup
+        Composition-dependent GFN0-xTB H0 container.
+    """
+    dd, _ = _validate_h0_inputs(
+        "gfn0", numbers, par, ihelp, device=device, dtype=dtype
+    )
+    return _setup_gfn0_h0(numbers, par, ihelp, dd)
+
+
 def get_gfn0_cn_model(setup: GFN0H0Setup) -> CNModel:
     """
     Construct the capped ``erf`` coordination-number model from ``setup``.
@@ -353,8 +458,7 @@ def get_gfn0_coordination_number(
         Capped coordination numbers of shape ``(..., nat)``.
     """
     cn_model = get_gfn0_cn_model(setup)
-    numbers = setup.numbers.expand(positions.shape[:-1])
-    return cn_model(Structure(numbers=numbers, positions=positions))
+    return cn_model(Structure(numbers=setup.numbers, positions=positions))
 
 
 def get_gfn0_eeq_charges(
@@ -390,11 +494,10 @@ def get_gfn0_eeq_charges(
     total_charge = any_to_tensor(
         charge, device=positions.device, dtype=positions.dtype
     )
-    numbers = setup.numbers.expand(positions.shape[:-1])
     structure = Structure(
-        numbers=numbers,
+        numbers=setup.numbers,
         positions=positions,
-        charge=structure_charge(total_charge, numbers),
+        charge=structure_charge(total_charge, setup.numbers),
     )
     charges = setup.eeq_model.solve(structure, cn, solve_mode=solve_mode)
     assert isinstance(charges, Tensor)
@@ -405,8 +508,6 @@ def get_gfn0_selfenergy(
     setup: GFN0H0Setup,
     cn: Tensor,
     charges: Tensor,
-    *,
-    ihelp: IndexHelper | None = None,
 ) -> Tensor:
     r"""
     Return environment-shifted GFN0 self-energies for every atom shell.
@@ -432,15 +533,13 @@ def get_gfn0_selfenergy(
         Atom-resolved coordination numbers of shape ``(..., nat)``.
     charges : Tensor
         Atom-resolved EEQ partial charges of shape ``(..., nat)``.
-    ihelp : IndexHelper | None, optional
-        Optional explicit index helper overriding ``setup.ihelp``.
 
     Returns
     -------
     Tensor
         Shell-resolved self-energies in Hartree of shape ``(..., nshell)``.
     """
-    ihelp = setup.ihelp if ihelp is None else ihelp
+    ihelp = setup.ihelp
 
     # Environment-shifted self-energies (CN + linear/quadratic EEQ charge)
     eps0 = ihelp.spread_ushell_to_shell(setup.selfenergy)
@@ -452,135 +551,3 @@ def get_gfn0_selfenergy(
     kqat = ihelp.spread_uspecies_to_atom(setup.kqat)
     shell_q2 = ihelp.spread_atom_to_shell(kqat * charges**2)
     return eps0 - kcn * shell_cn - kq * shell_q - shell_q2
-
-
-def build_gfn0_hcore(
-    setup: GFN0H0Setup,
-    positions: Tensor,
-    overlap: Tensor | None = None,
-    charge: Tensor | float | int | None = None,
-    *,
-    ihelp: IndexHelper | None = None,
-) -> Tensor:
-    r"""
-    Build the charge- and EEQ-dependent GFN0-xTB core Hamiltonian :math:`H^0`.
-
-    Implements the non-self-consistent GFN0-xTB Hamiltonian of Pracht et al.,
-    *ChemRxiv* (2019), DOI: `10.26434/chemrxiv.8326202.v1
-    <https://doi.org/10.26434/chemrxiv.8326202.v1>`__:
-
-    .. math::
-
-        H_{\mu\nu}^0 = \frac{1}{2} K_{AB}^{ll'} S_{\mu\nu}
-            \left(H_{A,l} + H_{B,l'}\right)
-            \Pi(R_{AB}, l, l') \, X(\mathrm{EN}_A, \mathrm{EN}_B, l, l')
-            \quad (A \neq B), \qquad
-        H_{\mu\mu}^0 = H_{A,l}
-
-    with environment-shifted levels :math:`H_{A,l}(\mathrm{CN}_A, q_A^{\mathrm{EEQ}})`
-    from :func:`get_gfn0_selfenergy`, Slater-exponent-weighted :math:`K_{AB}^{ll'}`
-    (Eq. 10), shell-dependent quadratic/quartic electronegativity polynomial
-    :math:`X = 1 + c_{ll'} \Delta\mathrm{EN}_{AB}^2 + k_{\mathrm{EN}}^{(4)} c_{ll'} \Delta\mathrm{EN}_{AB}^4`,
-    and ``kdiff`` scaling for valence/non-valence pairs (hydrogen's second
-    :math:`s`-shell).
-
-    Parameters
-    ----------
-    setup : GFN0H0Setup
-        Composition-dependent GFN0 H0 setup data.
-    positions : Tensor
-        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-    overlap : Tensor | None, optional
-        AO overlap matrix of shape ``(..., nao, nao)``. If ``None``, off-site
-        blocks are returned in pre-overlap form. Defaults to ``None``.
-    charge : Tensor | float | int | None, optional
-        Total molecular charge (required by GFN0's EEQ model).
-    ihelp : IndexHelper | None, optional
-        Optional explicit index helper overriding ``setup.ihelp``.
-
-    Returns
-    -------
-    Tensor
-        Symmetric GFN0 core Hamiltonian of shape ``(..., nao, nao)`` in
-        Hartree.
-    """
-    if charge is None:
-        raise ValueError("Total molecular charge is required for GFN0 H0.")
-    ihelp = setup.ihelp if ihelp is None else ihelp
-
-    # ------------------------------------------------------------
-    # H_(mu,mu): Environment-shifted self-energies (CN + EEQ q/q^2)
-    # ------------------------------------------------------------
-    cn = get_gfn0_coordination_number(setup, positions)
-    charges = get_gfn0_eeq_charges(setup, positions, charge, cn)
-    selfenergy = get_gfn0_selfenergy(setup, cn, charges, ihelp=ihelp)
-
-    # masks
-    atom_pairs = real_pairs(setup.numbers, mask_diagonal=True)
-    shell_pairs = ihelp.spread_atom_to_shell(atom_pairs, dim=(-2, -1))
-    zero = torch.tensor(0.0, device=positions.device, dtype=positions.dtype)
-
-    # -----------------------------------------------------
-    # PI(R_AB, l, l'): Distance-dependent shell polynomial
-    # -----------------------------------------------------
-    # Exact GFN0 distance-dependent shell polynomial. The stored shpoly
-    # values already contain the reference function's factor of 0.01.
-    distances = storch.cdist(positions, positions, p=2)
-    h0rad = ihelp.spread_uspecies_to_atom(setup.h0rad)
-    reduced = storch.safe_divide(
-        distances, h0rad.unsqueeze(-1) + h0rad.unsqueeze(-2)
-    )
-    root_reduced = ihelp.spread_atom_to_shell(
-        torch.where(atom_pairs, storch.safe_sqrt(reduced), zero),
-        dim=(-2, -1),
-    )
-    shpoly = ihelp.spread_ushell_to_shell(setup.shpoly)
-    distance_scale = (1.0 + shpoly.unsqueeze(-1) * root_reduced) * (
-        1.0 + shpoly.unsqueeze(-2) * root_reduced
-    )
-
-    # ------------------------------------------------------
-    # X(EN_A, EN_B, l, l'): Quartic EN polynomial (enscale4)
-    # ------------------------------------------------------
-    # Shell-dependent quadratic and quartic electronegativity polynomial.
-    # 0.005 = 0.5 * 0.01 averages the percent-scaled shell EN factors.
-    angular = ihelp.unique_angular.clamp(min=0)
-    shell_en = setup.enshell[angular]
-    enscale = 0.005 * (shell_en.unsqueeze(-1) + shell_en.unsqueeze(-2))
-    enscale = ihelp.spread_ushell_to_shell(enscale, dim=(-2, -1))
-    en = ihelp.spread_uspecies_to_shell(setup.en)
-    den2 = (en.unsqueeze(-1) - en.unsqueeze(-2)) ** 2
-    enpoly = 1.0 + enscale * den2 + setup.enscale4 * enscale * den2**2
-
-    # ------------------------------------------------------
-    # K_{AB}^{l,l'}: Off-site shell-pair and valence scaling
-    # ------------------------------------------------------
-    kpair = ihelp.spread_uspecies_to_shell(setup.kpair, dim=(-2, -1))
-    hscale = ihelp.spread_ushell_to_shell(setup.hscale, dim=(-2, -1))
-    scale = hscale * kpair * enpoly
-
-    # Scale mixed valence/non-valence shell pairs (duplicate H 2s shell) by
-    # kdiff; non-valence/non-valence off-site blocks vanish.
-    valence = ihelp.spread_ushell_to_shell(setup.valence)
-    both_valence = valence.unsqueeze(-1) & valence.unsqueeze(-2)
-    one_nonvalence = valence.unsqueeze(-1) ^ valence.unsqueeze(-2)
-    scale = torch.where(
-        both_valence,
-        scale,
-        torch.where(one_nonvalence, scale * setup.kdiff, zero),
-    )
-
-    # --------------------------------------------------
-    # H_EHT: Off-diagonal overlap-scaled & on-site H_0
-    # --------------------------------------------------
-    average = 0.5 * (selfenergy.unsqueeze(-1) + selfenergy.unsqueeze(-2))
-    shell_h0 = torch.where(shell_pairs, distance_scale * scale * average, zero)
-    h0 = ihelp.spread_shell_to_orbital(shell_h0, dim=(-2, -1))
-    if overlap is not None:
-        h0 = h0 * overlap
-
-    # The reference sets only true orbital diagonals on-site. In
-    # particular, the duplicate hydrogen s shells have no on-site block.
-    diagonal = ihelp.spread_shell_to_orbital(selfenergy)
-    h0 = symmetrize(h0, force=True) + torch.diag_embed(diagonal)
-    return h0

@@ -45,10 +45,10 @@ def test_default() -> None:
     assert cfg.method == defaults.METHOD
     assert cfg.grad == False
 
-    assert cfg.ints.cutoff == defaults.INTCUTOFF
+    assert not hasattr(cfg.ints, "cutoff")
     assert cfg.ints.level == defaults.INTLEVEL
 
-    assert cfg.anomaly == False
+    assert not hasattr(cfg, "anomaly")
 
     assert cfg.scf.maxiter == defaults.MAXITER
     assert cfg.scf.mixer == "broyden"
@@ -104,6 +104,63 @@ def test_removed_scf_options_raise(name: str) -> None:
     assert not hasattr(cfg.scf, name)
     with pytest.raises(TypeError, match=name):
         Cfg.create(**{name: None})
+
+
+@pytest.mark.parametrize("name", ["int_cutoff", "anomaly"])
+def test_removed_dead_config_options_raise(name: str) -> None:
+    """Removed dead Config options are rejected instead of silently accepted."""
+    with pytest.raises(TypeError, match=name):
+        Cfg.create(**{name: None})
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"maxiter": -1}, "maxiter >= 0"),
+        ({"maxiter": True}, "maxiter >= 0"),
+        ({"fermi_etemp": -1.0}, "Electronic Temperature must be non-negative"),
+        (
+            {"fermi_etemp": float("nan")},
+            "Electronic Temperature must be non-negative",
+        ),
+        (
+            {"fermi_etemp": float("inf")},
+            "Electronic Temperature must be non-negative",
+        ),
+        ({"fermi_etemp": True}, "Electronic Temperature must be non-negative"),
+        (
+            {"fermi_etemp": torch.tensor(-1.0)},
+            "Electronic Temperature must be non-negative",
+        ),
+        (
+            {"fermi_etemp": torch.tensor(float("nan"))},
+            "Electronic Temperature must be non-negative",
+        ),
+        (
+            {"fermi_etemp": torch.tensor([300.0, 400.0])},
+            "Electronic Temperature must be non-negative",
+        ),
+        (
+            {"fermi_etemp": torch.tensor(True)},
+            "Electronic Temperature must be non-negative",
+        ),
+        ({"fermi_maxiter": -1}, "Fermi maxiter must be non-negative"),
+        ({"fermi_maxiter": False}, "Fermi maxiter must be non-negative"),
+    ],
+)
+def test_scf_and_fermi_budget_validation_at_init(
+    kwargs: dict[str, object], match: str
+) -> None:
+    """Invalid SCF and Fermi iteration/temperature budgets fail at config init."""
+    with pytest.raises(ValueError, match=match):
+        Cfg.create(**kwargs)
+
+
+def test_fermi_etemp_scalar_tensor_accepted() -> None:
+    """Finite non-negative scalar tensor electronic temperature is accepted."""
+    etemp = torch.tensor(300.0, dtype=torch.float64, requires_grad=True)
+    cfg = Cfg.create(fermi_etemp=etemp)  # type: ignore[arg-type]
+    assert cfg.scf.fermi.etemp is etemp
 
 
 def test_method() -> None:

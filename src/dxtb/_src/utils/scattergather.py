@@ -29,116 +29,37 @@ from functools import wraps
 
 import torch
 
-from dxtb._src.typing import Gather, Protocol, ScatterOrGather, Tensor
+from dxtb._src.typing import Gather, Tensor
 
 from .tensors import t2int
 
 __all__ = ["scatter_reduce", "wrap_scatter_reduce", "wrap_gather"]
 
 
-class _ScatterOrGatherWrapper(Protocol):
-    """
-    Type annotation for wrapper function of scatter or gather.
-    """
-
-    def __call__(
-        self,
-        func: ScatterOrGather,
-        x: Tensor,
-        dim0: int,
-        dim1: int,
-        idx: Tensor,
-        *args: str,
-    ) -> Tensor: ...
-
-
-def twice_remove_negative_index(
-    fcn: _ScatterOrGatherWrapper,
-) -> _ScatterOrGatherWrapper:
-    """Wrapper for `gather_twice` function that removes negative indices."""
-
-    @wraps(fcn)
-    def wrapper(
-        func: ScatterOrGather,
-        x: Tensor,
-        dim0: int,
-        dim1: int,
-        idx: Tensor,
-        *args: str,
-    ) -> Tensor:
-        mask = idx >= 0
-        if func is torch.gather:
-            # Gathering in two dimensions requires expanding the mask. Keep
-            # this path tensor-only so mapped structural indices are legal.
-            return torch.where(
-                mask.unsqueeze(-1) * mask.unsqueeze(-2),
-                fcn(func, x, dim0, dim1, torch.where(mask, idx, 0), *args),
-                torch.tensor(0.0, device=x.device, dtype=x.dtype),
-            )
-
-        # Scatter reductions can change the output dimensions, so the input
-        # mask cannot be applied to their result. Retain the established
-        # all-valid fast path and masked-index behavior for this operation.
-        if torch.all(mask):
-            return fcn(func, x, dim0, dim1, idx, *args)
-        return torch.where(
-            mask.unsqueeze(-1) * mask.unsqueeze(-2),
-            fcn(func, x, dim0, dim1, torch.where(mask, idx, 0), *args),
-            torch.tensor(0.0, device=x.device, dtype=x.dtype),
-        )
-
-    return wrapper
-
-
-@twice_remove_negative_index
-def twice(
-    func: ScatterOrGather,
+def _gather_twice(
     x: Tensor,
     dim0: int,
     dim1: int,
     idx: Tensor,
-    *args: str,
 ) -> Tensor:
-    """
-    Spread or gather a tensor along two dimensions
-
-    Parameters
-    ----------
-    f: Callable
-        Function to apply (`torch.gather` or `torch.scatter_reduce`)
-    x : Tensor
-        Tensor to spread/gather
-    index : Tensor
-        Index to spread/gather along
-    dim0 : int
-        Dimension to spread/gather along
-    dim1 : int
-        Dimension to spread/gather along
-
-    Returns
-    -------
-    Tensor
-        Spread/Gathered tensor
-    """
+    """Gather a tensor along two dimensions, zeroing negative indices."""
+    mask = idx >= 0
+    safe_idx = torch.where(mask, idx, 0)
 
     shape0 = [-1] * x.dim()
     shape0[dim0] = x.shape[dim0]
-    y = func(
-        x,
-        dim1,
-        idx.unsqueeze(dim0).expand(*shape0),
-        *args,
-    )
+    y = torch.gather(x, dim1, safe_idx.unsqueeze(dim0).expand(*shape0))
 
     shape1 = [-1] * y.dim()
     shape1[dim1] = y.shape[dim1]
-    z = func(
-        y,
-        dim0,
-        idx.unsqueeze(dim1).expand(*shape1),
-        *args,
+    z = torch.gather(y, dim0, safe_idx.unsqueeze(dim1).expand(*shape1))
+
+    # Keep this path tensor-only so mapped structural indices are legal.
+    return torch.where(
+        mask.unsqueeze(-1) * mask.unsqueeze(-2),
+        z,
+        torch.tensor(0.0, device=x.device, dtype=x.dtype),
     )
-    return z
 
 
 def adapt_indexer_extra(
@@ -333,7 +254,7 @@ def wrap_gather(
     return (
         gather(x, dim, idx)
         if isinstance(dim, int)
-        else twice(torch.gather, x, *dim, idx)
+        else _gather_twice(x, *dim, idx)
     )
 
 
@@ -549,7 +470,9 @@ def wrap_scatter_reduce(
         sizes = (output_size, output_size)
     else:
         if len(output_size) != 2:
-            raise ValueError("Two-axis output_size must contain two dimensions.")
+            raise ValueError(
+                "Two-axis output_size must contain two dimensions."
+            )
         sizes = output_size
 
     dim0, dim1 = dim

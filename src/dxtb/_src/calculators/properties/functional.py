@@ -98,7 +98,6 @@ from dxtb._src.scf.data import (
 from dxtb._src.scf.guess import get_guess
 from dxtb._src.scf.implicit import attach_potential_root
 from dxtb._src.scf.iterator import (
-    _check_scf_cfg,
     _validate_post_solve,
     get_refocc,
     solve_primal_fixed_point,
@@ -273,9 +272,7 @@ def _build_geom_float(
 ) -> tuple[tuple[Tensor, ...], tuple[Tensor, ...]]:
     """Build integral matrices and interaction caches for ``pos``."""
     assert sys.integral_setup is not None and sys.h0_setup is not None
-    mats = build_integral_matrices(
-        sys.integral_setup, sys.h0_setup, sys.ihelp, pos, chrg
-    )
+    mats = build_integral_matrices(sys.integral_setup, sys.h0_setup, pos, chrg)
     assert mats.overlap is not None
     entries = _build_entries(sys, pos, field, fgrad)
     f_vals, nf_vals, meta = _pack_geom_tree((mats, entries), mats.overlap)
@@ -296,7 +293,6 @@ def _solve_step_from_geom(
     """Solve primal implicit SCF from prebuilt geometry data, optionally attaching AD."""
     assert sys.refocc is not None
     cfg = sys.config.scf
-    _check_scf_cfg(cfg)
     with nullcontext() if attach else torch.no_grad():
         refocc = sys.refocc
         if not attach:
@@ -583,9 +579,7 @@ def _solve_fixed_charges(
     preserves ``dq*/dF`` for higher-order Wigner response.
     """
     assert sys.integral_setup is not None and sys.h0_setup is not None
-    mats = build_integral_matrices(
-        sys.integral_setup, sys.h0_setup, sys.ihelp, pos, chrg
-    )
+    mats = build_integral_matrices(sys.integral_setup, sys.h0_setup, pos, chrg)
     entries = _build_entries(sys, pos, field, fgrad)
     step, _ = _solve_step_from_geom(
         sys, pos, chrg, spin, mats, entries, attach=attach

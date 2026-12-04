@@ -29,9 +29,9 @@ from dxtb._src.calculators.model import Model
 from dxtb._src.components.interactions import InteractionList
 from dxtb._src.components.interactions.base import InteractionCache
 from dxtb._src.components.interactions.dispersion.d4sc import (
-    DispersionD4SCSetup,
     DispersionD4SC,
     DispersionD4SCCache,
+    DispersionD4SCSetup,
     build_d4sc_cache,
     new_d4sc,
     setup_d4sc,
@@ -39,7 +39,6 @@ from dxtb._src.components.interactions.dispersion.d4sc import (
 from dxtb._src.param import Param
 from dxtb._src.typing import Tensor
 from dxtb.config import Config
-
 from tad_dftd import D4Model
 from tad_dftd.reference.d4 import load_d4
 
@@ -134,6 +133,7 @@ def test_setup_is_frozen_and_contains_only_static_data() -> None:
         "rcov",
         "r4r2",
         "pair_weight",
+        "tables",
     }
     assert isinstance(setup.param, dict)
     assert isinstance(
@@ -499,7 +499,6 @@ def test_exact_update_and_reset_are_rejected() -> None:
     interaction = new_d4sc(numbers, _parameters(), **DD)
     assert interaction is not None
     interactions = InteractionList(interaction)
-
 
 
 def test_duplicate_d4sc_labels_are_rejected() -> None:

@@ -18,15 +18,18 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import MISSING, asdict, dataclass, field, fields
 from enum import Enum
 from math import isfinite
 from operator import index
 from typing import TYPE_CHECKING, TypeVar
 
+import torch
+
 from dxtb._src.constants import defaults, labels
 from dxtb._src.scf.problem import SCFDifferentiation
-from dxtb._src.typing import Any
+from dxtb._src.typing import Any, Tensor
+from dxtb._src.utils.tensors import disable_functorch, unwrap_functorch_tensor
 
 if TYPE_CHECKING:
     from dxtb._src.scf.converger import SCFConverger
@@ -108,6 +111,26 @@ def _check_tol(val: Any, name: str, *, pos: bool) -> None:
         )
 
 
+def _check_etemp(val: Any) -> None:
+    if isinstance(val, Tensor):
+        if val.dtype is torch.bool or val.is_complex() or val.numel() != 1:
+            raise ValueError("Electronic Temperature must be non-negative.")
+        raw = unwrap_functorch_tensor(val, allow_vmap=False)
+        if raw is not None and raw.device.type != "meta":
+            with disable_functorch():
+                v = float(raw.detach().item())
+            if not isfinite(v) or v < 0.0:
+                raise ValueError("Electronic Temperature must be non-negative.")
+        return
+    if (
+        isinstance(val, bool)
+        or not isinstance(val, (int, float))
+        or not isfinite(val)
+        or val < 0.0
+    ):
+        raise ValueError("Electronic Temperature must be non-negative.")
+
+
 @dataclass(frozen=True, kw_only=True)
 class ConfigFermi:
     """Immutable configuration for electronic Fermi smearing."""
@@ -119,6 +142,13 @@ class ConfigFermi:
     partition: int = defaults.FERMI_PARTITION
 
     def __post_init__(self) -> None:
+        _check_etemp(self.etemp)
+        if (
+            isinstance(self.maxiter, bool)
+            or not isinstance(self.maxiter, int)
+            or self.maxiter < 0
+        ):
+            raise ValueError("Fermi maxiter must be non-negative.")
         if isinstance(self.diff_order, bool) or not isinstance(
             self.diff_order, int
         ):
@@ -192,24 +222,8 @@ class _ConfigSCFBase:
 
 
 _SCF_DEFAULTS: dict[str, Any] = {
-    "method": defaults.METHOD,
-    "guess": defaults.GUESS,
-    "maxiter": defaults.MAXITER,
-    "mixer": "broyden",
-    "variable": None,
-    "differentiation": SCFDifferentiation.IMPLICIT,
-    "convergence": SCFConvergenceProfile.STANDARD,
-    "mix_guess": defaults.MIX_GUESS,
-    "damp": defaults.DAMP,
-    "damp_dynamic": defaults.DAMP_DYNAMIC,
-    "damp_dynamic_factor": defaults.DAMP_DYNAMIC_FACTOR,
-    "x_atol": None,
-    "x_atol_max": None,
-    "response_rtol": 1.0e-10,
-    "response_atol": 1.0e-12,
-    "response_maxiter": None,
-    "force_convergence": defaults.SCF_FORCE_CONVERGENCE,
-    "fermi": None,
+    f.name: (None if f.default is MISSING else f.default)
+    for f in fields(_ConfigSCFBase)
 }
 
 
@@ -291,6 +305,14 @@ class ConfigSCF(_ConfigSCFBase):
             tols[1] if kw["x_atol_max"] is None else kw["x_atol_max"]
         )
         kw["fermi"] = ConfigFermi() if kw["fermi"] is None else kw["fermi"]
+
+        maxiter = kw["maxiter"]
+        if (
+            isinstance(maxiter, bool)
+            or not isinstance(maxiter, int)
+            or maxiter < 0
+        ):
+            raise ValueError("The SCF solver requires maxiter >= 0.")
 
         _check_tol(kw["response_rtol"], "response_rtol", pos=True)
         _check_tol(kw["response_atol"], "response_atol", pos=False)

@@ -59,7 +59,7 @@ def test_setup() -> None:
     assert isinstance(system, System)
     assert not hasattr(system, "model")
     assert not hasattr(system, "integrals")
-    assert system.batch_mode == 0
+    assert not hasattr(system, "batch_mode")
     # the integral level follows the parametrization
     assert system.config.ints.level == labels.INTLEVEL_QUADRUPOLE
     assert model.config.ints.level != labels.INTLEVEL_QUADRUPOLE

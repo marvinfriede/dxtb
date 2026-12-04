@@ -203,7 +203,6 @@ def test_fock_raw_map_invariants(
         @ actual.coefficients.mT
     )
     _assert_tensor_equal(actual_projector, actual.density)
-    assert actual.driving_potential is None
     for component in ("mono", "dipole", "quadrupole"):
         got = getattr(actual.charges, component)
         if got is None:

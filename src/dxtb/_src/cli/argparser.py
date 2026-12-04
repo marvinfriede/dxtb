@@ -406,13 +406,6 @@ def parser(name: str = "dxtb", **kwargs: Any) -> argparse.ArgumentParser:
 
     # Integrals
     p.add_argument(
-        "--int-cutoff",
-        "--int_cutoff",
-        type=int,
-        default=defaults.INTCUTOFF,
-        help=("R|Integral cutoff."),
-    )
-    p.add_argument(
         "--int-driver",
         "--int_driver",
         type=str,

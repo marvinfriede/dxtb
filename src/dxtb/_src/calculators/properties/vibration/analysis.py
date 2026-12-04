@@ -32,7 +32,6 @@ from tad_mctc.properties.general import inertia_moment, positions_rel_com
 from tad_mctc.properties.geometry import is_linear
 
 from dxtb._src.typing import Any, Literal, NoReturn, Tensor
-from dxtb._src.utils.math import qr
 
 from .result import BaseResult
 
@@ -232,7 +231,7 @@ def vib_analysis(
 
     if tr_space:
         # create orthogonal basis (q) for the translational/rotational modes
-        q, _ = qr(torch.vstack(tr_space).T)
+        q, _ = torch.linalg.qr(torch.vstack(tr_space).T)
 
         # The special projection matrix P = I - QQ^T is crucial for isolating
         # specific subspaces of interest in a high-dimensional space by

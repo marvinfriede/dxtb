@@ -195,48 +195,6 @@ def _needs_twobody(param: dict[str, Tensor]) -> bool:
     )
 
 
-def _eval_d4_general(
-    setup: DispersionD4Setup,
-    positions: Tensor,
-    charge_tensor: Tensor,
-    q: Tensor | None,
-) -> Tensor:
-    """
-    Calculate the atomwise D4 energy with ordinary PyTorch operations.
-
-    Parameters
-    ----------
-    setup : DispersionD4Setup
-        Numbers-dependent data of the D4 dispersion.
-    positions : Tensor
-        Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-    charge_tensor : Tensor
-        Total charge of the system.
-    q : Tensor | None
-        Atomic partial charges. ``None`` selects EEQ charges.
-
-    Returns
-    -------
-    Tensor
-        Atomwise D4 dispersion energy (shape: ``(..., nat)``).
-    """
-    if q is None:
-        if _needs_twobody(setup.param):
-            q = get_eeq_guess(
-                setup.numbers,
-                positions,
-                charge_tensor,
-                cutoff=setup.model.cutoff.cn_eeq,
-            )
-        else:
-            # Only the three-body term contributes, which is evaluated at
-            # neutral atomic charges anyway.
-            q = torch.zeros_like(positions[..., 0])
-
-    structure = Structure(numbers=setup.numbers, positions=positions)
-    return setup.model(structure, setup.param, q=q, damping=setup.damping)
-
-
 def dispersion_d4_energy(
     setup: DispersionD4Setup,
     positions: Tensor,
@@ -266,7 +224,21 @@ def dispersion_d4_energy(
     charge_tensor = any_to_tensor(
         charge, device=positions.device, dtype=positions.dtype
     )
-    return _eval_d4_general(setup, positions, charge_tensor, q)
+    if q is None:
+        if _needs_twobody(setup.param):
+            q = get_eeq_guess(
+                setup.numbers,
+                positions,
+                charge_tensor,
+                cutoff=setup.model.cutoff.cn_eeq,
+            )
+        else:
+            # Only the three-body term contributes, which is evaluated at
+            # neutral atomic charges anyway.
+            q = torch.zeros_like(positions[..., 0])
+
+    structure = Structure(numbers=setup.numbers, positions=positions)
+    return setup.model(structure, setup.param, q=q, damping=setup.damping)
 
 
 class DispersionD4(Dispersion):

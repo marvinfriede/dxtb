@@ -27,17 +27,11 @@ from torch.utils._pytree import tree_flatten, tree_unflatten
 from dxtb import GFN1_XTB, GFN2_XTB, Calculator, IndexHelper, labels
 from dxtb._src.integral.driver.pytorch import build_overlap
 from dxtb._src.integral.driver.pytorch import setup as pytorch_setup_module
-from dxtb._src.integral.driver.pytorch.impls.kernels.os import compute_1d_os
 from dxtb._src.integral.driver.pytorch.impls.pairs import (
-    PairClass,
+    AngularGroupPlan,
     PairPlan,
-    assemble_matrix,
-    select_pairs,
 )
-from dxtb._src.integral.driver.pytorch.setup import (
-    PytorchIntegralSetup,
-    setup_integrals,
-)
+from dxtb._src.integral.driver.pytorch.setup import PytorchIntegralSetup
 from dxtb._src.param import ParamModule
 from dxtb._src.typing import Any, Tensor
 
@@ -84,13 +78,14 @@ def test_system_owns_registered_pair_nodes_and_conversion_is_isolated(
     assert isinstance(system, Node)
     assert not hasattr(setup, "index")
     assert type(setup.pair_plan) is PairPlan
-    assert type(setup.pair_plan.classes) is tuple
-    assert all(type(item) is PairClass for item in setup.pair_plan.classes)
-    assert setup.pair_plan.atom is system.ihelp.shells_to_atom
-    assert torch.equal(
-        setup.pair_plan.orbitals_to_atom,
-        system.ihelp.orbitals_to_atom,
+    assert type(setup.pair_plan.groups) is tuple
+    assert setup.pair_plan.groups
+    assert all(
+        type(item) is AngularGroupPlan for item in setup.pair_plan.groups
     )
+    assert not hasattr(setup.pair_plan, "classes")
+    assert not hasattr(setup.pair_plan, "atom")
+    assert not hasattr(setup.pair_plan, "orbitals_to_atom")
     assert not hasattr(setup, "ihelp")
     assert not hasattr(setup, "basis")
     assert not hasattr(setup, "param")
@@ -109,54 +104,50 @@ def test_system_owns_registered_pair_nodes_and_conversion_is_isolated(
     assert all(
         any(leaf is tensor for leaf in leaves)
         for tensor in (
-            setup.pair_plan.atom,
-            setup.pair_plan.orbitals_to_atom,
-            *(item.ib for item in setup.pair_plan.classes),
-            *(item.jk for item in setup.pair_plan.classes),
-            *(item.idx for item in setup.pair_plan.classes),
-            *(item.weight for item in setup.pair_plan.classes),
+            *(item.ub_local for item in setup.pair_plan.groups),
+            *(item.uk_local for item in setup.pair_plan.groups),
+            *(item.atom_b for item in setup.pair_plan.groups),
+            *(item.atom_k for item in setup.pair_plan.groups),
+            *(item.idx_flat for item in setup.pair_plan.groups),
+            *(item.idx_bk for item in setup.pair_plan.groups),
+            *(item.weight for item in setup.pair_plan.groups),
         )
     )
     assert all(
         all(leaf is not getattr(system.ihelp, name) for leaf in leaves)
         for name in system.ihelp._child_names
-        if name != "shells_to_atom"
     )
     assert setup.algorithm not in leaves
 
     other_ihelp = IndexHelper.from_numbers(numbers, par)
     other = pytorch_setup(make_basis(numbers, par, other_ihelp))
+    grp0 = setup.pair_plan.groups[0]
     system_originals = tuple(
         tensor.clone()
         for tensor in (
-            setup.pair_plan.atom,
-            setup.pair_plan.orbitals_to_atom,
             system.ihelp.shells_to_atom,
             system.ihelp.orbitals_to_shell,
-            setup.pair_plan.classes[0].ib,
-            setup.pair_plan.classes[0].jk,
-            setup.pair_plan.classes[0].idx,
-            setup.pair_plan.classes[0].weight,
+            grp0.atom_b,
+            grp0.atom_k,
+            grp0.idx_flat,
+            grp0.idx_bk,
+            grp0.weight,
         )
     )
-    other_cls = other.pair_plan.classes[0]
+    other_grp = other.pair_plan.groups[0]
     with torch.no_grad():
-        other_cls.ib[0] = other_cls.ib[0] + 1
-        other_cls.jk[0] = other_cls.jk[0] + 1
-        other_cls.idx[0] = other_cls.idx[0] + 1
-        other_cls.weight[0] = other_cls.weight[0] + 7.0
-        other.pair_plan.atom[0] = other.pair_plan.atom[0] + 1
-        other.pair_plan.orbitals_to_atom[0] = (
-            other.pair_plan.orbitals_to_atom[0] + 1
-        )
-    assert torch.equal(setup.pair_plan.atom, system_originals[0])
-    assert torch.equal(setup.pair_plan.orbitals_to_atom, system_originals[1])
-    assert torch.equal(system.ihelp.shells_to_atom, system_originals[2])
-    assert torch.equal(system.ihelp.orbitals_to_shell, system_originals[3])
-    assert torch.equal(setup.pair_plan.classes[0].ib, system_originals[4])
-    assert torch.equal(setup.pair_plan.classes[0].jk, system_originals[5])
-    assert torch.equal(setup.pair_plan.classes[0].idx, system_originals[6])
-    assert torch.equal(setup.pair_plan.classes[0].weight, system_originals[7])
+        other_grp.atom_b[0] = other_grp.atom_b[0] + 1
+        other_grp.atom_k[0] = other_grp.atom_k[0] + 1
+        other_grp.idx_flat[0] = other_grp.idx_flat[0] + 1
+        other_grp.idx_bk[0] = other_grp.idx_bk[0] + 1
+        other_grp.weight[0] = other_grp.weight[0] + 7.0
+    assert torch.equal(system.ihelp.shells_to_atom, system_originals[0])
+    assert torch.equal(system.ihelp.orbitals_to_shell, system_originals[1])
+    assert torch.equal(grp0.atom_b, system_originals[2])
+    assert torch.equal(grp0.atom_k, system_originals[3])
+    assert torch.equal(grp0.idx_flat, system_originals[4])
+    assert torch.equal(grp0.idx_bk, system_originals[5])
+    assert torch.equal(grp0.weight, system_originals[6])
 
     def fail_prepare(*args, **kwargs):
         raise AssertionError("Node conversion must not rebuild the pair plan")
@@ -167,11 +158,10 @@ def test_system_owns_registered_pair_nodes_and_conversion_is_isolated(
     assert converted_dtype is not setup
     assert all(value.dtype == torch.float32 for value in converted_dtype.alphas)
     assert all(value.dtype == torch.float32 for value in converted_dtype.coeffs)
-    assert converted_dtype.pair_plan.atom.dtype == torch.int64
-    assert converted_dtype.pair_plan.orbitals_to_atom.dtype == torch.int64
-    assert converted_dtype.pair_plan.classes[0].ib.dtype == torch.int64
-    assert converted_dtype.pair_plan.classes[0].idx.dtype == torch.int64
-    assert converted_dtype.pair_plan.classes[0].weight.dtype == torch.float32
+    assert converted_dtype.pair_plan.groups[0].atom_b.dtype == torch.int64
+    assert converted_dtype.pair_plan.groups[0].idx_flat.dtype == torch.int64
+    assert converted_dtype.pair_plan.groups[0].idx_bk.dtype == torch.int64
+    assert converted_dtype.pair_plan.groups[0].weight.dtype == torch.float32
     assert (
         converted_dtype.pair_plan.unique_angular
         == setup.pair_plan.unique_angular
@@ -181,21 +171,21 @@ def test_system_owns_registered_pair_nodes_and_conversion_is_isolated(
     converted_back = converted_dtype.to(dtype=torch.float64)
     assert all(value.dtype == torch.float64 for value in converted_back.alphas)
     assert all(value.dtype == torch.float64 for value in converted_back.coeffs)
-    assert converted_back.pair_plan.classes[0].weight.dtype == torch.float64
-    assert converted_back.pair_plan.classes[0].idx.dtype == torch.int64
-    assert converted_back.pair_plan.atom.dtype == torch.int64
+    assert converted_back.pair_plan.groups[0].weight.dtype == torch.float64
+    assert converted_back.pair_plan.groups[0].idx_flat.dtype == torch.int64
+    assert converted_back.pair_plan.groups[0].atom_b.dtype == torch.int64
 
     meta = setup.to(device="meta")
     assert all(value.device.type == "meta" for value in meta.alphas)
     assert all(value.device.type == "meta" for value in meta.coeffs)
-    assert meta.pair_plan.atom.device.type == "meta"
-    assert meta.pair_plan.classes[0].idx.device.type == "meta"
-    assert meta.pair_plan.classes[0].ib.dtype == torch.int64
+    assert meta.pair_plan.groups[0].atom_b.device.type == "meta"
+    assert meta.pair_plan.groups[0].idx_flat.device.type == "meta"
+    assert meta.pair_plan.groups[0].idx_bk.dtype == torch.int64
 
     stacked = stack((setup, setup))
     assert type(stacked) is PytorchIntegralSetup
-    assert stacked.pair_plan.atom.shape[0] == 2
-    assert stacked.pair_plan.classes[0].weight.shape[0] == 2
+    assert stacked.pair_plan.groups[0].atom_b.shape[0] == 2
+    assert stacked.pair_plan.groups[0].weight.shape[0] == 2
 
 
 @pytest.mark.parametrize("method", [GFN1_XTB, GFN2_XTB], ids=["gfn1", "gfn2"])
@@ -315,110 +305,18 @@ def test_position_and_parameter_derivatives_and_transforms(
     _assert_matrix_parity(setup_mapped, setup_explicit)
 
 
-def test_node_screening_chunking_checkpoint_and_missing_plan() -> None:
-    """Node plans preserve selection and all established assembly options."""
-    calc, _, _, positions = _calculator(GFN1_XTB)
-    assert calc.system.integral_setup is not None
-    core = calc.system.integral_setup.pytorch
-    assert core is not None
-    alphas, coeffs = list(core.alphas), list(core.coeffs)
-    reference = assemble_matrix(
-        compute_1d_os,
-        None,
-        alphas,
-        coeffs,
-        positions,
-        plan=core.pair_plan,
-    )
-    _assert_matrix_parity(reference.squeeze(0), build_overlap(core, positions))
-
-    core_pairs = select_pairs(
-        compute_1d_os,
-        None,
-        alphas,
-        coeffs,
-        positions,
-        1e-8,
-        plan=core.pair_plan,
-    )
-    unplanned_pairs = select_pairs(
-        compute_1d_os,
-        calc.system.ihelp,
-        alphas,
-        coeffs,
-        positions,
-        1e-8,
-    )
-    assert len(core_pairs) == len(unplanned_pairs)
-    for core_pair, unplanned_pair in zip(core_pairs, unplanned_pairs):
-        assert torch.equal(core_pair, unplanned_pair)
-
-    unplanned = assemble_matrix(
-        compute_1d_os,
-        calc.system.ihelp,
-        alphas,
-        coeffs,
-        positions,
-    )
-    _assert_matrix_parity(unplanned, reference)
-
-    for kwargs in (
-        {"chunk_size": 1},
-        {"chunk_size": 1, "checkpoint": True},
-    ):
-        actual = assemble_matrix(
-            compute_1d_os,
-            None,
-            alphas,
-            coeffs,
-            positions,
-            plan=core.pair_plan,
-            **kwargs,
-        )
-        _assert_matrix_parity(actual, reference)
-
-    from_pairs = assemble_matrix(
-        compute_1d_os,
-        None,
-        alphas,
-        coeffs,
-        positions,
-        plan=core.pair_plan,
-        pairs=core_pairs,
-    )
-    screened = assemble_matrix(
-        compute_1d_os,
-        None,
-        alphas,
-        coeffs,
-        positions,
-        plan=core.pair_plan,
-        screening_threshold=1e-8,
-    )
-    _assert_matrix_parity(from_pairs, screened)
-    torch.testing.assert_close(screened, reference, rtol=1e-7, atol=1e-7)
-
-    with pytest.raises(
-        ValueError, match="prepared pair plan or an IndexHelper"
-    ):
-        assemble_matrix(
-            compute_1d_os,
-            None,
-            alphas,
-            coeffs,
-            positions,
-        )
-
+def test_prepare_and_setup_reject_batched_index_helper() -> None:
+    """PairPlan preparation and setup_integrals reject batched IndexHelpers."""
     batched_numbers = torch.tensor([[1, 1], [1, 1]])
     batched_ihelp = IndexHelper.from_numbers(batched_numbers, GFN1_XTB)
     with pytest.raises(ValueError, match="requires one single System"):
-        pytorch_setup_module.prepare(batched_ihelp, positions.device)
+        pytorch_setup_module.prepare(batched_ihelp, batched_numbers.device)
     with pytest.raises(ValueError, match="requires one single System"):
         pytorch_setup(make_basis(batched_numbers, GFN1_XTB, batched_ihelp))
 
 
-def test_pytorch_setup_index_identity_validation_and_meta_conversion() -> None:
-    """setup_integrals keeps the IndexHelper identity, validates kernel/device, and converts to meta."""
+def test_pytorch_setup_validation_and_meta_conversion() -> None:
+    """setup_integrals validates kernel/device and converts cleanly to meta."""
     numbers = samples["H2O"]["numbers"]
     par = ParamModule(GFN1_XTB, dtype=torch.float64)
     ihelp = IndexHelper.from_numbers(numbers, par)
@@ -427,8 +325,8 @@ def test_pytorch_setup_index_identity_validation_and_meta_conversion() -> None:
 
     setup = pytorch_setup(basis)
     assert not hasattr(setup, "index")
-    assert setup.pair_plan.atom is ihelp.shells_to_atom
-    assert torch.equal(setup.pair_plan.orbitals_to_atom, ihelp.orbitals_to_atom)
+    assert setup.pair_plan.nao == ihelp.nao
+    assert setup.pair_plan.groups
 
     with pytest.raises(ValueError, match="Unknown integral algorithm"):
         pytorch_setup(basis, algorithm="not_a_kernel")
@@ -470,52 +368,6 @@ def test_node_plan_compiles_fullgraph_without_host_rebuild() -> None:
     )
 
 
-def test_orbitals_to_atom_preserves_negative_sentinels_and_multipole_grad() -> (
-    None
-):
-    """Precomputed orbitals_to_atom preserves -999 padding sentinels and matches two-stage spread."""
-    from dxtb._src.integral.driver.pytorch.impls.pairs import _orbitals_to_atom
-    from dxtb._src.utils import wrap_gather
-
-    # Construct synthetic padded shell/orbital index maps with negative sentinels
-    # in both shells_to_atom and orbitals_to_shell.
-    shells_to_atom = torch.tensor([-999, 0, -999, 2], dtype=torch.int64)
-    orbitals_to_shell = torch.tensor(
-        [0, 1, -999, 2, 3, 3, -999, 1], dtype=torch.int64
-    )
-    orb_to_atom = _orbitals_to_atom(shells_to_atom, orbitals_to_shell)
-    assert orb_to_atom.tolist() == [-999, 0, -999, -999, 2, 2, -999, 0]
-
-    empty_map = _orbitals_to_atom(
-        shells_to_atom, torch.empty(0, dtype=torch.int64)
-    )
-    assert empty_map.shape == (0,) and empty_map.dtype == torch.int64
-
-    positions_a = torch.tensor(
-        [[1.3, -0.7, 0.5], [9.9, -8.8, 7.7], [-0.4, 2.1, -1.2]],
-        dtype=torch.float64,
-        requires_grad=True,
-    )
-    positions_b = positions_a.detach().clone().requires_grad_(True)
-
-    # Compare single-stage wrap_gather against the original two-stage spread.
-    single_stage = wrap_gather(positions_a, -2, orb_to_atom, extra=True)
-    shell_pos = wrap_gather(positions_b, -2, shells_to_atom, extra=True)
-    two_stage = wrap_gather(shell_pos, -2, orbitals_to_shell, extra=True)
-    torch.testing.assert_close(single_stage, two_stage, atol=0.0, rtol=0.0)
-
-    weights = torch.linspace(
-        -0.5, 1.2, single_stage.numel(), dtype=torch.float64
-    ).reshape_as(single_stage)
-    (grad_single,) = torch.autograd.grad(
-        (single_stage * weights).sum(), positions_a
-    )
-    (grad_two,) = torch.autograd.grad((two_stage * weights).sum(), positions_b)
-    torch.testing.assert_close(grad_single, grad_two, atol=0.0, rtol=0.0)
-    # Unreferenced atom 1 receives exact zero gradient.
-    assert torch.equal(grad_single[1], torch.zeros(3, dtype=torch.float64))
-
-
 def test_stacked_pytorch_setup_vmap_multipole_moments() -> None:
     """Stacked PytorchIntegralSetup supports vmap across overlap, dipole, and quadrupole."""
     from dxtb._src.integral.driver.pytorch import evaluate_moments
@@ -540,7 +392,7 @@ def test_stacked_pytorch_setup_vmap_multipole_moments() -> None:
 
     stacked_setup = stack((setup_c2, setup_n2))
     stacked_pos = torch.stack((pos_c2, pos_n2))
-    assert stacked_setup.pair_plan.orbitals_to_atom.shape[0] == 2
+    assert stacked_setup.pair_plan.groups[0].atom_b.shape[0] == 2
 
     def moments_for_lane(
         lane_setup: PytorchIntegralSetup, lane_pos: Tensor

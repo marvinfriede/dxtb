@@ -164,9 +164,6 @@ def setup_repulsion(
     # spread
     atom_arep = ihelp.spread_uspecies_to_atom(arep)
     atom_zeff = ihelp.spread_uspecies_to_atom(zeff)
-    atom_kexp = ihelp.spread_uspecies_to_atom(
-        kexp.expand(torch.unique(numbers).shape)
-    )
 
     # mask for padding
     mask = real_pairs(numbers, mask_diagonal=True)
@@ -188,7 +185,7 @@ def setup_repulsion(
         pair_arep = pair_arep * (1.0 + (0.01 * den2 + 0.01 * den2**2) * enscale)
 
     pair_zeff = atom_zeff.unsqueeze(-1) * atom_zeff.unsqueeze(-2) * mask
-    pair_kexp = atom_kexp.unsqueeze(-1) * mask
+    pair_kexp = kexp * mask
 
     # GFN2 uses a different value for H and He
     if klight is not None:

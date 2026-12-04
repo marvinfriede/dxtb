@@ -35,7 +35,7 @@ from dxtb import (
     labels,
 )
 from dxtb._src import xtb as xtb_module
-from dxtb._src.xtb import GFN0H0Setup, H0Setup, build_hcore, setup_h0
+from dxtb._src.xtb import GFN0H0Setup, H0Setup, setup_h0
 
 from .samples import samples
 
@@ -92,7 +92,6 @@ def test_h0_setup_node_schema_roundtrip_dtype_device_and_stack(
 
     names = [
         "numbers",
-        "unique",
         "hscale",
         "kcn",
         "kpair",
@@ -121,7 +120,6 @@ def test_h0_setup_node_schema_roundtrip_dtype_device_and_stack(
 
     converted = core.to(dtype=torch.float32)
     assert converted.numbers.dtype == core.numbers.dtype
-    assert converted.unique.dtype == core.unique.dtype
     assert converted.valence.dtype == core.valence.dtype
     assert converted.hscale.dtype == torch.float32
     assert core.hscale.dtype == torch.float64
@@ -154,7 +152,7 @@ def test_h0_geometry_parameter_and_transform_parity(method: str) -> None:
     charge_arg = charge if method == "gfn0" else None
 
     def objective(geometry: torch.Tensor) -> torch.Tensor:
-        hcore = build_hcore(core, geometry, overlap, charge=charge_arg)
+        hcore = core.hcore(geometry, overlap, charge=charge_arg)
         return hcore.square().sum()
 
     x0 = positions.clone().requires_grad_(True)
@@ -173,7 +171,7 @@ def test_h0_geometry_parameter_and_transform_parity(method: str) -> None:
     assert torch.isfinite(mixed).all()
 
     def flat_h0(x: torch.Tensor) -> torch.Tensor:
-        return build_hcore(core, x, overlap, charge_arg).reshape(-1)
+        return core.hcore(x, overlap, charge_arg).reshape(-1)
 
     _assert_close(jacfwd(flat_h0)(positions), jacrev(flat_h0)(positions))
     direction = torch.ones_like(positions)
@@ -183,7 +181,7 @@ def test_h0_geometry_parameter_and_transform_parity(method: str) -> None:
     geometries = torch.stack((positions, positions + 0.02))
 
     def build_geom(x: torch.Tensor) -> torch.Tensor:
-        return build_hcore(core, x, overlap, charge_arg)
+        return core.hcore(x, overlap, charge_arg)
 
     mapped = vmap(build_geom)(geometries)
     explicit = torch.stack([build_geom(x) for x in geometries])
@@ -238,11 +236,11 @@ def test_h0_custom_cn_and_missing_gfn0_charge() -> None:
         return torch.zeros_like(numbers, dtype=geometry.dtype) + captured
 
     custom = core.replace(cn=closure)
-    value = build_hcore(custom, positions, overlap)
+    value = custom.hcore(positions, overlap)
     assert torch.isfinite(value).all()
     (closure_grad,) = torch.autograd.grad(value.sum(), captured)
     assert torch.isfinite(closure_grad).all()
 
     _, pos0, _, ihelp0, gfn0_core = _setup_fixture("gfn0", "H2")
     with pytest.raises(ValueError, match="charge is required"):
-        build_hcore(gfn0_core, pos0, _eye(ihelp0.nao, pos0))
+        gfn0_core.hcore(pos0, _eye(ihelp0.nao, pos0))

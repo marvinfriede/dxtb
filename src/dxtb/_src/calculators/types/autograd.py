@@ -99,7 +99,7 @@ class AutogradCalculator(EnergyCalculator):
         finally:
             timer.cuda_sync = old
         self._ncalcs += 1
-        return out.contiguous()
+        return out
 
     def forces(
         self,

@@ -56,9 +56,6 @@ def test_empty() -> None:
     e = ilist.get_energy(orbital, numbers, ihelp)  # type: ignore
     assert (e == torch.zeros(e.shape, device=DEVICE)).all()
 
-    g = ilist.get_gradient(e, e, e, ihelp)  # type: ignore
-    assert (g == torch.zeros(g.shape, device=DEVICE)).all()
-
 
 def test_reset() -> None:
     numbers = torch.tensor([6, 1], device=DEVICE)
@@ -91,7 +88,10 @@ def test_reset() -> None:
     assert type(call_data["ES3"]).__name__ == "ES3Cache"
 
     assert type(call_data["ElectricField"]).__name__ == "ElectricFieldCache"
-    assert type(call_data["ElectricFieldGrad"]).__name__ == "ElectricFieldGradCache"
+    assert (
+        type(call_data["ElectricFieldGrad"]).__name__
+        == "ElectricFieldGradCache"
+    )
     assert call_data["ElectricField"] is not ef.get_cache(
         numbers=numbers, positions=positions, ihelp=ihelp
     )
@@ -125,7 +125,10 @@ def test_reset_all() -> None:
     assert type(call_data["ES2"]).__name__ == "ES2Cache"
     assert type(call_data["ES3"]).__name__ == "ES3Cache"
     assert type(call_data["ElectricField"]).__name__ == "ElectricFieldCache"
-    assert type(call_data["ElectricFieldGrad"]).__name__ == "ElectricFieldGradCache"
+    assert (
+        type(call_data["ElectricFieldGrad"]).__name__
+        == "ElectricFieldGradCache"
+    )
 
     assert not hasattr(d4sc, "cache")
     assert not hasattr(es2, "cache")
@@ -157,7 +160,6 @@ def test_update() -> None:
     assert efg is not None and not hasattr(efg, "cache")
 
     assert not hasattr(ilist, "update_d4sc")
-
 
     assert not hasattr(ilist, "update_efield")
     assert not hasattr(ilist, "update_efield_grad")

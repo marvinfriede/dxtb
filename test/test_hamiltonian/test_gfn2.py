@@ -30,7 +30,6 @@ from tad_mctc.batch import pack
 from dxtb import GFN2_XTB, IndexHelper
 from dxtb._src.param import Param, as_param_module
 from dxtb._src.typing import DD, Tensor
-from dxtb._src.xtb import build_hcore
 from dxtb._src.xtb.gfn2 import setup_gfn2_h0
 
 from ..conftest import DEVICE
@@ -255,10 +254,10 @@ def run(
     h0 = setup_gfn2_h0(numbers, pm, ihelp, **dd)
 
     if skip_overlap is True:
-        h = build_hcore(h0, positions, None)
+        h = h0.hcore(positions, None)
     else:
         s = calc_overlap(numbers, positions, par, dd)
-        h = build_hcore(h0, positions, s)
+        h = h0.hcore(positions, s)
     assert pytest.approx(h.cpu(), abs=tol) == h.mT.cpu()
     assert pytest.approx(h.cpu(), abs=tol) == ref.cpu()
 

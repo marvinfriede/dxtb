@@ -218,7 +218,6 @@ def test_converged_fermi_channels_freeze_the_search_bracket() -> None:
     """Fixed trips leave a converged channel's root-search state unchanged."""
     delta = torch.tensor([[0.5]], dtype=torch.float64)
     below = torch.tensor([[False, False]])
-    above = torch.tensor([[True, True]])
     energies = torch.tensor([[-0.5, 0.5]], dtype=torch.float64)
     kt = torch.tensor(0.025, dtype=torch.float64)
     start = torch.zeros((1, 1), dtype=torch.float64)
@@ -226,33 +225,26 @@ def test_converged_fermi_channels_freeze_the_search_bracket() -> None:
     threshold = torch.tensor(1.0e5, dtype=torch.float64)
 
     one_trip = filling._fermi_energy_search_fixed(
-        delta,
-        below,
-        above,
-        energies,
-        kt,
-        start,
-        active,
-        None,
-        threshold,
-        0,
+        delta, below, energies, kt, start, active, None, threshold, 0
     )
     fixed_trips = filling._fermi_energy_search_fixed(
-        delta,
-        below,
-        above,
-        energies,
-        kt,
-        start,
-        active,
-        None,
-        threshold,
-        5,
+        delta, below, energies, kt, start, active, None, threshold, 5
     )
     assert bool(one_trip[2].all())
     assert bool(fixed_trips[2].all())
-    torch.testing.assert_close(fixed_trips[3], one_trip[3])
-    torch.testing.assert_close(fixed_trips[4], one_trip[4])
+    torch.testing.assert_close(fixed_trips[0][1], one_trip[0][1])
+    torch.testing.assert_close(fixed_trips[1], one_trip[1])
+
+    _, emo, e_fermi, lo, hi, active_b = filling._fermi_search_start(
+        energies, kt, start, active, None
+    )
+    _, done, next_e, next_lo, next_hi = filling._fermi_search_step(
+        delta, below, emo, kt, e_fermi, lo, hi, active_b, None, threshold
+    )
+    assert bool(done.all())
+    torch.testing.assert_close(next_e, e_fermi)
+    torch.testing.assert_close(next_lo, lo)
+    torch.testing.assert_close(next_hi, hi)
 
 
 def test_core_bypasses_host_control_search_helpers(

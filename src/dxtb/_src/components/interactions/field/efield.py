@@ -27,7 +27,7 @@ import torch
 from tad_mctc.tree import child
 
 from dxtb import IndexHelper
-from dxtb._src.typing import Any, Tensor, TensorOrTensors, override
+from dxtb._src.typing import Any, Tensor, override
 from dxtb._src.typing.exceptions import DeviceError, DtypeError
 from dxtb._src.utils.tensors import normalize_device
 
@@ -191,7 +191,7 @@ class ElectricField(Interaction):
 
     @override
     def get_monopole_atom_potential(
-        self, cache: ElectricFieldCache, *_: Any, **__: Any
+        self, cache: ElectricFieldCache, qat: Tensor
     ) -> Tensor:
         """
         Calculate the electric field potential.
@@ -200,17 +200,20 @@ class ElectricField(Interaction):
         ----------
         cache : ElectricFieldCache
             Restart data for the interaction.
+        qat : Tensor
+            Atom-resolved partial charges (shape: ``(..., nat)``).
 
         Returns
         -------
         Tensor
             Atom-wise electric field potential.
         """
+        _ = qat
         return -cache.vat
 
     @override
     def get_dipole_atom_potential(
-        self, cache: ElectricFieldCache, *_: Any, **__: Any
+        self, cache: ElectricFieldCache, qat: Tensor
     ) -> Tensor:
         """
         Calculate the electric field dipole potential.
@@ -219,53 +222,16 @@ class ElectricField(Interaction):
         ----------
         cache : ElectricFieldCache
             Restart data for the interaction.
+        qat : Tensor
+            Atom-resolved partial charges (shape: ``(..., nat)``).
 
         Returns
         -------
         Tensor
             Atom-wise electric field dipole potential.
         """
+        _ = qat
         return -cache.vdp
-
-    @override
-    def get_atom_gradient(
-        self,
-        charges: Tensor,
-        positions: Tensor,
-        cache: ElectricFieldCache,
-        grad_outputs: TensorOrTensors | None = None,
-        retain_graph: bool | None = True,
-        create_graph: bool | None = None,
-    ) -> Tensor:
-        r"""
-        Calculate the nuclear gradient of the monopolar electric field energy
-        for fixed charges.
-
-        .. math::
-
-            \dfrac{\partial E}{\partial \mathbf{R}_A} = -q_A \mathbf{F}
-
-        The position dependence of the charges enters via the overlap
-        derivative in the Hamiltonian gradient, and the position dependence
-        of the dipole moments via the dipole integral gradient in
-        :meth:`~dxtb.Calculator.forces`.
-
-        Parameters
-        ----------
-        charges : Tensor
-            Atom-resolved partial charges (shape: ``(..., nat)``).
-        positions : Tensor
-            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-        cache : ElectricFieldCache
-            Restart data for the interaction.
-
-        Returns
-        -------
-        Tensor
-            Nuclear gradient of the electric field energy
-            (shape: ``(..., nat, 3)``).
-        """
-        return -charges.unsqueeze(-1) * cache.vdp
 
     def __str__(self) -> str:  # pragma: no cover
         return f"{self.__class__.__name__}(field={self.field})"

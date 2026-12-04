@@ -198,7 +198,7 @@ def _case(
     assert system.refocc is not None
     refocc = system.refocc
     integrals = build_integral_matrices(
-        system.integral_setup, system.h0_setup, system.ihelp, positions, charge
+        system.integral_setup, system.h0_setup, positions, charge
     )
     n0, occupation, nel = get_refocc(refocc, charge, spin, system.ihelp)
     entries = _build_entries(system, positions, field, None)
@@ -760,7 +760,6 @@ def _no2_trajectory_energy(
     matrices = build_integral_matrices(
         model_system.integral_setup,
         model_system.h0_setup,
-        model_system.ihelp,
         positions,
         base_case.charge,
     )
@@ -932,9 +931,7 @@ def test_fixed_point_map_variable_contract(
         expected_result = expected(initial, case.inputs)
     actual = map_fn(initial)
     torch.testing.assert_close(actual.mapped_x, expected_result.mapped_x)
-    assert type(actual.driving_potential) is type(
-        expected_result.driving_potential
-    )
+    torch.testing.assert_close(actual.hamiltonian, expected_result.hamiltonian)
 
 
 def test_simple_and_anderson_reach_the_same_h2_root_and_response(

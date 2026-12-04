@@ -38,8 +38,8 @@ import subprocess
 import sys
 import time
 from collections import defaultdict
-from dataclasses import replace
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -56,8 +56,8 @@ from dxtb._src.calculators.model import Model  # noqa: E402
 from dxtb._src.calculators.result import Result  # noqa: E402
 from dxtb.config import Config  # noqa: E402
 from dxtb.scf import (  # noqa: E402
-    SCFVariable,
     SCFStrategy,
+    SCFVariable,
     strategy_preset,
 )
 
@@ -130,7 +130,7 @@ def build_system(maxiter: int) -> tuple[Any, torch.Tensor, int]:
         parameter.is_floating_point() and parameter.requires_grad
         for parameter in model.par.parameters()
     )
-    system = model.setup(numbers[0], batch_mode=0)
+    system = model.setup(numbers[0])
     return system, positions[0].to(dtype=DTYPE), trainable_parameters
 
 

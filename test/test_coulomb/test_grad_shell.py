@@ -61,23 +61,22 @@ def test_single(dtype: torch.dtype, name: str) -> None:
     )
     assert es is not None
 
-    cache = es.get_cache(numbers=numbers, positions=positions, ihelp=ihelp)
-
     # numerical
     num_grad = calc_numerical_gradient(numbers, positions, ihelp, charges)
     assert pytest.approx(ref.cpu(), abs=tol) == num_grad.cpu()
 
-    # automatic
+    # automatic (matrix)
     pos = positions.clone().requires_grad_(True)
     mat = es.get_shell_coulomb_matrix(numbers, pos, ihelp)
     energy = 0.5 * mat * charges.unsqueeze(-1) * charges.unsqueeze(-2)
     (agrad,) = torch.autograd.grad(energy.sum(), pos)
     assert pytest.approx(ref.cpu(), abs=tol) == agrad.cpu()
 
-    # analytical (automatic)
-    cache = es.get_cache(numbers=numbers, positions=pos, ihelp=ihelp)  # recalc
-    egrad = es.get_shell_gradient(charges, pos, cache)
-    egrad.detach_()
+    # automatic (energy via cache)
+    cache = es.get_cache(numbers=numbers, positions=pos, ihelp=ihelp)
+    (egrad,) = torch.autograd.grad(
+        es.get_monopole_shell_energy(cache, charges).sum(), pos
+    )
     assert pytest.approx(ref.cpu(), abs=tol) == egrad.cpu()
     assert pytest.approx(egrad.cpu(), abs=tol) == agrad.cpu()
 
@@ -127,20 +126,18 @@ def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
     )
     assert es is not None
 
-    cache = es.get_cache(numbers=numbers, positions=positions, ihelp=ihelp)
-
-    # analytical (old)
-    # automatic
+    # automatic (matrix)
     pos = positions.clone().requires_grad_(True)
     mat = es.get_shell_coulomb_matrix(numbers, pos, ihelp)
     energy = 0.5 * mat * charges.unsqueeze(-1) * charges.unsqueeze(-2)
     (agrad,) = torch.autograd.grad(energy.sum(), pos)
     assert pytest.approx(ref.cpu(), abs=tol) == agrad.cpu()
 
-    # analytical (automatic)
-    cache = es.get_cache(numbers=numbers, positions=pos, ihelp=ihelp)  # recalc
-    egrad = es.get_shell_gradient(charges, pos, cache)
-    egrad.detach_()
+    # automatic (energy via cache)
+    cache = es.get_cache(numbers=numbers, positions=pos, ihelp=ihelp)
+    (egrad,) = torch.autograd.grad(
+        es.get_monopole_shell_energy(cache, charges).sum(), pos
+    )
     assert pytest.approx(ref.cpu(), abs=tol) == egrad.cpu()
     assert pytest.approx(egrad.cpu(), abs=tol) == agrad.cpu()
 

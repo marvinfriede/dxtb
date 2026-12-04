@@ -135,6 +135,15 @@ def test_to_meta_and_cross_device_rebuild(numbers: torch.Tensor) -> None:
     assert all(s.device.type == "meta" for s in rebuilt.systems)
     assert all(s.dtype == torch.float32 for s in rebuilt.systems)
 
+    if numbers.ndim == 1:
+        direct = calc.model.setup(
+            numbers, dd={"device": torch.device("meta"), "dtype": torch.float32}
+        )
+        assert direct.device.type == "meta"
+        assert direct.dtype == torch.float32
+        with pytest.raises(ValueError, match="concrete"):
+            calc.model.setup(numbers.to(device="meta"))
+
 
 def test_type_exception_safe(monkeypatch: pytest.MonkeyPatch) -> None:
     """A failing Calculator.type keeps dtype and systems intact so retries run."""

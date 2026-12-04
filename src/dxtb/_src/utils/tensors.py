@@ -27,7 +27,6 @@ from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 import torch
-from tad_mctc.autograd.checks import is_gradtracking
 from tad_mctc.tools.compile import is_compiling
 from torch.utils._pytree import tree_leaves
 
@@ -48,7 +47,6 @@ __all__ = [
     "normalize_device",
     "structure_charge",
     "t2int",
-    "tensor_id",
     "tracks_derivatives",
     "unwrap_functorch_tensor",
     "unwrap_if_dead",
@@ -278,32 +276,6 @@ def structure_charge(charge: Tensor, numbers: Tensor) -> Tensor:
     if charge.ndim >= numbers.ndim:
         return charge.reshape(numbers.shape[:-1])
     return charge
-
-
-def tensor_id(x: Tensor) -> str:
-    """
-    Generate an identifier for a tensor based on its data pointer and version.
-    """
-    grad = int(x.requires_grad)
-    v = x._version
-    dtype = x.dtype
-
-    # Data pointer easily accessible without functorch
-    if not is_gradtracking(x):
-        return f"tensor(ptr={x.data_ptr()},v={v},grad={grad},dtype={dtype})"
-
-    # functorch dual tensors have no storage
-    if is_batched(x):
-        return f"batched_tensor(id={id(x)},v={v},grad={grad},dtype={dtype})"
-
-    # Peel off gradtracking layers to get to the underlying tensor
-    while is_gradtracking(x):
-        x = torch._C._functorch.get_unwrapped(x)
-
-        if is_batched(x):
-            return f"batched_tensor(id={id(x)},v={v},grad={grad},dtype={dtype})"
-
-    return f"tensor(ptr={x.data_ptr()},v={v},grad={grad},dtype={dtype})"
 
 
 def normalize_device(

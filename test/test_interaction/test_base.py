@@ -57,12 +57,6 @@ def test_empty() -> None:
     sp = i.get_monopole_shell_potential(c, numbers)
     assert (sp == torch.zeros(sp.shape, device=DEVICE)).all()
 
-    ag = i.get_atom_gradient(numbers, numbers, numbers)  # type: ignore
-    assert (ag == torch.zeros(ag.shape, device=DEVICE)).all()
-
-    sg = i.get_shell_gradient(numbers, numbers, numbers)  # type: ignore
-    assert (sg == torch.zeros(sg.shape, device=DEVICE)).all()
-
 
 def test_energy_fail() -> None:
     """Monopolar charges are always required."""

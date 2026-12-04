@@ -149,7 +149,7 @@ def _func_method(fn_name: str, doc: str) -> Callable[..., Any]:
 
 
 class System(Node):
-    """Immutable PyTree setup of a single 1D molecule (``batch_mode == 0``)."""
+    """Immutable PyTree setup of a single 1D molecule."""
 
     numbers: Tensor = child(keep_dtype=True)
     ihelp: IndexHelper = child(keep_dtype=True)
@@ -170,10 +170,6 @@ class System(Node):
             raise RuntimeError(
                 "System and IntegralSetup are on different devices."
             )
-
-    @property
-    def batch_mode(self) -> int:
-        return 0
 
     @property
     def dtype(self) -> torch.dtype:
@@ -319,16 +315,10 @@ class System(Node):
     raman = _func_method("system_raman", "Calculate Raman spectrum.")
 
 
-def _check_numbers(
-    numbers: Tensor, batch_mode: int | None, max_element: int
-) -> None:
+def _check_numbers(numbers: Tensor, max_element: int) -> None:
     """Check that ``numbers`` are valid atomic numbers of one molecule."""
     if not isinstance(numbers, Tensor):
         raise TypeError("Atomic numbers must be a torch.Tensor.")
-    if batch_mode not in (None, 0):
-        raise ValueError(
-            f"Invalid batch mode {batch_mode!r}; Model.setup supports 1D Systems only."
-        )
     if numbers.ndim != 1 or numbers.numel() == 0:
         raise ValueError(
             f"Model.setup requires 1D numbers (nat,), got {tuple(numbers.shape)}."
@@ -340,8 +330,11 @@ def _check_numbers(
     ):
         raise TypeError("Atomic numbers must have an integer dtype.")
 
+    if numbers.device.type == "meta":
+        raise ValueError("Atomic numbers must be a concrete tensor.")
+
     raw = unwrap_functorch_tensor(numbers, allow_vmap=False)
-    if raw is not None and raw.device.type != "meta":
+    if raw is not None:
         if int(raw.min().item()) < 1:
             raise StructureError("Atomic number smaller than 1 found.")
         if int(raw.max().item()) > max_element:
@@ -364,9 +357,9 @@ def _integral_level(
     req = 0
     if auto:
         try:
-            req = _METHOD_INT_LEVEL[_xtb.get_method(par)]
+            req = _METHOD_INT_LEVEL.get(_xtb.get_method(par), 0)
         except ValueError:
-            pass  # no or unknown method name: no method default
+            pass  # no method name: no method default
         req = max((req, *(_required_int_level(i) for i in interactions)))
 
     names = {i.label for i in interactions}
@@ -431,19 +424,18 @@ class Model:
         self,
         numbers: Tensor,
         *,
-        batch_mode: int | None = None,
         dd: DD | None = None,
     ) -> System:
         """
         Set up an immutable 1D single-molecule :class:`System` for ``numbers``.
 
-        The setup is built at the higher precision of the parameters and
-        ``dd["dtype"]`` and then cast to ``dd["dtype"]``. Float64 parameters
-        therefore give the same float32 :class:`System` as a float64 setup
-        converted with :meth:`System.to`.
+        The setup is built on ``self.par.device`` at the higher precision of
+        the parameters and ``dd["dtype"]``, then converted to ``dd`` via
+        :meth:`System.to`. Building with ``dd`` therefore produces the same
+        :class:`System` as building natively and calling ``system.to(**dd)``.
         """
         par, config = self.par, self.config
-        _check_numbers(numbers, batch_mode, config.max_element)
+        _check_numbers(numbers, config.max_element)
 
         dd = dd or {}
         raw_dev = dd.get("device")
@@ -453,16 +445,18 @@ class Model:
             ),
             "dtype": dd.get("dtype") or par.dtype,
         }
-        if numbers.device != rdd["device"]:
-            raise ValueError("All input tensors must be on the same device")
-        # Build at the higher precision first (e.g. float64 H0/CGTO setups for
-        # a float32 System), then cast at the end.
+        # Build on par.device at the higher precision first (e.g. float64
+        # H0/CGTO setups on CPU for a float32 CUDA/meta System), then convert.
         bdd: DD = {
-            "device": rdd["device"],
+            "device": par.device,
             "dtype": torch.promote_types(par.dtype, rdd["dtype"]),
         }
 
-        numbers = numbers.clone()
+        numbers = (
+            numbers.clone()
+            if numbers.device == par.device
+            else numbers.to(par.device)
+        )
         ihelp = IndexHelper.from_numbers(numbers, par, batch_mode=0)
 
         OutputHandler.write_stdout_nf(" - Interactions      ... ", v=4)
@@ -536,6 +530,6 @@ class Model:
             classical_terms=cls_terms,
             interaction_terms=int_terms,
         )
-        if bdd["dtype"] == rdd["dtype"]:
+        if bdd == rdd:
             return system
-        return system.to(dtype=rdd["dtype"])
+        return system.to(**rdd)

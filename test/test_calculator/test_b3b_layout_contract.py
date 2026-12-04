@@ -87,14 +87,14 @@ def _model(dtype: torch.dtype = torch.float64) -> Model:
 
 
 def test_single_system_node_ownership_and_packed_mode_rejection() -> None:
-    """System is a single-molecule 1D Node; packed modes are rejected by Model.setup."""
+    """System is a single-molecule 1D Node; 2D numbers are rejected by Model.setup."""
     numbers = torch.tensor([1, 1])
     model = _model()
 
-    single = model.setup(numbers, batch_mode=0)
+    single = model.setup(numbers)
     assert isinstance(single, System)
     assert isinstance(single, Node)
-    assert single.batch_mode == 0
+    assert not hasattr(single, "batch_mode")
     assert not hasattr(single, "exact_core")
     assert single.dtype is torch.float64
     assert single.term(Repulsion) is not None
@@ -113,9 +113,8 @@ def test_single_system_node_ownership_and_packed_mode_rejection() -> None:
     assert single.term(ES3).setup is not None
 
     packed_numbers = torch.tensor([[1, 1], [1, 1]])
-    for mode in (1, 2):
-        with pytest.raises(ValueError, match="1D"):
-            model.setup(packed_numbers, batch_mode=mode)
+    with pytest.raises(ValueError, match="1D"):
+        model.setup(packed_numbers)
 
 
 @pytest.mark.parametrize(

@@ -99,9 +99,6 @@ MAX_ELEMENT = 86
 
 # Integral settings
 
-INTCUTOFF = 50.0
-"""Real-space cutoff (in Bohr) for integral evaluation. (50.0)"""
-
 INTDRIVER = labels.INTDRIVER_LIBCINT
 """Integral driver."""
 

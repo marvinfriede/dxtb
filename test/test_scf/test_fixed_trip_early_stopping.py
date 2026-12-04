@@ -31,7 +31,6 @@ from dxtb._src.calculators.model import Model, System
 from dxtb._src.scf import (
     Charges,
     LinearConverger,
-    Potential,
     SCFStep,
     solve_scf_problem,
 )
@@ -323,7 +322,6 @@ def test_meta_device_disables_early_stopping_without_host_sync() -> None:
         """Synthetic ``meta``-device SCF map with zero residual."""
         return SCFStep(
             mapped_x=x,
-            driving_potential=Potential(mono=x),
             charges=Charges(mono=x),
             hamiltonian=x,
             density=x,
@@ -637,7 +635,6 @@ def test_functionalize_and_compile_flag_run_static_schedule(
         next_x = 0.1 * x
         return SCFStep(
             mapped_x=next_x,
-            driving_potential=Potential(mono=next_x),
             charges=Charges(mono=next_x),
             hamiltonian=next_x,
             density=next_x,

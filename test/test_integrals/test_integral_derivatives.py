@@ -275,7 +275,7 @@ def _moments_objective(
 def test_ket_centered_moments_parity_and_translation_invariance(
     intlevel: int,
 ) -> None:
-    """Ket-centered single-vec moments match legacy shifted fallback and are shift-invariant."""
+    """Ket-centered single-vec moments reject empty groups and are shift-invariant."""
     dd: DD = {"dtype": torch.double, "device": DEVICE}
     sample = samples["SiH4"]
     numbers = sample["numbers"].to(DEVICE)
@@ -285,19 +285,10 @@ def test_ket_centered_moments_parity_and_translation_invariance(
     assert setup.pytorch is not None
     pt_setup = setup.pytorch
 
-    legacy_setup = pt_setup.replace(
-        pair_plan=pt_setup.pair_plan.replace(groups=())
-    )
+    with pytest.raises(ValueError, match="requires at least one"):
+        pt_setup.pair_plan.replace(groups=())
 
     s_new, d_new, q_new = evaluate_moments(pt_setup, positions, intlevel)
-    s_old, d_old, q_old = evaluate_moments(legacy_setup, positions, intlevel)
-    torch.testing.assert_close(s_new, s_old, atol=1e-13, rtol=1e-13)
-    if intlevel >= labels.INTLEVEL_DIPOLE:
-        assert d_new is not None and d_old is not None
-        torch.testing.assert_close(d_new, d_old, atol=1e-13, rtol=1e-13)
-    if intlevel >= labels.INTLEVEL_QUADRUPOLE:
-        assert q_new is not None and q_old is not None
-        torch.testing.assert_close(q_new, q_old, atol=1e-13, rtol=1e-13)
 
     shift = torch.tensor([120.0, -75.0, 210.0], **dd)
     s_sh, d_sh, q_sh = evaluate_moments(pt_setup, positions + shift, intlevel)
@@ -305,9 +296,13 @@ def test_ket_centered_moments_parity_and_translation_invariance(
     if intlevel >= labels.INTLEVEL_DIPOLE:
         assert d_sh is not None and d_new is not None
         torch.testing.assert_close(d_sh, d_new, atol=1e-13, rtol=1e-13)
+    else:
+        assert d_new is None and d_sh is None
     if intlevel >= labels.INTLEVEL_QUADRUPOLE:
         assert q_sh is not None and q_new is not None
         torch.testing.assert_close(q_sh, q_new, atol=1e-13, rtol=1e-13)
+    else:
+        assert q_new is None and q_sh is None
 
 
 def test_pair_local_activation_gating() -> None:

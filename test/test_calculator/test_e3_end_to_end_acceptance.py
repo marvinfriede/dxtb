@@ -620,7 +620,7 @@ def test_unrolled_trajectory_vs_converged_implicit_root_derivatives() -> None:
         chrg = p.new_zeros((1,))
         spin = p.new_zeros((1,))
         integrals = build_integral_matrices(
-            sys_conv.integral_setup, sys_conv.h0_setup, sys_conv.ihelp, p, chrg
+            sys_conv.integral_setup, sys_conv.h0_setup, p, chrg
         )
         entries = _build_entries(sys_conv, p, None, None)
         implicit_cfg = replace(

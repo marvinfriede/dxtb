@@ -23,8 +23,6 @@ Container for classical contributions.
 
 from __future__ import annotations
 
-import torch
-
 from dxtb._src.timing import timer
 from dxtb._src.typing import (
     TYPE_CHECKING,
@@ -122,38 +120,6 @@ class ClassicalList(ComponentList[Classical]):
             timer.stop(classical.label)
 
         return energies
-
-    @override
-    def get_gradient(
-        self, energy: dict[str, Tensor], positions: Tensor
-    ) -> dict[str, Tensor]:
-        """
-        Calculate gradient for a list of classicals.
-
-        Parameters
-        ----------
-        energy : dict[str, Tensor]
-            Energies of all classical contributions that will be differentiated.
-        positions : Tensor
-            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-
-        Returns
-        -------
-        dict[str, Tensor]
-            Nuclear gradients of all classical contributions.
-        """
-        if len(self.components) <= 0:
-            return {"none": torch.zeros_like(positions)}
-
-        gradients = {}
-        for classical in self.components:
-            timer.start(f"{classical.label} Gradient")
-            gradients[classical.label] = classical.get_gradient(
-                energy[classical.label], positions
-            )
-            timer.stop(f"{classical.label} Gradient")
-
-        return gradients
 
     ###########################################################################
 

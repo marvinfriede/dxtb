@@ -68,8 +68,6 @@ def test_integral_matrices_are_history_independent(driver: int) -> None:
         structural_snapshot = [
             ihelp.shells_to_atom.clone(),
             ihelp.orbitals_to_shell.clone(),
-            core_setup.pair_plan.atom.clone(),
-            core_setup.pair_plan.orbitals_to_atom.clone(),
         ]
         structural_ids = (
             id(core_setup),
@@ -77,21 +75,21 @@ def test_integral_matrices_are_history_independent(driver: int) -> None:
             id(ihelp),
             id(ihelp.shells_to_atom),
             id(ihelp.orbitals_to_shell),
-            id(core_setup.pair_plan.atom),
-            id(core_setup.pair_plan.orbitals_to_atom),
             tuple(
                 (
-                    id(pair_class),
-                    id(pair_class.ib),
-                    id(pair_class.jk),
-                    id(pair_class.idx),
-                    id(pair_class.weight),
-                    pair_class.ib.clone(),
-                    pair_class.jk.clone(),
-                    pair_class.idx.clone(),
-                    pair_class.weight.clone(),
+                    id(grp),
+                    id(grp.atom_b),
+                    id(grp.atom_k),
+                    id(grp.idx_flat),
+                    id(grp.idx_bk),
+                    id(grp.weight),
+                    grp.atom_b.clone(),
+                    grp.atom_k.clone(),
+                    grp.idx_flat.clone(),
+                    grp.idx_bk.clone(),
+                    grp.weight.clone(),
                 )
-                for pair_class in core_setup.pair_plan.classes
+                for grp in core_setup.pair_plan.groups
             ),
         )
     if setup.libcint is not None:
@@ -101,15 +99,13 @@ def test_integral_matrices_are_history_independent(driver: int) -> None:
     moved = positions.clone()
     moved[1, 0] += 0.08
 
-    first = build_integral_matrices(
-        setup, h0_setup, ihelp, positions, charge=0.0
-    )
+    first = build_integral_matrices(setup, h0_setup, positions, charge=0.0)
     assert first.overlap.device == positions.device
     assert first.hcore.device == positions.device
-    second = build_integral_matrices(setup, h0_setup, ihelp, moved, charge=0.0)
+    second = build_integral_matrices(setup, h0_setup, moved, charge=0.0)
     assert not hasattr(calc, "integrals")
     repeated = build_integral_matrices(
-        setup, h0_setup, ihelp, positions.clone(), charge=0.0
+        setup, h0_setup, positions.clone(), charge=0.0
     )
 
     for name in ("overlap", "dipole", "quadrupole", "hcore"):
@@ -132,41 +128,41 @@ def test_integral_matrices_are_history_independent(driver: int) -> None:
         assert id(ihelp) == structural_ids[2]
         assert id(ihelp.shells_to_atom) == structural_ids[3]
         assert id(ihelp.orbitals_to_shell) == structural_ids[4]
-        assert id(core_setup.pair_plan.atom) == structural_ids[5]
-        assert id(core_setup.pair_plan.orbitals_to_atom) == structural_ids[6]
         for current, original in zip(
             (
                 ihelp.shells_to_atom,
                 ihelp.orbitals_to_shell,
-                core_setup.pair_plan.atom,
-                core_setup.pair_plan.orbitals_to_atom,
             ),
             structural_snapshot,
         ):
             assert torch.equal(current, original)
-        for pair_class, snapshot in zip(
-            core_setup.pair_plan.classes, structural_ids[7]
+        for grp, snapshot in zip(
+            core_setup.pair_plan.groups, structural_ids[5]
         ):
             (
-                pair_class_id,
-                ib_id,
-                jk_id,
-                idx_id,
+                grp_id,
+                atom_b_id,
+                atom_k_id,
+                idx_flat_id,
+                idx_bk_id,
                 weight_id,
-                ib,
-                jk,
-                idx,
+                atom_b,
+                atom_k,
+                idx_flat,
+                idx_bk,
                 weight,
             ) = snapshot
-            assert id(pair_class) == pair_class_id
-            assert id(pair_class.ib) == ib_id
-            assert id(pair_class.jk) == jk_id
-            assert id(pair_class.idx) == idx_id
-            assert id(pair_class.weight) == weight_id
-            assert torch.equal(pair_class.ib, ib)
-            assert torch.equal(pair_class.jk, jk)
-            assert torch.equal(pair_class.idx, idx)
-            assert torch.equal(pair_class.weight, weight)
+            assert id(grp) == grp_id
+            assert id(grp.atom_b) == atom_b_id
+            assert id(grp.atom_k) == atom_k_id
+            assert id(grp.idx_flat) == idx_flat_id
+            assert id(grp.idx_bk) == idx_bk_id
+            assert id(grp.weight) == weight_id
+            assert torch.equal(grp.atom_b, atom_b)
+            assert torch.equal(grp.atom_k, atom_k)
+            assert torch.equal(grp.idx_flat, idx_flat)
+            assert torch.equal(grp.idx_bk, idx_bk)
+            assert torch.equal(grp.weight, weight)
 
         fresh_calc = Calculator(
             numbers,
@@ -180,7 +176,6 @@ def test_integral_matrices_are_history_independent(driver: int) -> None:
         fresh = build_integral_matrices(
             fresh_setup,
             fresh_calc.system.h0_setup,
-            fresh_calc.system.ihelp,
             positions,
             charge=0.0,
         )
@@ -191,7 +186,7 @@ def test_integral_matrices_are_history_independent(driver: int) -> None:
 
     def loss(geometry: Tensor) -> Tensor:
         matrices = build_integral_matrices(
-            setup, h0_setup, ihelp, geometry, charge=0.0
+            setup, h0_setup, geometry, charge=0.0
         )
         assert matrices.dipole is not None
         assert matrices.quadrupole is not None
@@ -237,20 +232,12 @@ def test_system_reuses_setup_pair_plan_across_geometries(
     assert not hasattr(setup, "ihelp")
     assert not hasattr(setup.pair_plan, "positions")
 
-    plan_uses: list[object] = []
-    resolve_plan = pair_builder._resolve_plan
-
-    def check_plan(ihelp, device, plan):
-        assert plan is setup.pair_plan
-        plan_uses.append(plan)
-        return resolve_plan(ihelp, device, plan)
-
     def fail_prepare(*args, **kwargs):
         raise AssertionError(
             "PairPlan must not be constructed during evaluation"
         )
 
-    monkeypatch.setattr(pair_builder, "_resolve_plan", check_plan)
+    monkeypatch.setattr(pair_builder, "prepare", fail_prepare)
     monkeypatch.setattr(pytorch_setup_module, "prepare", fail_prepare)
 
     moved = positions.clone()
@@ -259,8 +246,7 @@ def test_system_reuses_setup_pair_plan_across_geometries(
     second = system.singlepoint(moved)
     assert torch.isfinite(first.energy).all()
     assert torch.isfinite(second.energy).all()
-    assert plan_uses
-    assert all(plan is setup.pair_plan for plan in plan_uses)
+    assert system.integral_setup.pytorch.pair_plan is setup.pair_plan
 
 
 def test_pytorch_integral_node_conversion_preserves_pair_plan() -> None:
@@ -288,27 +274,21 @@ def test_pytorch_integral_node_conversion_preserves_pair_plan() -> None:
     converted = setup.to(device="cpu", dtype=torch.float32)
     assert not hasattr(converted, "index")
     assert converted.pair_plan is not setup.pair_plan
-    assert converted.pair_plan.atom.device == torch.device("cpu")
-    assert converted.pair_plan.orbitals_to_atom.device == torch.device("cpu")
-    assert torch.equal(
-        converted.pair_plan.atom, calc.system.ihelp.shells_to_atom
-    )
-    assert torch.equal(
-        converted.pair_plan.orbitals_to_atom, setup.pair_plan.orbitals_to_atom
-    )
     assert converted.pair_plan.nao == setup.pair_plan.nao
-    assert len(converted.pair_plan.classes) == len(setup.pair_plan.classes)
-    for old, new in zip(setup.pair_plan.classes, converted.pair_plan.classes):
-        assert (old.ub, old.uk, old.lb, old.lk) == (
-            new.ub,
-            new.uk,
+    assert len(converted.pair_plan.groups) == len(setup.pair_plan.groups)
+    for old, new in zip(setup.pair_plan.groups, converted.pair_plan.groups):
+        assert (old.lb, old.lk, old.ub_unique, old.uk_unique) == (
             new.lb,
             new.lk,
+            new.ub_unique,
+            new.uk_unique,
         )
-        assert torch.equal(old.ib, new.ib)
-        assert torch.equal(old.jk, new.jk)
-        assert torch.equal(old.idx, new.idx)
-        assert new.idx.device == torch.device("cpu")
+        assert torch.equal(old.atom_b, new.atom_b)
+        assert torch.equal(old.atom_k, new.atom_k)
+        assert torch.equal(old.idx_flat, new.idx_flat)
+        assert torch.equal(old.idx_bk, new.idx_bk)
+        assert new.idx_flat.device == torch.device("cpu")
+        assert new.idx_bk.device == torch.device("cpu")
         assert new.weight.device == torch.device("cpu")
         assert new.weight.dtype == torch.float32
 
@@ -381,14 +361,11 @@ def test_pure_integral_levels_match_legacy(
     ref_matrices = build_integral_matrices(
         ref_calc.system.integral_setup,
         ref_calc.system.h0_setup,
-        ref_calc.system.ihelp,
         positions,
         charge=0.0,
     )
 
-    matrices = build_integral_matrices(
-        setup, h0_setup, calc.system.ihelp, positions, charge=0.0
-    )
+    matrices = build_integral_matrices(setup, h0_setup, positions, charge=0.0)
     assert matrices.overlap.device == positions.device
     assert matrices.hcore.device == positions.device
     torch.testing.assert_close(matrices.overlap, ref_matrices.overlap)
@@ -504,7 +481,6 @@ def test_fresh_system_rebuild_preserves_basis_parameter_gradients(
         matrices = build_integral_matrices(
             system.integral_setup,
             system.h0_setup,
-            system.ihelp,
             positions,
             charge=0.0,
         )
@@ -603,7 +579,6 @@ assert calc.system.integral_setup.libcint is None
 matrices = build_integral_matrices(
     calc.system.integral_setup,
     calc.system.h0_setup,
-    calc.system.ihelp,
     positions,
     charge=0.0,
 )
@@ -693,7 +668,7 @@ def test_pure_integral_evaluation_supports_torch_transforms() -> None:
 
     def evaluate(geometry: Tensor) -> tuple[Tensor, ...]:
         matrices = build_integral_matrices(
-            setup, h0_setup, ihelp, geometry, charge=0.0
+            setup, h0_setup, geometry, charge=0.0
         )
         assert matrices.dipole is not None
         assert matrices.quadrupole is not None

@@ -814,7 +814,7 @@ def test_charge_mode_residual_orientation_sensitivity_is_orbital_anisotropy() ->
             x_atol_max=1.0e-5,
         )
         par = ParamModule(GFN2_XTB, **dd)
-        system = Model(par=par, config=config).setup(sys.numbers, batch_mode=0)
+        system = Model(par=par, config=config).setup(sys.numbers)
         from dxtb._src.calculators.singlepoint import (
             _build_entries,
             build_integral_matrices,
@@ -827,7 +827,6 @@ def test_charge_mode_residual_orientation_sensitivity_is_orbital_anisotropy() ->
         integrals = build_integral_matrices(
             system.integral_setup,
             system.h0_setup,
-            system.ihelp,
             positions,
             chrg,
         )
@@ -1018,7 +1017,7 @@ def test_gfn2_differentiability_and_transforms(
         x_atol_max=1.0e-9,
     )
     par = ParamModule(GFN2_XTB, **dd)
-    system = Model(par=par, config=config).setup(sys.numbers, batch_mode=0)
+    system = Model(par=par, config=config).setup(sys.numbers)
 
     def energy_fn(pos: torch.Tensor) -> torch.Tensor:
         return system.singlepoint(pos).energy.sum()

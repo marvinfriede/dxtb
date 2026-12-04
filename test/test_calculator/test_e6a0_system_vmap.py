@@ -236,7 +236,6 @@ def test_system_negative_temperature_fails_before_transform_guess(
     """An invalid electronic temperature fails before SCF preparation."""
     import dxtb._src.scf.iterator as scf_iter
 
-    system = _system(maxiter=1, temperature=-1.0)
     positions = _positions()[0]
     guess_calls = 0
     solve_calls = 0
@@ -257,6 +256,7 @@ def test_system_negative_temperature_fails_before_transform_guess(
     with pytest.raises(
         ValueError, match="Electronic Temperature must be non-negative"
     ):
+        system = _system(maxiter=1, temperature=-1.0)
         system.singlepoint(positions)
 
     assert guess_calls == 0
@@ -290,7 +290,6 @@ def test_system_negative_fermi_maxiter_fails_before_transform_guess(
     """An invalid Fermi iteration limit fails before SCF preparation."""
     import dxtb._src.scf.iterator as scf_iter
 
-    system = _system(maxiter=1, fermi_maxiter=-1)
     guess_calls = 0
     solve_calls = 0
 
@@ -308,6 +307,7 @@ def test_system_negative_fermi_maxiter_fails_before_transform_guess(
     monkeypatch.setattr(scf_iter, "_solve_implicit", unexpected_solve)
 
     with pytest.raises(ValueError, match="Fermi maxiter must be non-negative"):
+        system = _system(maxiter=1, fermi_maxiter=-1)
         system.singlepoint(_positions()[0])
 
     assert guess_calls == 0

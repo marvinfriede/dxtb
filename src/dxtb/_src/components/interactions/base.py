@@ -31,7 +31,7 @@ from dataclasses import dataclass
 import torch
 
 from dxtb import IndexHelper
-from dxtb._src.typing import Any, Tensor, TensorOrTensors, final
+from dxtb._src.typing import Any, Tensor, final
 
 from ...components.base import Component, ComponentCache
 from .container import Charges, Potential
@@ -120,9 +120,9 @@ class Interaction(Component):
 
     .. warning::
 
-        Never overwrite the ``get_potential``, ``get_energy`` and
-        ``get_gradient`` methods in the subclass. These methods collect the
-        respective variable for their (internally-handled) evaluation.
+        Never overwrite the ``get_potential`` and ``get_energy`` methods in
+        the subclass. These methods collect the respective variable for their
+        (internally-handled) evaluation.
 
     Additionally, a ``get_cache`` method is required that precalculates and
     returns per-geometry, charge-independent setup data to avoid repeated
@@ -590,126 +590,6 @@ class Interaction(Component):
         """
         return torch.zeros_like(qat)
 
-    ##########################################################################
-
-    @final
-    def get_gradient(
-        self,
-        charges: Charges,
-        positions: Tensor,
-        cache: InteractionCache,
-        ihelp: IndexHelper,
-        grad_outputs: TensorOrTensors | None = None,
-        retain_graph: bool | None = True,
-        create_graph: bool | None = None,
-    ) -> Tensor:
-        """
-        Compute the nuclear gradient using orbital-resolved charges.
-
-        Note
-        ----
-        This method calls both :meth:`.get_atom_gradient` and
-        :meth:`.get_shell_gradient` and adds up both gradients. Hence, one of
-        the contributions must be zero.
-
-        Parameters
-        ----------
-        charges : Tensor
-            Orbital-resolved partial charges.
-        positions : Tensor
-            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-        cache : InteractionCache
-            Restart data for the interaction.
-        ihelp : IndexHelper
-            Index mapping for the basis set.
-
-        Returns
-        -------
-        Tensor
-            Nuclear gradient for each atom.
-        """
-        qao = charges.mono.detach()
-
-        qsh = ihelp.reduce_orbital_to_shell(qao)
-        gsh = self.get_shell_gradient(
-            qsh, positions, cache, grad_outputs, retain_graph, create_graph
-        )
-
-        qat = ihelp.reduce_shell_to_atom(qsh)
-        gat = self.get_atom_gradient(
-            qat, positions, cache, grad_outputs, retain_graph, create_graph
-        )
-
-        return gsh + gat
-
-    def get_atom_gradient(
-        self,
-        charges: Tensor,
-        positions: Tensor,
-        cache: InteractionCache,
-        grad_outputs: TensorOrTensors | None = None,
-        retain_graph: bool | None = True,
-        create_graph: bool | None = None,
-    ) -> Tensor:
-        """
-        Return zero gradient.
-
-        This method should be implemented by the subclass.
-        However, returning zeros here serves three purposes:
-
-        - the interaction can (theoretically) be empty
-        - the gradient of the interaction is indeed zero and thus requires no
-          gradient implementation (one can, however, implement a method that
-          returns zeros to make this more obvious)
-        - the interaction always uses shell-resolved charges and atom-resolved
-          charges are never required
-
-        Parameters
-        ----------
-        positions : Tensor
-            Cartesian coordinates (for shape of gradient).
-
-        Returns
-        -------
-        Tensor
-            Nuclear gradient for each atom.
-        """
-        return torch.zeros_like(positions)
-
-    def get_shell_gradient(
-        self,
-        charges: Tensor,
-        positions: Tensor,
-        cache: InteractionCache,
-        grad_outputs: TensorOrTensors | None = None,
-        retain_graph: bool | None = True,
-        create_graph: bool | None = None,
-    ) -> Tensor:
-        """
-        Return zero gradient.
-
-        This method should be implemented by the subclass.
-        However, returning zeros here serves three purposes:
-
-        - the interaction can (theoretically) be empty
-        - the gradient of the interaction is indeed zero and thus requires no
-          gradient implementation (one can, however, implement a method that
-          returns zeros to make this more obvious)
-        - the interaction always uses atom-resolved charges and shell-resolved
-          charges are never required
-
-        Parameters
-        ----------
-        positions : Tensor
-            Cartesian coordinates (for shape of gradient).
-
-        Returns
-        -------
-        Tensor
-            Nuclear gradient for each atom.
-        """
-        return torch.zeros_like(positions)
-
 
 def _call_raw_monopole(
     fn: Any,
@@ -741,8 +621,8 @@ class InteractionPotentialPlan:
     has_custom_get_pot: bool
     sh_ops: tuple[tuple[int, Any, bool, bool], ...]
     at_ops: tuple[tuple[int, Any, bool, bool], ...]
-    dp_ops: tuple[tuple[int, Any], ...]
-    qp_ops: tuple[tuple[int, Any], ...]
+    dp_ops: tuple[tuple[int, Any, bool, bool], ...]
+    qp_ops: tuple[tuple[int, Any, bool, bool], ...]
 
     def _eval_items(
         self,
@@ -784,18 +664,22 @@ class InteractionPotentialPlan:
                 fn, comp, cache, qat, ad, aq, dipole, quadrupole
             )
             vat = cur if vat is None else (vat + cur)
-        for idx, fn in self.dp_ops:
+        for idx, fn, ad, aq in self.dp_ops:
             assert qat is not None
             it = items[idx]
             comp, cache = it if is_pairs else (it.component, it.cache)
-            cur = fn(comp, cache, qat, dipole, quadrupole)
+            cur = _call_raw_monopole(
+                fn, comp, cache, qat, ad, aq, dipole, quadrupole
+            )
             if cur is not None:
                 vdip = cur if vdip is None else (vdip + cur)
-        for idx, fn in self.qp_ops:
+        for idx, fn, ad, aq in self.qp_ops:
             assert qat is not None
             it = items[idx]
             comp, cache = it if is_pairs else (it.component, it.cache)
-            cur = fn(comp, cache, qat, dipole, quadrupole)
+            cur = _call_raw_monopole(
+                fn, comp, cache, qat, ad, aq, dipole, quadrupole
+            )
             if cur is not None:
                 vquad = cur if vquad is None else (vquad + cur)
 
@@ -867,8 +751,8 @@ def _build_pair_potential_plan(
     has_custom = False
     sh_ops: list[tuple[int, Any, bool, bool]] = []
     at_ops: list[tuple[int, Any, bool, bool]] = []
-    dp_ops: list[tuple[int, Any]] = []
-    qp_ops: list[tuple[int, Any]] = []
+    dp_ops: list[tuple[int, Any, bool, bool]] = []
+    qp_ops: list[tuple[int, Any, bool, bool]] = []
 
     for idx, (comp, cache) in enumerate(pairs):
         cls = type(comp)
@@ -911,16 +795,20 @@ def _build_pair_potential_plan(
             cls.get_dipole_atom_potential
             is not Interaction.get_dipole_atom_potential
         ):
-            need_dip = True
-            need_quad = True
-            dp_ops.append((idx, cls.get_dipole_atom_potential))
+            fn = cls.get_dipole_atom_potential
+            ad, aq = _monopole_multipole_flags(fn)
+            need_dip = need_dip or ad
+            need_quad = need_quad or aq
+            dp_ops.append((idx, fn, ad, aq))
         if (
             cls.get_quadrupole_atom_potential
             is not Interaction.get_quadrupole_atom_potential
         ):
-            need_dip = True
-            need_quad = True
-            qp_ops.append((idx, cls.get_quadrupole_atom_potential))
+            fn = cls.get_quadrupole_atom_potential
+            ad, aq = _monopole_multipole_flags(fn)
+            need_dip = need_dip or ad
+            need_quad = need_quad or aq
+            qp_ops.append((idx, fn, ad, aq))
 
     return InteractionPotentialPlan(
         needs_dipole=need_dip,

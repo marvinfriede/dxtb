@@ -42,7 +42,3 @@ def test_empty() -> None:
     e = clist.get_energy(positions, c)
     assert "none" in e
     assert (e["none"] == torch.zeros(e["none"].shape)).all()
-
-    g = clist.get_gradient(e, positions)
-    assert "none" in e
-    assert (g["none"] == torch.zeros(g["none"].shape)).all()

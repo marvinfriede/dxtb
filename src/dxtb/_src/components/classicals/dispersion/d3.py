@@ -27,12 +27,12 @@ energy for given positions with the D3 functions of :mod:`tad_dftd`.
 
 from __future__ import annotations
 
-import tad_dftd as d3
 import torch
 from tad_mctc.data import radii
 from tad_mctc.ncoord import exp_count
 from tad_mctc.tree import Node, child, context
 
+import tad_dftd as d3
 from dxtb import IndexHelper
 from dxtb._src.typing import Any, CountingFunction, Tensor, override
 
@@ -180,15 +180,8 @@ def dispersion_d3_energy(setup: DispersionD3Setup, positions: Tensor) -> Tensor:
     Tensor
         Atomwise D3 dispersion energy (shape: ``(..., nat)``).
     """
-    # The numbers get the batch dimensions of the positions by adding zeros.
-    # Under vmap, this also gives them the mapped axis, which the vmap rule of
-    # the atomic C6 coefficients requires (`expand` would not).
-    numbers = setup.numbers + torch.zeros_like(
-        positions[..., 0], dtype=setup.numbers.dtype
-    )
-
     cn = d3.ncoord.coordination_number(
-        numbers,
+        setup.numbers,
         positions,
         counting_function=setup.counting_function,
         rcov=setup.rcov,
@@ -197,12 +190,12 @@ def dispersion_d3_energy(setup: DispersionD3Setup, positions: Tensor) -> Tensor:
 
     # C6 coefficients from the CN-weighted reference coefficients
     weights = d3.model.weight_references(
-        numbers, cn, setup.ref, setup.weighting_function
+        setup.numbers, cn, setup.ref, setup.weighting_function
     )
-    c6 = d3.model.atomic_c6(numbers, weights, setup.ref)
+    c6 = d3.model.atomic_c6(setup.numbers, weights, setup.ref)
 
     return d3.disp.dispersion(
-        numbers,
+        setup.numbers,
         positions,
         setup.param,
         c6,

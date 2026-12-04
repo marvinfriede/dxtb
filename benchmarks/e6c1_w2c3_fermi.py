@@ -242,7 +242,6 @@ def run_tmpda_profile(args: argparse.Namespace) -> None:
     )
     emit(
         "system_setup_completed",
-        batch_mode=system.batch_mode,
         integral_level=system.config.ints.level,
         integral_setup=system.integral_setup is not None,
     )

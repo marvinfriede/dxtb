@@ -547,7 +547,6 @@ def evaluate_hamiltonian(
     include_fenergy: bool = True,
     include_fermi_state: bool = True,
     skip_unused_multipoles: bool = False,
-    driving_potential: Potential | None = None,
     map_charges: Any = None,
 ) -> SCFStep:
     """Evaluate spectrum, AO density, and Mulliken charges for ``hamiltonian``."""
@@ -571,7 +570,6 @@ def evaluate_hamiltonian(
         occupation=occ,
         charges=charges,
         orbital_energy=orb_e,
-        driving_potential=driving_potential,
         fermi_status=f_status,
         fermi_state=f_state,
         fenergy_trace=f_trace,
@@ -626,7 +624,6 @@ def scf_map(
         inputs,
         primal=primal,
         include_fermi_state=include_fermi_state,
-        driving_potential=pot,
         map_charges=functools.partial(_pack_charges_for_inputs, inputs=inputs),
     )
 
@@ -649,7 +646,6 @@ def potential_map(
         include_fenergy=include_fenergy,
         include_fermi_state=include_fermi_state,
         skip_unused_multipoles=primal and not include_fermi_state,
-        driving_potential=pot,
         map_charges=functools.partial(
             _pack_pot_for_inputs, inputs=inputs, layout=layout
         ),
@@ -722,7 +718,6 @@ def primal_map_raw(
     if variable == "potential":
         assert potential_layout_obj is not None
         vm, vd, vq = potential_layout_obj.unpack_tensors(x, mul_quad=True)
-        drv: tuple[Any, ...] | None = (vm, vd, vq)
         h = _raw_potential_to_hamiltonian(
             ints.hcore,
             ints.overlap,
@@ -739,7 +734,6 @@ def primal_map_raw(
     elif variable == "charge":
         qm0, qd0, qq0 = inputs.charge_layout.unpack_tensors(x, mul_quad=False)
         vm, vd, vq = _eval_raw_pot_tensors(qm0, qd0, qq0, inputs)
-        drv = (vm, vd, vq)
         h = _raw_potential_to_hamiltonian(
             ints.hcore,
             ints.overlap,
@@ -754,7 +748,6 @@ def primal_map_raw(
         need_d, need_q = True, True
     else:
         validate_fock_state(x, inputs)
-        drv = None
         h = x
         need_d = True if plan is None else plan.needs_dipole
         need_q = True if plan is None else plan.needs_quad
@@ -785,17 +778,12 @@ def primal_map_raw(
             fast_1d=True,
         )
     f_status = None if f_state is None else f_state.result.status
-    return mx, (mx, h, d, emo, coeffs, occ, qm, qd, qq, drv, f_status, f_state)
+    return mx, (mx, h, d, emo, coeffs, occ, qm, qd, qq, f_status, f_state)
 
 
 def materialize_primal_step(raw: tuple[Any, ...], inputs: SCFInputs) -> SCFStep:
     """Materialize a single ``SCFStep`` after the primal fixed-point loop."""
-    mx, h, d, emo, coeffs, occ, qm, qd, qq, drv, f_status, f_state = raw
-    drv_pot = (
-        None
-        if drv is None
-        else Potential(mono=drv[0], dipole=drv[1], quadrupole=drv[2])
-    )
+    mx, h, d, emo, coeffs, occ, qm, qd, qq, f_status, f_state = raw
     return SCFStep(
         mapped_x=mx,
         hamiltonian=h,
@@ -805,7 +793,6 @@ def materialize_primal_step(raw: tuple[Any, ...], inputs: SCFInputs) -> SCFStep:
         occupation=occ,
         charges=Charges(mono=qm, dipole=qd, quadrupole=qq),
         orbital_energy=inputs.n0,
-        driving_potential=drv_pot,
         fermi_status=f_status,
         fermi_state=f_state,
         fenergy_trace=None,

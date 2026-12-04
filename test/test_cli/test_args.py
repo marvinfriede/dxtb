@@ -64,8 +64,7 @@ def test_defaults() -> None:
     assert args.fermi_partition == defaults.FERMI_PARTITION
 
     # integral settings
-    assert isinstance(args.int_cutoff, (float, int))
-    assert args.int_cutoff == defaults.INTCUTOFF
+    assert not hasattr(args, "int_cutoff")
 
     assert isinstance(args.int_driver, int)
     assert args.int_driver == defaults.INTDRIVER

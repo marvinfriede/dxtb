@@ -27,10 +27,9 @@ __all__ = ["ConfigIntegrals"]
 
 @dataclass(frozen=True, kw_only=True)
 class ConfigIntegrals:
-    """Configuration for integral level, cutoff, driver, and algorithm."""
+    """Configuration for integral level, driver, and algorithm."""
 
     level: int = defaults.INTLEVEL
-    cutoff: float = defaults.INTCUTOFF
     driver: int = defaults.INTDRIVER
     algorithm: str | None = None
 
@@ -67,7 +66,6 @@ class ConfigIntegrals:
         cls,
         *,
         level: int = defaults.INTLEVEL,
-        cutoff: float = defaults.INTCUTOFF,
         driver: str | int = defaults.INTDRIVER,
         algorithm: str | None = None,
     ) -> ConfigIntegrals:
@@ -119,6 +117,4 @@ class ConfigIntegrals:
                 )
             algorithm = algorithm.casefold()
 
-        return cls(
-            level=level, cutoff=cutoff, driver=driver, algorithm=algorithm
-        )
+        return cls(level=level, driver=driver, algorithm=algorithm)

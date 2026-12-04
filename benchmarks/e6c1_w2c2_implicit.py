@@ -311,7 +311,7 @@ def setup_model_system(
             if parameter.is_floating_point():
                 parameter.requires_grad_(False)
 
-    system = model.setup(numbers, batch_mode=0)
+    system = model.setup(numbers)
     return model, system
 
 
@@ -334,7 +334,7 @@ def setup_shared_parameter_system(
         config=model.config,
         auto_int_level=model.auto_int_level,
     )
-    serial_system = serial_model.setup(numbers, batch_mode=0)
+    serial_system = serial_model.setup(numbers)
     original_parameters = tuple(model.par.named_parameters())
     serial_parameters = tuple(serial_model.par.named_parameters())
     if len(original_parameters) != len(serial_parameters) or any(
@@ -354,7 +354,6 @@ def prepare_call_inputs(case: PhysicalCase) -> PreparedInputs:
     integrals = build_integral_matrices(
         case.system.integral_setup,
         case.system.h0_setup,
-        case.system.ihelp,
         case.positions,
         case.charge,
     )

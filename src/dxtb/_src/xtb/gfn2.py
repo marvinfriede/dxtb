@@ -132,6 +132,32 @@ def gather_gfn2_hscale(
     return result
 
 
+def _setup_gfn2_h0(
+    numbers: Tensor,
+    par: ParamModule,
+    ihelp: IndexHelper,
+    dd: DD,
+    *,
+    cn: Any = _UNSET,
+) -> H0Setup:
+    """Build GFN2 :class:`H0Setup` from pre-validated setup inputs."""
+    # For GFN2-xTB all shells belong to the valence shell (no second H
+    # s-shell), so the valence mask of the parametrization is all True.
+    common, unique = _gather_common_h0(numbers, par, dd=dd)
+    hscale = gather_gfn2_hscale(unique, ihelp, par, dd)
+
+    # coordination number function (GFN2 double-exponential counting function)
+    cn_fn = cn_gfn2 if cn is _UNSET else cn
+    if isinstance(cn_fn, CNModel):
+        cn_fn = cn_fn.to(**dd)
+    return H0Setup(
+        ihelp=ihelp,
+        hscale=hscale,
+        cn=cn_fn,
+        **common,
+    )
+
+
 def setup_gfn2_h0(
     numbers: Tensor,
     par: ParamModule,
@@ -164,21 +190,7 @@ def setup_gfn2_h0(
     H0Setup
         Composition-dependent GFN2-xTB H0 container.
     """
-    dd = _validate_h0_inputs(
+    dd, _ = _validate_h0_inputs(
         "gfn2", numbers, par, ihelp, device=device, dtype=dtype
     )
-    # For GFN2-xTB all shells belong to the valence shell (no second H
-    # s-shell), so the valence mask of the parametrization is all True.
-    common = _gather_common_h0(numbers, par, dd=dd)
-    hscale = gather_gfn2_hscale(common["unique"], ihelp, par, dd)
-
-    # coordination number function (GFN2 double-exponential counting function)
-    cn_fn = cn_gfn2 if cn is _UNSET else cn
-    if isinstance(cn_fn, CNModel):
-        cn_fn = cn_fn.to(**dd)
-    return H0Setup(
-        ihelp=ihelp,
-        hscale=hscale,
-        cn=cn_fn,
-        **common,
-    )
+    return _setup_gfn2_h0(numbers, par, ihelp, dd, cn=cn)

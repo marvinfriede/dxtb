@@ -93,7 +93,7 @@ def new_ies(
         rad=any_to_tensor(
             par.get_elem_param(elements, "eeq_rad", pad_val=0), **dd
         ),
-        rcov=any_to_tensor(radii.COV_D3(**dd), **dd),
+        rcov=radii.COV_D3(**dd),
         cutoff=any_to_tensor(par.get("eeq.cutoff"), **dd),
         cn_max=any_to_tensor(par.get("eeq.cn_max"), **dd),
         cn_kcn=any_to_tensor(par.get("eeq.kcn"), **dd),

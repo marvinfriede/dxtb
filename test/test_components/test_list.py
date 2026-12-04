@@ -41,9 +41,6 @@ def test_list() -> None:
         def get_energy(self, *_: Any, **__: Any) -> None:
             pass
 
-        def get_gradient(self, *_: Any, **__: Any) -> None:
-            pass
-
         def get_cache(self, *_: Any, **__: Any) -> None:
             pass
 

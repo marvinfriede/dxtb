@@ -144,9 +144,9 @@ def setup_srb(
     """
     return ShortRangeBondSetup(
         numbers=numbers,
-        r0=ihelp.spread_uspecies_to_atom(srb.r0).clone(),
-        cnfak=ihelp.spread_uspecies_to_atom(srb.cnfak).clone(),
-        en=ihelp.spread_uspecies_to_atom(srb.en).clone(),
+        r0=ihelp.spread_uspecies_to_atom(srb.r0),
+        cnfak=ihelp.spread_uspecies_to_atom(srb.cnfak),
+        en=ihelp.spread_uspecies_to_atom(srb.en),
         pauling=element_en.PAULING(**srb.dd)[numbers],
         shift=srb.shift.clone(),
         prefactor=srb.prefactor.clone(),
@@ -194,12 +194,7 @@ def short_range_bond_energy(
         Atomwise energy contributions (shape: ``(..., nat)``). Each pair
         energy is split equally between both atoms.
     """
-    # The setup may hold one structure for several geometries (e.g., the
-    # conformers of a molecule), so the numbers follow the positions' shape.
-    structure = Structure(
-        numbers=setup.numbers.expand(positions.shape[:-1]),
-        positions=positions,
-    )
+    structure = Structure(numbers=setup.numbers, positions=positions)
     cn_model = CNModel(
         count=partial(setup.counting_function, kcn=setup.cn_kcn),
         cutoff=setup.cn_cutoff,

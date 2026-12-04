@@ -136,6 +136,31 @@ def gather_gfn1_hscale(
     return result
 
 
+def _setup_gfn1_h0(
+    numbers: Tensor,
+    par: ParamModule,
+    ihelp: IndexHelper,
+    dd: DD,
+    *,
+    cn: Any = _UNSET,
+) -> H0Setup:
+    """Build GFN1 :class:`H0Setup` from pre-validated setup inputs."""
+    # Include valence-shell mask for GFN1's polarizing second H s-function
+    common, _ = _gather_common_h0(numbers, par, dd=dd)
+    hscale = gather_gfn1_hscale(ihelp, common["valence"], par, dd)
+
+    # coordination number function (D3 exponential counting function)
+    cn_fn = cn_d3 if cn is _UNSET else cn
+    if isinstance(cn_fn, CNModel):
+        cn_fn = cn_fn.to(**dd)
+    return H0Setup(
+        ihelp=ihelp,
+        hscale=hscale,
+        cn=cn_fn,
+        **common,
+    )
+
+
 def setup_gfn1_h0(
     numbers: Tensor,
     par: ParamModule,
@@ -168,20 +193,7 @@ def setup_gfn1_h0(
     H0Setup
         Composition-dependent GFN1-xTB H0 container.
     """
-    dd = _validate_h0_inputs(
+    dd, _ = _validate_h0_inputs(
         "gfn1", numbers, par, ihelp, device=device, dtype=dtype
     )
-    # Include valence-shell mask for GFN1's polarizing second H s-function
-    common = _gather_common_h0(numbers, par, dd=dd)
-    hscale = gather_gfn1_hscale(ihelp, common["valence"], par, dd)
-
-    # coordination number function (D3 exponential counting function)
-    cn_fn = cn_d3 if cn is _UNSET else cn
-    if isinstance(cn_fn, CNModel):
-        cn_fn = cn_fn.to(**dd)
-    return H0Setup(
-        ihelp=ihelp,
-        hscale=hscale,
-        cn=cn_fn,
-        **common,
-    )
+    return _setup_gfn1_h0(numbers, par, ihelp, dd, cn=cn)

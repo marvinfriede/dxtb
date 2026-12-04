@@ -309,7 +309,9 @@ def _partition_scf_inputs(
             static_leaves.append(None)
             dynamic_indices.append(idx)
             dynamic_params.append(
-                leaf.contiguous().clone() if leaf.is_floating_point() else leaf
+                leaf.clone(memory_format=torch.contiguous_format)
+                if leaf.is_floating_point()
+                else leaf
             )
         else:
             static_leaves.append(static_val)

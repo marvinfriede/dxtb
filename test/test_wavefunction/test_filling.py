@@ -72,6 +72,11 @@ def test_fail(dtype: torch.dtype):
         kt = torch.tensor(-1.0, **dd)
         filling.get_fermi_occupation(nel, evals.expand(2, -1), kt)
 
+    # negative maxiter
+    with pytest.raises(ValueError, match="Fermi maxiter must be non-negative"):
+        kt = torch.tensor(300 * KELVIN2AU, **dd)
+        filling.get_fermi_occupation(nel, evals.expand(2, -1), kt, maxiter=-1)
+
     # convergence fails
     with pytest.raises(RuntimeError):
         sample = samples["SiH4"]

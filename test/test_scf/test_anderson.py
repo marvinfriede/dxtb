@@ -29,7 +29,6 @@ from dxtb import GFN1_XTB, GFN2_XTB, OutputHandler
 from dxtb._src.scf import (
     AndersonState,
     Charges,
-    Potential,
     SCFStep,
 )
 from dxtb._src.scf import anderson as anderson_module
@@ -56,7 +55,6 @@ from .test_map import (
 def _map_result(mapped: torch.Tensor) -> SCFStep:
     return SCFStep(
         mapped_x=mapped,
-        driving_potential=Potential(mono=mapped),
         charges=Charges(mono=mapped),
         hamiltonian=mapped,
         density=mapped,

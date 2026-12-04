@@ -12,7 +12,6 @@ from torch.func import jacfwd, jvp, vmap
 from dxtb import GFN1_XTB, GFN2_XTB
 from dxtb._src.scf import (
     Charges,
-    Potential,
     SCFSolverSettings,
     SCFStep,
 )
@@ -277,7 +276,6 @@ def test_broyden_history_has_fixed_bounded_shapes(rank: int) -> None:
 def _synthetic_map(mapped: torch.Tensor) -> SCFStep:
     return SCFStep(
         mapped_x=mapped,
-        driving_potential=Potential(mono=mapped),
         charges=Charges(mono=mapped),
         hamiltonian=mapped,
         density=mapped,

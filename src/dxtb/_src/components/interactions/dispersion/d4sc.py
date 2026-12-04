@@ -33,7 +33,7 @@ element tables, and the D4 model of :mod:`tad_dftd`) is gathered once into a
 
 from __future__ import annotations
 
-from typing import Any, NamedTuple
+from typing import Any
 
 import torch
 from tad_mctc import Structure
@@ -48,12 +48,7 @@ from tad_dftd import D4Model, Environment
 from tad_dftd import defaults as d4_defaults
 from tad_dftd.data import GAM, ZEFF
 from tad_dftd.data.table import element_table
-from tad_dftd.model.d4 import (
-    _validate_d4_numbers,
-    d4sc_atom_energy,
-    d4sc_atom_potential,
-    d4sc_dispersion_matrix,
-)
+from tad_dftd.model.d4 import _validate_d4_numbers, d4sc_dispersion_matrix
 from tad_dftd.model.weights import _d4_cngw, dzeta, zeta
 from tad_dftd.ncoord import coordination_number
 from tad_dftd.reference.d4 import D4Reference, load_d4
@@ -101,25 +96,25 @@ def _cached_d4_reference(
     return ref
 
 
-class _ReferenceTables(NamedTuple):
+class _ReferenceTables(Node):
     """Reference data of the charge scaling, gathered for all atoms."""
 
-    ngw: Tensor
+    ngw: Tensor = child(keep_dtype=True)
     """Number of Gaussian weights of every reference (shape: ``(..., nat, nref)``)."""
 
-    refcn: Tensor
+    refcn: Tensor = child()
     """Reference coordination numbers (shape: ``(..., nat, nref)``)."""
 
-    valid_ref: Tensor
+    valid_ref: Tensor = child(keep_dtype=True)
     """Mask of the references of every atom (shape: ``(..., nat, nref)``)."""
 
-    zeff_i: Tensor
+    zeff_i: Tensor = child()
     """Effective nuclear charges (shape: ``(..., nat, 1)``)."""
 
-    gi: Tensor
+    gi: Tensor = child()
     """Chemical hardness times the charge-scaling steepness (``(..., nat, 1)``)."""
 
-    qref_eff: Tensor
+    qref_eff: Tensor = child()
     """Effective reference charges (shape: ``(..., nat, nref)``)."""
 
 
@@ -127,6 +122,7 @@ def _d4sc_reference_tables(
     numbers: Tensor,
     model: D4Model,
     dtype: torch.dtype,
+    ref: D4Reference,
 ) -> _ReferenceTables | None:
     """
     Gather the reference tables of the charge scaling for ``numbers``, which
@@ -145,9 +141,6 @@ def _d4sc_reference_tables(
     ):
         return None
     dev = numbers.device
-    ref = _cached_d4_reference(
-        model.qmodel, float(model.ga), float(model.gc), dev, dtype
-    )
     refn = ref.refn[numbers]
     ngw = ref.ngw[numbers]
     refcn = ref.cn[numbers]
@@ -156,7 +149,14 @@ def _d4sc_reference_tables(
     zeff_i = ZEFF(device=dev, dtype=dtype)[numbers].unsqueeze(-1)
     gi = (GAM(device=dev, dtype=dtype)[numbers] * model.gc).unsqueeze(-1)
     qref_eff = ref.q[numbers] + zeff_i
-    return _ReferenceTables(ngw, refcn, valid_ref, zeff_i, gi, qref_eff)
+    return _ReferenceTables(
+        ngw=ngw,
+        refcn=refcn,
+        valid_ref=valid_ref,
+        zeff_i=zeff_i,
+        gi=gi,
+        qref_eff=qref_eff,
+    )
 
 
 class DispersionD4SCSetup(Node):
@@ -197,6 +197,9 @@ class DispersionD4SCSetup(Node):
     (shape: ``(..., nat, nat)``).
     """
 
+    tables: _ReferenceTables | None = child(default=None)
+    """Precomputed charge-scaling reference tables for plain D4 models."""
+
 
 def setup_d4sc(
     component: DispersionD4SC, numbers: Tensor
@@ -232,6 +235,7 @@ def setup_d4sc(
     )
 
     ref = _model_reference(model, like)
+    tables = _d4sc_reference_tables(numbers, model, dtype, ref)
     return DispersionD4SCSetup(
         numbers=numbers.clone(),
         param={name: value.clone() for name, value in component.param.items()},
@@ -240,6 +244,7 @@ def setup_d4sc(
         rcov=element_table(model.rcov_table, "rcov_table", like)[numbers],
         r4r2=element_table(model.r4r2_table, "r4r2_table", like)[numbers],
         pair_weight=pair_weight,
+        tables=tables,
     )
 
 
@@ -341,7 +346,7 @@ def build_d4sc_cache(
     """
     numbers = setup.numbers
     model = setup.model
-    tables = _d4sc_reference_tables(numbers, model, setup.rcov.dtype)
+    tables = setup.tables
     cn, gwk = _d4sc_cn_and_gwk(setup, positions, tables)
 
     # tblite: disp/d4.f90::get_dispersion_matrix
@@ -357,36 +362,22 @@ def build_d4sc_cache(
         setup.rc6,
         cutoff=d4_defaults.D4_DISP2_CUTOFF,
     )
-    disp_2d = None
-    if tables is not None:
-        # (nat, nat, nref, nref) -> (nat * nref, nat * nref) for matmuls
-        nat, nref = dispmat.shape[-3], dispmat.shape[-1]
-        disp_2d = (
-            dispmat.movedim(-2, -3)
-            .contiguous()
-            .reshape(*dispmat.shape[:-4], nat * nref, nat * nref)
-        )
+    # (..., nat, nat, nref, nref) -> (..., nat * nref, nat * nref) for matmuls
+    nat, nref = dispmat.shape[-3], dispmat.shape[-1]
+    dispmat = (
+        dispmat.movedim(-2, -3)
+        .contiguous()
+        .reshape(*dispmat.shape[:-4], nat * nref, nat * nref)
+    )
 
     return DispersionD4SCCache(
         cn=cn,
         dispmat=dispmat,
         numbers=numbers,
-        rc6=setup.rc6,
         model=model,
         gwk=gwk,
-        disp_2d=disp_2d,
-        **_table_fields(tables),
+        tables=tables,
     )
-
-
-def _table_fields(tables: _ReferenceTables | None) -> dict[str, Tensor | None]:
-    """Cache fields of the reference tables (all ``None`` without tables)."""
-    return {
-        "valid_ref": None if tables is None else tables.valid_ref,
-        "zeff_i": None if tables is None else tables.zeff_i,
-        "gi": None if tables is None else tables.gi,
-        "qref_eff": None if tables is None else tables.qref_eff,
-    }
 
 
 class DispersionD4SCCache(InteractionCache):
@@ -404,42 +395,21 @@ class DispersionD4SCCache(InteractionCache):
 
     dispmat: Tensor = child()
     """
-    Dispersion matrix. This quantity is almost equal to the dispersion energy,
-    except for multiplication with C6 and C8.
+    Dispersion matrix of all reference pairs in 2D matmul layout
+    (shape: ``(..., nat * nref, nat * nref)``).
     """
 
     numbers: Tensor = child(keep_dtype=True)
     """Atomic numbers for all atoms in the system (shape: ``(..., nat)``)."""
 
-    rc6: Tensor = child()
-    """
-    Reference C6 coefficients of all atom pairs (shape:
-    ``(..., nat, nat, nref, nref)``).
-    """
-
     model: D4Model = child()
     """D4 model of the setup."""
-
-    # Precomputed reference tables of the plain D4 model (else all ``None``),
-    # see :class:`_ReferenceTables`.
 
     gwk: Tensor | None = child(default=None)
     """Gaussian part of the reference weights (shape: ``(..., nat, nref)``)."""
 
-    disp_2d: Tensor | None = child(default=None)
-    """``dispmat`` as a ``(..., nat * nref, nat * nref)`` matrix."""
-
-    valid_ref: Tensor | None = child(default=None, keep_dtype=True)
-    """Mask of the references of every atom."""
-
-    zeff_i: Tensor | None = child(default=None)
-    """Effective nuclear charges."""
-
-    gi: Tensor | None = child(default=None)
-    """Chemical hardness times the charge-scaling steepness."""
-
-    qref_eff: Tensor | None = child(default=None)
-    """Effective reference charges."""
+    tables: _ReferenceTables | None = child(default=None)
+    """Precomputed charge-scaling reference tables (``None`` for custom models)."""
 
 
 class DispersionD4SC(Interaction):
@@ -575,33 +545,28 @@ class DispersionD4SC(Interaction):
                 f"Cache in {self.label} is not of type 'DispersionD4SCCache'."
             )
 
-        if (
-            cache.gwk is not None
-            and cache.disp_2d is not None
-            and cache.valid_ref is not None
-            and cache.zeff_i is not None
-            and cache.gi is not None
-            and cache.qref_eff is not None
-        ):
+        if cache.gwk is not None and cache.tables is not None:
             # precomputed reference tables: weights = Gaussian part * zeta(q)
-            qmod_eff = qat.unsqueeze(-1) + cache.zeff_i
+            t = cache.tables
+            qmod_eff = qat.unsqueeze(-1) + t.zeff_i
             z = zeta(
                 cache.model.ga,
-                cache.gi,
-                cache.qref_eff,
+                t.gi,
+                t.qref_eff,
                 qmod_eff,
-                mask=cache.valid_ref,
+                mask=t.valid_ref,
             )
             weights = cache.gwk * z
-            lead = weights.shape[:-2]
-            w_flat = weights.reshape(*lead, -1, 1)
-            v_ref = (cache.disp_2d.mT @ w_flat).reshape_as(weights)
-            return 0.5 * (v_ref * weights).sum(dim=-1)
+        else:
+            # other models: reference weights from the model itself
+            weights = _reference_weights(
+                cache.model, cache.numbers, cache.cn, qat
+            )
 
-        # other models: reference weights from the model itself
-        weights = _reference_weights(cache.model, cache.numbers, cache.cn, qat)
-
-        return d4sc_atom_energy(cache.dispmat, weights)
+        lead = weights.shape[:-2]
+        w_flat = weights.reshape(*lead, -1, 1)
+        v_ref = (cache.dispmat.mT @ w_flat).reshape_as(weights)
+        return 0.5 * (v_ref * weights).sum(dim=-1)
 
     @override
     def get_monopole_atom_potential(
@@ -627,34 +592,23 @@ class DispersionD4SC(Interaction):
                 f"Cache in {self.label} is not of type 'DispersionD4SCCache'."
             )
 
-        if (
-            cache.gwk is not None
-            and cache.disp_2d is not None
-            and cache.valid_ref is not None
-            and cache.zeff_i is not None
-            and cache.gi is not None
-            and cache.qref_eff is not None
-        ):
-            qmod_eff = qat.unsqueeze(-1) + cache.zeff_i
+        if cache.gwk is not None and cache.tables is not None:
+            t = cache.tables
+            qmod_eff = qat.unsqueeze(-1) + t.zeff_i
             ga = cache.model.ga
-            z = zeta(
-                ga, cache.gi, cache.qref_eff, qmod_eff, mask=cache.valid_ref
-            )
-            dz = dzeta(
-                ga, cache.gi, cache.qref_eff, qmod_eff, mask=cache.valid_ref
-            )
+            z = zeta(ga, t.gi, t.qref_eff, qmod_eff, mask=t.valid_ref)
+            dz = dzeta(ga, t.gi, t.qref_eff, qmod_eff, mask=t.valid_ref)
             weights = cache.gwk * z
             dgwdq = cache.gwk * dz
-            lead = weights.shape[:-2]
-            w_flat = weights.reshape(*lead, -1, 1)
-            v_ref = (cache.disp_2d @ w_flat).reshape_as(weights)
-            return (v_ref * dgwdq).sum(dim=-1)
+        else:
+            weights, dgwdq = _reference_weights(
+                cache.model, cache.numbers, cache.cn, qat, with_dgwdq=True
+            )
 
-        weights, dgwdq = _reference_weights(
-            cache.model, cache.numbers, cache.cn, qat, with_dgwdq=True
-        )
-
-        return d4sc_atom_potential(cache.dispmat, weights, dgwdq)
+        lead = weights.shape[:-2]
+        w_flat = weights.reshape(*lead, -1, 1)
+        v_ref = (cache.dispmat @ w_flat).reshape_as(weights)
+        return (v_ref * dgwdq).sum(dim=-1)
 
 
 def new_d4sc(

@@ -15,8 +15,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """
-Overlap, dipole and quadrupole matrices of the PyTorch pair builder
-(``assemble_matrix``): libcint reference, physical relations and derivatives.
+Overlap, dipole and quadrupole matrices of the PyTorch driver:
+libcint reference, physical relations and derivatives.
 """
 
 from __future__ import annotations
@@ -29,30 +29,20 @@ from torch.func import jacfwd, jacrev
 from dxtb import GFN1_XTB as par
 from dxtb import IndexHelper
 from dxtb._src.exlibs.available import has_libcint
-from dxtb._src.integral.driver.pytorch.impls.kernels import (
-    ALGORITHMS,
-    get_kernel,
+from dxtb._src.integral.driver.pytorch import (
+    PytorchIntegralSetup,
+    build_dipole,
+    build_overlap,
+    build_quadrupole,
 )
-from dxtb._src.integral.driver.pytorch.impls.pairs import (
-    assemble_matrix,
-)
-from dxtb._src.integral.driver.pytorch.impls.pipeline import (
-    DIPOLE_COMPONENTS,
-    QUADRUPOLE_COMPONENTS,
-)
+from dxtb._src.integral.driver.pytorch.impls.kernels import ALGORITHMS
 from dxtb._src.typing import DD, Tensor
 from dxtb.integrals.wrappers import dipint, overlap, quadint
 from dxtb.labels import INTDRIVER_LIBCINT
 
 from ..conftest import DEVICE
-from ..utils import make_basis
+from ..utils import make_basis, pytorch_setup
 from .samples import samples
-
-COMPONENTS = {
-    "overlap": None,
-    "dipole": DIPOLE_COMPONENTS,
-    "quadrupole": QUADRUPOLE_COMPONENTS,
-}
 
 
 class Matrices:
@@ -61,23 +51,16 @@ class Matrices:
     def __init__(self, numbers: Tensor, algorithm: str, dd: DD) -> None:
         self.ihelp = IndexHelper.from_numbers(numbers, par)
         bas = make_basis(numbers, par, self.ihelp, **dd)
-        expansion = bas.expand()
-        self.alphas = expansion.alphas
-        self.coeffs = expansion.coeffs
-        self.kernel = get_kernel(algorithm)
+        self.setup = pytorch_setup(bas, algorithm=algorithm)
 
-    def __call__(
-        self, positions: Tensor, kind: str, origin: Tensor | None = None
-    ) -> Tensor:
-        return assemble_matrix(
-            self.kernel,
-            self.ihelp,
-            self.alphas,
-            self.coeffs,
-            positions,
-            COMPONENTS[kind],
-            origin,
-        )
+    def __call__(self, positions: Tensor, kind: str) -> Tensor:
+        if kind == "overlap":
+            return build_overlap(self.setup, positions).unsqueeze(0)
+        if kind == "dipole":
+            return build_dipole(self.setup, positions)
+        if kind == "quadrupole":
+            return build_quadrupole(self.setup, positions)
+        raise ValueError(f"Unknown integral kind '{kind}'.")
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
@@ -133,8 +116,8 @@ def test_symmetry_translation_and_origin_shift(algorithm: str) -> None:
     # origin C: <(r - C)_a> = D_a - C_a S and
     # <(r - C)_a (r - C)_b> = Q_ab - C_a D_b - C_b D_a + C_a C_b S
     c = torch.tensor([0.3, -0.7, 1.1], **dd)
-    d_c = mats(positions, "dipole", c)
-    q_c = mats(positions, "quadrupole", c)
+    d_c = mats(positions - c, "dipole")
+    q_c = mats(positions - c, "quadrupole")
     for a in range(3):
         assert torch.allclose(d_c[a], d[a] - c[a] * s[0], atol=1e-12)
         for b in range(3):
@@ -224,18 +207,21 @@ def test_parameter_gradcheck() -> None:
     positions = samples["H2"]["positions"].to(**dd)
     mats = Matrices(numbers, "os", dd)
 
-    alphas = [a.detach().clone().requires_grad_(True) for a in mats.alphas]
-    coeffs = [c.detach().clone().requires_grad_(True) for c in mats.coeffs]
+    alphas = [
+        a.detach().clone().requires_grad_(True) for a in mats.setup.alphas
+    ]
+    coeffs = [
+        c.detach().clone().requires_grad_(True) for c in mats.setup.coeffs
+    ]
     n = len(alphas)
 
     def func(*params: Tensor) -> Tensor:
-        return assemble_matrix(
-            mats.kernel,
-            mats.ihelp,
-            list(params[:n]),
-            list(params[n:]),
-            positions,
-            QUADRUPOLE_COMPONENTS,
+        setup = PytorchIntegralSetup(
+            alphas=tuple(params[:n]),
+            coeffs=tuple(params[n:]),
+            pair_plan=mats.setup.pair_plan,
+            algorithm="os",
         )
+        return build_quadrupole(setup, positions)
 
     assert torch.autograd.gradcheck(func, (*alphas, *coeffs), atol=1e-6)
