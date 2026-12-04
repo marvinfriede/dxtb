@@ -101,17 +101,14 @@ def test_integral_matrices_are_history_independent(driver: int) -> None:
     moved = positions.clone()
     moved[1, 0] += 0.08
 
-    first, refocc1 = build_integral_matrices(
+    first = build_integral_matrices(
         setup, h0_setup, ihelp, positions, charge=0.0
     )
     assert first.overlap.device == positions.device
     assert first.hcore.device == positions.device
-    assert refocc1.device == positions.device
-    second, refocc2 = build_integral_matrices(
-        setup, h0_setup, ihelp, moved, charge=0.0
-    )
+    second = build_integral_matrices(setup, h0_setup, ihelp, moved, charge=0.0)
     assert not hasattr(calc, "integrals")
-    repeated, refocc3 = build_integral_matrices(
+    repeated = build_integral_matrices(
         setup, h0_setup, ihelp, positions.clone(), charge=0.0
     )
 
@@ -124,8 +121,6 @@ def test_integral_matrices_are_history_independent(driver: int) -> None:
         assert repeated_matrix is not None
         torch.testing.assert_close(repeated_matrix, first_matrix)
         assert not torch.equal(second_matrix, first_matrix)
-    torch.testing.assert_close(refocc1, refocc2)
-    torch.testing.assert_close(refocc1, refocc3)
 
     if isinstance(core_setup, PytorchIntegralSetup):
         assert setup.pytorch is core_setup
@@ -182,7 +177,7 @@ def test_integral_matrices_are_history_independent(driver: int) -> None:
         fresh_setup = fresh_calc.system.integral_setup
         assert fresh_setup is not None
         assert fresh_calc.system.h0_setup is not None
-        fresh, _ = build_integral_matrices(
+        fresh = build_integral_matrices(
             fresh_setup,
             fresh_calc.system.h0_setup,
             fresh_calc.system.ihelp,
@@ -195,7 +190,7 @@ def test_integral_matrices_are_history_independent(driver: int) -> None:
             )
 
     def loss(geometry: Tensor) -> Tensor:
-        matrices, refocc = build_integral_matrices(
+        matrices = build_integral_matrices(
             setup, h0_setup, ihelp, geometry, charge=0.0
         )
         assert matrices.dipole is not None
@@ -205,7 +200,6 @@ def test_integral_matrices_are_history_independent(driver: int) -> None:
             + matrices.dipole.sum()
             + matrices.quadrupole.sum()
             + matrices.hcore.sum()
-            + refocc.sum()
         )
 
     leaf1 = positions.clone().requires_grad_()
@@ -384,7 +378,7 @@ def test_pure_integral_levels_match_legacy(
     )
     assert ref_calc.system.integral_setup is not None
     assert ref_calc.system.h0_setup is not None
-    ref_matrices, ref_refocc = build_integral_matrices(
+    ref_matrices = build_integral_matrices(
         ref_calc.system.integral_setup,
         ref_calc.system.h0_setup,
         ref_calc.system.ihelp,
@@ -392,15 +386,13 @@ def test_pure_integral_levels_match_legacy(
         charge=0.0,
     )
 
-    matrices, refocc = build_integral_matrices(
+    matrices = build_integral_matrices(
         setup, h0_setup, calc.system.ihelp, positions, charge=0.0
     )
     assert matrices.overlap.device == positions.device
     assert matrices.hcore.device == positions.device
-    assert refocc.device == positions.device
     torch.testing.assert_close(matrices.overlap, ref_matrices.overlap)
     torch.testing.assert_close(matrices.hcore, ref_matrices.hcore)
-    torch.testing.assert_close(refocc, ref_refocc)
     if level >= labels.INTLEVEL_DIPOLE:
         assert matrices.dipole is not None and ref_matrices.dipole is not None
         torch.testing.assert_close(matrices.dipole, ref_matrices.dipole)
@@ -509,7 +501,7 @@ def test_fresh_system_rebuild_preserves_basis_parameter_gradients(
         system = calc.model.setup(numbers, dd=calc.dd)
         assert system.integral_setup is not None
         assert system.h0_setup is not None
-        matrices, _ = build_integral_matrices(
+        matrices = build_integral_matrices(
             system.integral_setup,
             system.h0_setup,
             system.ihelp,
@@ -608,7 +600,7 @@ calc = dxtb.Calculator(
 assert calc.system.integral_setup is not None
 assert calc.system.integral_setup.pytorch is not None
 assert calc.system.integral_setup.libcint is None
-matrices, _ = build_integral_matrices(
+matrices = build_integral_matrices(
     calc.system.integral_setup,
     calc.system.h0_setup,
     calc.system.ihelp,
@@ -700,7 +692,7 @@ def test_pure_integral_evaluation_supports_torch_transforms() -> None:
     assert h0_setup is not None
 
     def evaluate(geometry: Tensor) -> tuple[Tensor, ...]:
-        matrices, refocc = build_integral_matrices(
+        matrices = build_integral_matrices(
             setup, h0_setup, ihelp, geometry, charge=0.0
         )
         assert matrices.dipole is not None
@@ -710,7 +702,6 @@ def test_pure_integral_evaluation_supports_torch_transforms() -> None:
             matrices.hcore,
             matrices.dipole,
             matrices.quadrupole,
-            refocc,
         )
 
     def scalar(geometry: Tensor) -> Tensor:

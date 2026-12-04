@@ -46,7 +46,6 @@ from dxtb._src.xtb.gfn0 import (
     get_gfn0_eeq_charges,
 )
 from dxtb.config import Config
-
 from tad_dftd import D4Model
 
 from ..utils import setup_with_parameter
@@ -172,12 +171,12 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
         h_batch = vmap(
             lambda p: build_hcore(
                 core, p, overlap, charge=charge_scalar, ihelp=ihelp
-            )[0]
+            )
         )(batched_pos)
-        h0, _ = build_hcore(
+        h0 = build_hcore(
             core, batched_pos[0], overlap, charge=charge_scalar, ihelp=ihelp
         )
-        h1, _ = build_hcore(
+        h1 = build_hcore(
             core, batched_pos[1], overlap, charge=charge_scalar, ihelp=ihelp
         )
         assert not torch.allclose(h0, h1)
@@ -205,7 +204,7 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
         h_stacked = vmap(
             lambda s, p: build_hcore(
                 s, p, overlap, charge=charge_scalar, ihelp=ihelp
-            )[0]
+            )
         )(stacked_core, batched_pos)
         torch.testing.assert_close(h_stacked, h_batch, rtol=1e-12, atol=1e-13)
 
@@ -216,7 +215,7 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
         packed_charge = (
             torch.zeros(2, dtype=positions.dtype) if method == "gfn0" else None
         )
-        h_packed, _ = build_hcore(
+        h_packed = build_hcore(
             packed_setup, batched_pos, packed_overlap, charge=packed_charge
         )
         torch.testing.assert_close(h_packed, h_batch, rtol=1e-12, atol=1e-13)
@@ -453,26 +452,25 @@ def test_cn_model_callers_compile_fullgraph() -> None:
             ihelp.nao, device=positions.device, dtype=positions.dtype
         )
         chrg = 0.0 if method == "gfn0" else None
-        eager_h, eager_occ = build_hcore(
+        eager_h = build_hcore(
             core, positions, overlap, charge=chrg, ihelp=ihelp
         )
         compiled_h0 = torch.compile(
             lambda s, p, o: build_hcore(s, p, o, charge=chrg, ihelp=ihelp),
             fullgraph=True,
         )
-        comp_h, comp_occ = compiled_h0(core, positions, overlap)
+        comp_h = compiled_h0(core, positions, overlap)
         torch.testing.assert_close(comp_h, eager_h, rtol=1e-12, atol=1e-13)
-        torch.testing.assert_close(comp_occ, eager_occ, rtol=1e-12, atol=1e-13)
 
         stacked_core = stack((core, core))
         eager_vmap_h = vmap(
-            lambda s, p: build_hcore(s, p, overlap, charge=chrg, ihelp=ihelp)[0]
+            lambda s, p: build_hcore(s, p, overlap, charge=chrg, ihelp=ihelp)
         )(stacked_core, batched_pos)
         compiled_vmap_h0 = torch.compile(
             vmap(
                 lambda s, p: build_hcore(
                     s, p, overlap, charge=chrg, ihelp=ihelp
-                )[0]
+                )
             ),
             fullgraph=True,
         )

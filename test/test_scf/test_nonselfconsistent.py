@@ -35,7 +35,7 @@ from dxtb._src.param import GFN0_XTB
 from dxtb._src.scf.data import SCFResult
 from dxtb._src.scf.iterator import solve
 from dxtb._src.typing import Tensor
-from dxtb._src.xtb import H0Setup, build_hcore, setup_h0
+from dxtb._src.xtb import H0Setup, build_hcore, setup_h0, setup_refocc
 from dxtb.config import ConfigSCF
 
 from ..utils import get_param_module, interaction_entries, scf_options
@@ -50,6 +50,7 @@ def build_problem(
     Tensor,
     IndexHelper,
     H0Setup,
+    Tensor,
     IntegralMatrices,
 ]:
     """Build the neutral GFN0 H0/S problem from the shared SCF samples."""
@@ -58,24 +59,21 @@ def build_problem(
     positions = sample["positions"].to(dtype=torch.float64)
     charge = torch.tensor(0.0, dtype=torch.float64)
 
+    par = get_param_module("gfn0", dtype=torch.float64)
     ihelp = IndexHelper.from_numbers(numbers, GFN0_XTB)
-    h0_setup = setup_h0(
-        numbers,
-        get_param_module("gfn0", dtype=torch.float64),
-        ihelp,
-        dtype=torch.float64,
-    )
+    h0_setup = setup_h0(numbers, par, ihelp, dtype=torch.float64)
+    refocc = setup_refocc(numbers, par, dtype=torch.float64)
     ovlp = overlap(
         Structure(numbers=numbers, positions=positions),
         GFN0_XTB,
         driver=labels.INTDRIVER_PYTORCH,
     )
-    h0 = build_hcore(h0_setup, positions, ovlp, charge=charge)[0]
+    h0 = build_hcore(h0_setup, positions, ovlp, charge=charge)
     integrals = IntegralMatrices(
         hcore=h0,
         overlap=ovlp,
     )
-    return sample, numbers, positions, ihelp, h0_setup, integrals
+    return sample, numbers, positions, ihelp, h0_setup, refocc, integrals
 
 
 def run_problem(
@@ -85,7 +83,9 @@ def run_problem(
     interactions: InteractionList | None = None,
 ) -> tuple[Record, SCFResult]:
     """Run the non-self-consistent solver for one neutral molecule."""
-    sample, numbers, positions, ihelp, h0_setup, integrals = build_problem(name)
+    sample, numbers, positions, ihelp, _, refocc, integrals = build_problem(
+        name
+    )
     if config is None:
         config = ConfigSCF(method=labels.GFN0_XTB)
     if interactions is None:
@@ -100,7 +100,7 @@ def run_problem(
         ihelp,
         config,
         integrals,
-        h0_setup.refocc,
+        refocc,
     )
     return sample, result
 
@@ -204,7 +204,7 @@ def test_converger_and_maxiter_are_inert(maxiter: int, converger: str) -> None:
 
 def test_gfn0_generalized_eigensolve_has_position_gradient() -> None:
     """The tensor-only generalized eigensolve retains geometry gradients."""
-    _, numbers, positions, ihelp, h0_setup, _ = build_problem("H2O")
+    _, numbers, positions, ihelp, h0_setup, refocc, _ = build_problem("H2O")
     positions = positions.detach().clone().requires_grad_()
     overlap_matrix = overlap(
         Structure(numbers=numbers, positions=positions),
@@ -216,7 +216,7 @@ def test_gfn0_generalized_eigensolve_has_position_gradient() -> None:
         positions,
         overlap_matrix,
         charge=torch.tensor(0.0, dtype=torch.float64),
-    )[0]
+    )
     integrals = IntegralMatrices(
         hcore=hamiltonian,
         overlap=overlap_matrix,
@@ -231,7 +231,7 @@ def test_gfn0_generalized_eigensolve_has_position_gradient() -> None:
         ihelp,
         ConfigSCF(method=labels.GFN0_XTB),
         integrals,
-        h0_setup.refocc,
+        refocc,
     )
     gradient = torch.autograd.grad(result.energy.sum(), positions)[0]
     assert torch.isfinite(gradient).all()
@@ -260,19 +260,16 @@ def test_heterogeneous_batch_matches_separate_solves() -> None:
     positions = pack(position_list)
     charges = torch.zeros((len(names), 1), dtype=torch.float64)
 
+    par = get_param_module("gfn0", dtype=torch.float64)
     ihelp = IndexHelper.from_numbers(numbers, GFN0_XTB)
-    h0_setup = setup_h0(
-        numbers,
-        get_param_module("gfn0", dtype=torch.float64),
-        ihelp,
-        dtype=torch.float64,
-    )
+    h0_setup = setup_h0(numbers, par, ihelp, dtype=torch.float64)
+    refocc = setup_refocc(numbers, par, dtype=torch.float64)
     ovlp = overlap(
         Structure(numbers=numbers, positions=positions),
         GFN0_XTB,
         driver=labels.INTDRIVER_PYTORCH,
     )
-    h0 = build_hcore(h0_setup, positions, ovlp, charge=charges)[0]
+    h0 = build_hcore(h0_setup, positions, ovlp, charge=charges)
     integrals = IntegralMatrices(
         hcore=h0,
         overlap=ovlp,
@@ -287,7 +284,7 @@ def test_heterogeneous_batch_matches_separate_solves() -> None:
         ihelp,
         ConfigSCF(method=labels.GFN0_XTB),
         integrals,
-        h0_setup.refocc,
+        refocc,
     )
 
     separate = [run_problem(name)[1] for name in names]
@@ -305,7 +302,7 @@ def test_heterogeneous_batch_matches_separate_solves() -> None:
 
 def test_gfn0_low_level_engine_overrides_are_rejected() -> None:
     """Verify GFN0 rejects low-level keyword overrides."""
-    _, numbers, positions, ihelp, h0_setup, integrals = build_problem("H2")
+    _, numbers, positions, ihelp, _, refocc, integrals = build_problem("H2")
     config = ConfigSCF(method=labels.GFN0_XTB)
     charge = torch.tensor(0.0, dtype=torch.float64)
 
@@ -324,6 +321,6 @@ def test_gfn0_low_level_engine_overrides_are_rejected() -> None:
                 ihelp,
                 config,
                 integrals,
-                h0_setup.refocc,
+                refocc,
                 **kwargs,
             )

@@ -46,6 +46,7 @@ from .data import (
 )
 from .guess import get_guess
 from .iterator import (
+    get_orbital_refocc,
     get_refocc,
     reference_electron_count,
     solve,

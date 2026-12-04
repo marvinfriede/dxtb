@@ -27,7 +27,7 @@ from torch.func import grad, hessian, jacfwd, jacrev, jvp, vmap
 import dxtb
 from dxtb import GFN1_XTB, GFN2_XTB, Calculator, labels
 from dxtb._src.calculators.model import Model, System
-from dxtb._src.calculators.singlepoint import system_singlepoint
+from dxtb._src.calculators.singlepoint import singlepoint
 from dxtb._src.scf.spectral import symmetric_inverse_sqrt
 from dxtb.config import Config
 
@@ -151,7 +151,7 @@ def _directional_1st_to_4th(
 
 
 def _single_energy(system: System, positions: torch.Tensor) -> torch.Tensor:
-    return system_singlepoint(system, positions).energy.sum()
+    return singlepoint(system, positions, eager=False).energy.sum()
 
 
 def _probe_inverse_sqrt(

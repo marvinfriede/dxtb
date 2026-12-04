@@ -151,7 +151,9 @@ def _prepare_case(
     else:
         charge_tensor = positions.new_tensor([charge])
     spin_tensor = positions.new_tensor([spin])
-    integrals, refocc = build_integral_matrices(
+    assert system.refocc is not None
+    refocc = system.refocc
+    integrals = build_integral_matrices(
         system.integral_setup,
         system.h0_setup,
         system.ihelp,
@@ -1378,7 +1380,7 @@ def test_b6a_functional_interaction_boundary_is_history_independent() -> None:
         positions = positions.clone().requires_grad_(True)
         field = field.clone().requires_grad_(True)
         field_grad = field_grad.clone().requires_grad_(True)
-        integrals, _ = build_integral_matrices(
+        integrals = build_integral_matrices(
             current_system.integral_setup,
             current_system.h0_setup,
             current_system.ihelp,
@@ -1506,7 +1508,7 @@ def test_interaction_aggregates_match_legacy() -> None:
     all_interactions = InteractionList(
         *system.interactions.components, field, field_grad
     )
-    integrals, _ = build_integral_matrices(
+    integrals = build_integral_matrices(
         system.integral_setup,
         system.h0_setup,
         system.ihelp,

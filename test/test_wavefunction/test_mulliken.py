@@ -26,9 +26,10 @@ import torch
 from tad_mctc.batch import pack
 
 from dxtb import GFN1_XTB, IndexHelper
+from dxtb._src.scf.iterator import get_orbital_refocc
 from dxtb._src.typing import DD
 from dxtb._src.wavefunction import mulliken
-from dxtb._src.xtb import get_occupation, setup_h0
+from dxtb._src.xtb import setup_refocc
 
 from ..conftest import DEVICE
 from ..utils import get_param_module
@@ -165,8 +166,8 @@ def test_single_charges(dtype: torch.dtype, name: str):
 
     par = get_param_module("gfn1", **dd)
     ihelp = IndexHelper.from_numbers(numbers, par)
-    h0 = setup_h0(numbers, par, ihelp, **dd)
-    n0 = ihelp.reduce_orbital_to_atom(get_occupation(h0))
+    refocc = setup_refocc(numbers, par, **dd)
+    n0 = ihelp.reduce_orbital_to_atom(get_orbital_refocc(refocc, ihelp))
 
     pop = mulliken.get_mulliken_atomic_charges(overlap, density, ihelp, n0)
     assert pytest.approx(ref.cpu(), abs=tol) == pop.cpu()
@@ -208,8 +209,8 @@ def test_batch_charges(dtype: torch.dtype, name1: str, name2: str):
 
     par = get_param_module("gfn1", **dd)
     ihelp = IndexHelper.from_numbers(numbers, par)
-    h0 = setup_h0(numbers, par, ihelp, **dd)
-    n0 = ihelp.reduce_orbital_to_atom(get_occupation(h0))
+    refocc = setup_refocc(numbers, par, **dd)
+    n0 = ihelp.reduce_orbital_to_atom(get_orbital_refocc(refocc, ihelp))
 
     pop = mulliken.get_mulliken_atomic_charges(overlap, density, ihelp, n0)
     assert pytest.approx(ref.cpu(), abs=tol) == pop.cpu()
@@ -229,8 +230,8 @@ def test_single_charges_shell(dtype: torch.dtype, name: str):
 
     par = get_param_module("gfn1", **dd)
     ihelp = IndexHelper.from_numbers(numbers, par)
-    h0 = setup_h0(numbers, par, ihelp, **dd)
-    n0 = ihelp.reduce_orbital_to_shell(get_occupation(h0))
+    refocc = setup_refocc(numbers, par, **dd)
+    n0 = ihelp.reduce_orbital_to_shell(get_orbital_refocc(refocc, ihelp))
 
     pop = mulliken.get_mulliken_shell_charges(overlap, density, ihelp, n0)
     assert pytest.approx(ref.cpu(), abs=tol) == pop.cpu()
@@ -272,8 +273,8 @@ def test_batch_charges_shell(dtype: torch.dtype, name1: str, name2: str):
 
     par = get_param_module("gfn1", **dd)
     ihelp = IndexHelper.from_numbers(numbers, par)
-    h0 = setup_h0(numbers, par, ihelp, **dd)
-    n0 = ihelp.reduce_orbital_to_shell(get_occupation(h0))
+    refocc = setup_refocc(numbers, par, **dd)
+    n0 = ihelp.reduce_orbital_to_shell(get_orbital_refocc(refocc, ihelp))
 
     pop = mulliken.get_mulliken_shell_charges(overlap, density, ihelp, n0)
     assert pytest.approx(ref.cpu(), abs=tol) == pop.cpu()

@@ -238,27 +238,25 @@ def test_libcint_system_node_history_and_parity(
     a = positions.clone().requires_grad_()
     b = positions.clone()
     b[1, 0] += 0.07
-    core_a, refocc_a = build_integral_matrices(
+    core_a = build_integral_matrices(
         core_outer, calc.system.h0_setup, node_ihelp, a, 0.0
     )
-    sys_a, sys_refocc = build_integral_matrices(
+    sys_a = build_integral_matrices(
         system_outer, calc.system.h0_setup, calc.system.ihelp, a, 0.0
     )
     for name in ("overlap", "dipole", "quadrupole", "hcore"):
         torch.testing.assert_close(getattr(core_a, name), getattr(sys_a, name))
-    torch.testing.assert_close(refocc_a, sys_refocc)
 
     build_integral_matrices(
         core_outer, calc.system.h0_setup, node_ihelp, b, 0.0
     )
-    repeated, refocc_repeated = build_integral_matrices(
+    repeated = build_integral_matrices(
         core_outer, calc.system.h0_setup, node_ihelp, a, 0.0
     )
     for name in ("overlap", "dipole", "quadrupole", "hcore"):
         torch.testing.assert_close(
             getattr(repeated, name), getattr(core_a, name)
         )
-    torch.testing.assert_close(refocc_repeated, refocc_a)
 
     assert core_a.dipole is not None and sys_a.dipole is not None
     core_loss = core_a.overlap.square().sum() + core_a.dipole.square().sum()
@@ -520,7 +518,7 @@ def test_libcint_native_ket_moments_match_pytorch(name: str) -> None:
                 calc.system.ihelp,
                 positions,
                 0.0,
-            )[0]
+            )
         )
         variable_positions = positions.clone().requires_grad_(True)
         matrices = build_integral_matrices(
@@ -529,7 +527,7 @@ def test_libcint_native_ket_moments_match_pytorch(name: str) -> None:
             calc.system.ihelp,
             variable_positions,
             0.0,
-        )[0]
+        )
         assert matrices.dipole is not None
         assert matrices.quadrupole is not None
         dipole_probe = torch.linspace(
@@ -682,7 +680,7 @@ def test_independent_backward_passes_and_functional_slater_jacrev() -> None:
         assert isetup is not None and h0_setup is not None
 
         p1 = pos1.clone().requires_grad_(True)
-        m1, _ = build_integral_matrices(
+        m1 = build_integral_matrices(
             isetup, h0_setup, calc.system.ihelp, p1, 0.0
         )
         assert m1.quadrupole is not None
@@ -690,7 +688,7 @@ def test_independent_backward_passes_and_functional_slater_jacrev() -> None:
         assert p1.grad is not None and torch.isfinite(p1.grad).all()
 
         p2 = pos2.clone().requires_grad_(True)
-        m2, _ = build_integral_matrices(
+        m2 = build_integral_matrices(
             isetup, h0_setup, calc.system.ihelp, p2, 0.0
         )
         assert m2.quadrupole is not None
@@ -798,8 +796,8 @@ def test_libcint_noncontiguous_padding_unsorted_masks_and_unstack() -> None:
         device=torch.device("cpu"),
         dtype=torch.float64,
     )
-    m_pt, _ = build_integral_matrices(pt_pad, h0_pad, ihelp_pad, pos_pad, 0.0)
-    m_lc, _ = build_integral_matrices(lc_pad, h0_pad, ihelp_pad, pos_pad, 0.0)
+    m_pt = build_integral_matrices(pt_pad, h0_pad, ihelp_pad, pos_pad, 0.0)
+    m_lc = build_integral_matrices(lc_pad, h0_pad, ihelp_pad, pos_pad, 0.0)
 
     nums_act = torch.tensor([26, 14, 1], dtype=torch.long)
     pos_act = pos_pad[[1, 3, 5]]
@@ -820,7 +818,7 @@ def test_libcint_noncontiguous_padding_unsorted_masks_and_unstack() -> None:
         device=torch.device("cpu"),
         dtype=torch.float64,
     )
-    m_act, _ = build_integral_matrices(lc_act, h0_act, ihelp_act, pos_act, 0.0)
+    m_act = build_integral_matrices(lc_act, h0_act, ihelp_act, pos_act, 0.0)
 
     torch.testing.assert_close(
         m_lc.overlap, m_pt.overlap, atol=1e-13, rtol=1e-13
@@ -928,14 +926,14 @@ def test_cuda_system_with_cpu_libcint_and_native_pytorch_no_index_transfer(
     for geometry in (pos_a, pos_b, pos_a.clone()):
         p_pt = geometry.clone().requires_grad_(True)
         p_lc = geometry.clone().requires_grad_(True)
-        m_pt, occ_pt = build_integral_matrices(
+        m_pt = build_integral_matrices(
             calc_pt.system.integral_setup,
             calc_pt.system.h0_setup,
             calc_pt.system.ihelp,
             p_pt,
             0.0,
         )
-        m_lc, occ_lc = build_integral_matrices(
+        m_lc = build_integral_matrices(
             calc_lc.system.integral_setup,
             calc_lc.system.h0_setup,
             calc_lc.system.ihelp,
@@ -947,7 +945,7 @@ def test_cuda_system_with_cpu_libcint_and_native_pytorch_no_index_transfer(
             (m_pt.dipole, m_lc.dipole),
             (m_pt.quadrupole, m_lc.quadrupole),
             (m_pt.hcore, m_lc.hcore),
-            (occ_pt, occ_lc),
+            (calc_pt.system.refocc, calc_lc.system.refocc),
         ):
             assert mat_pt is not None and mat_lc is not None
             assert mat_pt.device == cuda_device
@@ -983,7 +981,7 @@ def test_cuda_system_with_cpu_libcint_and_native_pytorch_no_index_transfer(
             dtype=torch.float64,
             opts={"verbosity": 0, "int_driver": driver},
         )
-        matrices, _ = build_integral_matrices(
+        matrices = build_integral_matrices(
             calc.system.integral_setup,
             calc.system.h0_setup,
             calc.system.ihelp,

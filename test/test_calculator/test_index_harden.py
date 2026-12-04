@@ -159,7 +159,7 @@ def test_dynamo_fullgraph_kernels() -> None:
     def fn_int_mats(p: Tensor) -> tuple[Tensor, Tensor]:
         assert sys_oh2.integral_setup is not None
         assert sys_oh2.h0_setup is not None
-        mats, _ = build_integral_matrices(
+        mats = build_integral_matrices(
             sys_oh2.integral_setup, sys_oh2.h0_setup, sys_oh2.ihelp, p, chrg0
         )
         return mats.overlap, mats.hcore

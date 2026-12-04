@@ -195,7 +195,9 @@ def _case(
         opts=options,
     )
     system = calculator.model.setup(numbers, dd=calculator.dd)
-    integrals, refocc = build_integral_matrices(
+    assert system.refocc is not None
+    refocc = system.refocc
+    integrals = build_integral_matrices(
         system.integral_setup, system.h0_setup, system.ihelp, positions, charge
     )
     n0, occupation, nel = get_refocc(refocc, charge, spin, system.ihelp)
@@ -755,15 +757,19 @@ def _no2_trajectory_energy(
     model_system = base_case.system
     positions = base_case.positions.clone()
     positions[0, 1] = positions[0, 1] + displacement
-    matrices, refocc = build_integral_matrices(
+    matrices = build_integral_matrices(
         model_system.integral_setup,
         model_system.h0_setup,
         model_system.ihelp,
         positions,
         base_case.charge,
     )
+    assert model_system.refocc is not None
     n0, occupation, nel = get_refocc(
-        refocc, base_case.charge, base_case.spin, model_system.ihelp
+        model_system.refocc,
+        base_case.charge,
+        base_case.spin,
+        model_system.ihelp,
     )
     entries = _build_entries(
         model_system, positions, field_value * _FIELD_AXIS, None

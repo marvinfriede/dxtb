@@ -48,7 +48,6 @@ __all__ = [
     "_singlepoint_core",
     "build_integral_matrices",
     "singlepoint",
-    "system_singlepoint",
 ]
 
 Scalar = Tensor | float | int
@@ -75,10 +74,6 @@ def _build_entries(
         )
         out.append(InteractionEntry(component=t.component, cache=c))
     if field is not None:
-        if any(e.component.label == LABEL_EFIELD for e in out):
-            raise ValueError(
-                f"Explicit field= conflicts with '{LABEL_EFIELD}'."
-            )
         ef = ElectricField(field=field)
         out.append(
             InteractionEntry(
@@ -86,10 +81,6 @@ def _build_entries(
             )
         )
     if fgrad is not None:
-        if any(e.component.label == LABEL_EFIELD_GRAD for e in out):
-            raise ValueError(
-                f"Explicit field_grad= conflicts with '{LABEL_EFIELD_GRAD}'."
-            )
         efg = ElectricFieldGrad(field_grad=fgrad)
         out.append(
             InteractionEntry(
@@ -105,9 +96,9 @@ def build_integral_matrices(
     ihelp: IndexHelper,
     positions: Tensor,
     charge: Scalar,
-) -> tuple[IntegralMatrices, Tensor]:
+) -> IntegralMatrices:
     """
-    Build the one-electron matrices and reference shell occupations.
+    Build the one-electron integral matrices and core Hamiltonian.
 
     Parameters
     ----------
@@ -124,21 +115,52 @@ def build_integral_matrices(
 
     Returns
     -------
-    tuple[IntegralMatrices, Tensor]
-        Core Hamiltonian, overlap and multipole integrals, and the reference
-        shell occupations.
+    IntegralMatrices
+        Core Hamiltonian, overlap, and multipole integral matrices.
     """
     ovlp, dip, quad = evaluate_integrals(integral_setup, positions)
-    hc, refocc = build_hcore(
-        h0_setup, positions, ovlp, charge=charge, ihelp=ihelp
-    )
-    mats = IntegralMatrices(
+    hc = build_hcore(h0_setup, positions, ovlp, charge=charge, ihelp=ihelp)
+    return IntegralMatrices(
         hcore=hc.to(positions.device), overlap=ovlp, dipole=dip, quadrupole=quad
     )
-    return mats, refocc.to(positions.device)
 
 
-def _call_scalar(name: str, val: Scalar, pos: Tensor) -> Tensor:
+def _check_tensor(
+    name: str,
+    val: Any,
+    device: torch.device,
+    dtype: torch.dtype,
+    *,
+    shape: tuple[int, ...] | None = None,
+    optional: bool = False,
+) -> Tensor | None:
+    """Validate real floating tensor type, optional shape, device, and dtype."""
+    if optional and val is None:
+        return None
+    if not isinstance(val, Tensor):
+        exp = "Tensor or None" if optional else "torch.Tensor"
+        raise TypeError(f"{name} must be a {exp}, not {type(val).__name__}.")
+    if val.dtype is torch.bool or val.is_complex():
+        raise TypeError(
+            f"{name} must be a real floating tensor, got '{val.dtype}'."
+        )
+    if shape is not None and val.shape != shape:
+        raise ValueError(
+            f"{name} must have shape {shape}, got {tuple(val.shape)}."
+        )
+    if val.device != device:
+        raise DeviceError(
+            f"Device mismatch for {name}: expected '{device}', got '{val.device}'."
+        )
+    if val.dtype != dtype:
+        raise DtypeError(
+            f"Dtype mismatch for {name}: expected '{dtype}', got '{val.dtype}'."
+        )
+    return val
+
+
+def _as_scalar(name: str, val: Scalar, pos: Tensor) -> Tensor:
+    """Normalize a Python number or scalar/1-element tensor to shape ``(1,)``."""
     if isinstance(val, Tensor):
         if val.dtype is torch.bool or val.is_complex():
             raise TypeError(f"{name} must be a real numeric tensor.")
@@ -161,28 +183,6 @@ def _call_scalar(name: str, val: Scalar, pos: Tensor) -> Tensor:
     raise TypeError(f"{name} must be a Tensor or Python number.")
 
 
-def _call_tensor(
-    name: str, val: Tensor | None, pos: Tensor, shp: tuple[int, ...]
-) -> Tensor | None:
-    if val is None:
-        return None
-    if not isinstance(val, Tensor):
-        raise TypeError(f"{name} must be a Tensor or None.")
-    if val.shape != shp:
-        raise ValueError(
-            f"{name} must have shape {shp}, got {tuple(val.shape)}."
-        )
-    if val.device != pos.device:
-        raise DeviceError(
-            f"Device mismatch for {name}: '{val.device}' vs '{pos.device}'."
-        )
-    if val.dtype != pos.dtype:
-        raise DtypeError(
-            f"Dtype mismatch for {name}: '{val.dtype}' vs '{pos.dtype}'."
-        )
-    return val
-
-
 def _validate_inputs(
     sys: System,
     pos: Tensor,
@@ -190,28 +190,30 @@ def _validate_inputs(
     spin: Scalar | None,
     f: Tensor | None,
     fg: Tensor | None,
+    *,
+    default_field: bool = False,
+    default_fgrad: bool = False,
 ) -> tuple[Tensor, Tensor | None, Tensor | None, Tensor | None]:
     if not isinstance(sys, System) or sys.numbers.ndim != 1:
         raise ValueError("Core singlepoint accepts one 1D System at a time.")
-    sys._validate()
-    if not isinstance(pos, Tensor):
-        raise TypeError("positions must be a torch.Tensor.")
-    if pos.shape != (sys.numbers.shape[0], 3):
-        raise ValueError(
-            "Core singlepoint expects positions with shape (nat, 3)."
+    _check_tensor(
+        "positions", pos, sys.device, sys.dtype, shape=(sys.numbers.shape[0], 3)
+    )
+    c = _as_scalar("charge", chrg, pos)
+    s = None if spin is None else _as_scalar("spin", spin, pos)
+    ft = (
+        pos.new_zeros((3,))
+        if (f is None and default_field)
+        else _check_tensor(
+            "field", f, pos.device, pos.dtype, shape=(3,), optional=True
         )
-    if pos.device != sys.device:
-        raise DeviceError(
-            f"Device mismatch: System '{sys.device}', positions '{pos.device}'."
+    )
+    fgt = (
+        pos.new_zeros((3, 3))
+        if (fg is None and default_fgrad)
+        else _check_tensor(
+            "field_grad", fg, pos.device, pos.dtype, shape=(3, 3), optional=True
         )
-    if pos.dtype != sys.dtype:
-        raise DtypeError(
-            f"Dtype mismatch: System '{sys.dtype}', positions '{pos.dtype}'."
-        )
-    c = _call_scalar("charge", chrg, pos)
-    s = None if spin is None else _call_scalar("spin", spin, pos)
-    ft, fgt = _call_tensor("field", f, pos, (3,)), _call_tensor(
-        "field_grad", fg, pos, (3, 3)
     )
     if ft is not None:
         if sys.config.ints.level < labels.INTLEVEL_DIPOLE:
@@ -274,6 +276,8 @@ def _singlepoint_core(
 
     if sys.h0_setup is None:
         raise NotImplementedError("Core Hamiltonian setup is missing.")
+    if sys.refocc is None:
+        raise NotImplementedError("Reference shell occupations are missing.")
     if sys.integral_setup is None:
         raise NotImplementedError("Single-system integral setup is missing.")
     if cfg.ints.level < labels.INTLEVEL_HCORE:
@@ -281,7 +285,7 @@ def _singlepoint_core(
             f"Core Hamiltonian missing (int_level='{cfg.ints.level}')."
         )
 
-    mats, refocc = build_integral_matrices(
+    mats = build_integral_matrices(
         sys.integral_setup, sys.h0_setup, sys.ihelp, pos, chrg
     )
     entries = _build_entries(sys, pos, f, fg)
@@ -294,7 +298,7 @@ def _singlepoint_core(
         sys.ihelp,
         cfg.scf,
         mats,
-        refocc,
+        sys.refocc,
         eager=eager,
     )
     return Result.snapshot(
@@ -326,20 +330,16 @@ def singlepoint(
     spin: Scalar | None = defaults.SPIN,
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
+    *,
+    eager: bool = True,
 ) -> Result:
-    """Evaluate one 1D ``System`` and raise or warn on SCF failures."""
-    norm = _validate_inputs(system, positions, chrg, spin, field, field_grad)
-    return _singlepoint_core(system, positions, *norm, eager=True)
+    """
+    Evaluate one 1D ``System``.
 
-
-def system_singlepoint(
-    system: System,
-    positions: Tensor,
-    chrg: Scalar = defaults.CHRG,
-    spin: Scalar | None = defaults.SPIN,
-    field: Tensor | None = None,
-    field_grad: Tensor | None = None,
-) -> Result:
-    """Evaluate one 1D ``System``, reporting SCF failures only in the result."""
+    When ``eager=True`` (default), raise or warn on SCF convergence, spin, or
+    Fermi failures. When ``eager=False``, report failures only in the returned
+    :class:`Result` without host synchronization (safe under ``vmap`` and
+    ``torch.compile``).
+    """
     norm = _validate_inputs(system, positions, chrg, spin, field, field_grad)
-    return _singlepoint_core(system, positions, *norm, eager=False)
+    return _singlepoint_core(system, positions, *norm, eager=eager)

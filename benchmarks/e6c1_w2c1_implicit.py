@@ -134,14 +134,15 @@ def main() -> None:
     model_parameter = case.system.h0_setup.selfenergy
     model_parameter.requires_grad_(True)
     positions = case.positions.detach().clone().requires_grad_(True)
-    integrals, reference_occupation = build_integral_matrices(
+    integrals = build_integral_matrices(
         case.system.integral_setup,
         case.system.h0_setup,
+        case.system.ihelp,
         positions,
         case.charge,
     )
     n0, occupation, nel = get_refocc(
-        reference_occupation,
+        case.system.refocc,
         case.charge,
         case.spin,
         case.system.ihelp,
@@ -205,9 +206,7 @@ def main() -> None:
         lane_deltas = torch.tensor(
             [0.0, 1.0e-3], dtype=n0.dtype, device=n0.device
         )
-        adapter, flat = _SCFMapTensorTree.prepare(
-            inputs, SCFVariable.CHARGE
-        )
+        adapter, flat = _SCFMapTensorTree.prepare(inputs, SCFVariable.CHARGE)
         n0_index = adapter.parameter_paths.index("n0")
         lane_records = []
         lane_parameter_values = []

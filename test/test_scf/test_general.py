@@ -71,7 +71,7 @@ def test_scf_solve_runs_single_system() -> None:
     )
     charge_single = torch.zeros((1,), dtype=torch.float64)
     spin_single = torch.zeros_like(charge_single)
-    integrals_single, refocc_single = build_integral_matrices(
+    integrals_single = build_integral_matrices(
         calc_single.system.integral_setup,
         calc_single.system.h0_setup,
         calc_single.system.ihelp,
@@ -79,6 +79,7 @@ def test_scf_solve_runs_single_system() -> None:
         charge_single,
     )
     entries = _build_entries(calc_single.system, positions_single, None, None)
+    assert calc_single.system.refocc is not None
     solved = solve(
         numbers_single,
         positions_single,
@@ -88,7 +89,7 @@ def test_scf_solve_runs_single_system() -> None:
         calc_single.ihelp,
         calc_single.opts.scf,
         integrals_single,
-        refocc_single,
+        calc_single.system.refocc,
     )
     ref_result = calc_single.singlepoint(positions_single)
     assert ref_result.charges is not None

@@ -61,7 +61,7 @@ __all__ = [
     "build_eht_hcore",
     "build_hcore",
     "get_method",
-    "get_occupation",
+    "setup_refocc",
 ]
 
 PAD = -1
@@ -102,9 +102,6 @@ class H0Setup(Node):
     kpair: Tensor = child()
     """Element-pair-specific parameters for scaling the Hamiltonian (shape: ``(nunique, nunique)``)."""
 
-    refocc: Tensor = child()
-    """Reference shell occupation numbers (shape: ``(nushell,)``)."""
-
     selfenergy: Tensor = child()
     """Self-energy (atomic level) of each species and shell in Hartree (shape: ``(nushell,)``)."""
 
@@ -142,7 +139,7 @@ class H0Setup(Node):
         charge: Tensor | float | int | None = None,
         *,
         ihelp: IndexHelper | None = None,
-    ) -> tuple[Tensor, Tensor]:
+    ) -> Tensor:
         r"""
         Build the extended-Hueckel core Hamiltonian (see
         :func:`build_eht_hcore`).
@@ -163,40 +160,55 @@ class H0Setup(Node):
 
         Returns
         -------
-        tuple[Tensor, Tensor]
-            Symmetric core Hamiltonian of shape ``(..., nao, nao)`` (in
-            Hartree) and unique-shell reference occupations ``refocc``.
+        Tensor
+            Symmetric core Hamiltonian of shape ``(..., nao, nao)`` in
+            Hartree.
         """
         return build_eht_hcore(self, positions, overlap, ihelp=ihelp)
 
 
-def get_occupation(
-    setup: H0Setup,
+def setup_refocc(
+    numbers: Tensor,
+    par: ParamModule,
     *,
-    ihelp: IndexHelper | None = None,
+    device: torch.device | None = None,
+    dtype: torch.dtype | None = None,
 ) -> Tensor:
     """
-    Obtain the reference occupation numbers distributed across atomic orbitals.
+    Gather unique-shell reference occupation numbers for ``numbers``.
 
     Parameters
     ----------
-    setup : H0Setup
-        Composition-dependent H0 setup data.
-    ihelp : IndexHelper | None, optional
-        Optional explicit index helper overriding ``setup.ihelp``.
+    numbers : Tensor
+        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+    par : ParamModule
+        Differentiable xTB parametrization module.
+    device : torch.device | None, optional
+        Target device. Defaults to ``numbers.device``.
+    dtype : torch.dtype | None, optional
+        Target floating-point dtype. Defaults to ``par.dtype``.
 
     Returns
     -------
     Tensor
-        Orbital-resolved reference occupation numbers of shape ``(..., nao)``.
+        Unique-shell reference occupation numbers of shape ``(nushell,)``.
     """
-    ihelp = setup.ihelp if ihelp is None else ihelp
-
-    refocc = ihelp.spread_ushell_to_orbital(setup.refocc)
-    orb_per_shell = ihelp.spread_shell_to_orbital(ihelp.orbitals_per_shell)
-    zero = torch.zeros((), device=setup.refocc.device, dtype=setup.refocc.dtype)
-
-    return torch.where(orb_per_shell != 0, refocc / orb_per_shell, zero)
+    if not isinstance(par, ParamModule):
+        raise TypeError(
+            "The parametrization must be a ParamModule instance, got "
+            f"{type(par).__name__}."
+        )
+    target_device = (
+        numbers.device if device is None else normalize_device(device)
+    )
+    if numbers.device != target_device:
+        raise ValueError("All input tensors must be on the same device")
+    dd: DD = {
+        "device": target_device,
+        "dtype": par.dtype if dtype is None else dtype,
+    }
+    unique = torch.unique(numbers)
+    return par.get_elem_param(unique, "refocc", pad_val=PAD).to(**dd).clone()
 
 
 def get_method(par: ParamModule) -> str:
@@ -305,7 +317,6 @@ def _gather_common_h0(
         **dd
     )
     shpoly = par.get_elem_param(unique, "shpoly", pad_val=PAD).to(**dd)
-    refocc = par.get_elem_param(unique, "refocc", pad_val=PAD).to(**dd)
 
     # shell-pair-resolved pair parameters
     # Tensor.tolist() requires storage and fails for the GradTrackingTensor
@@ -325,7 +336,6 @@ def _gather_common_h0(
         "kcn": kcn * EV2AU,
         "selfenergy": selfenergy * EV2AU,
         "shpoly": shpoly.clone(),
-        "refocc": refocc.clone(),
         "kpair": kpair,
     }
 
@@ -336,10 +346,10 @@ def build_eht_hcore(
     overlap: Tensor | None = None,
     *,
     ihelp: IndexHelper | None = None,
-) -> tuple[Tensor, Tensor]:
+) -> Tensor:
     r"""
     Build the shared GFN1/GFN2 extended-Hueckel (EHT) core Hamiltonian
-    :math:`H^0` and return ``(hcore, refocc)``.
+    :math:`H^0`.
 
     Implements Eqs. 23, 24, 28, and 29 of the GFN1-xTB paper (S. Grimme,
     C. Bannwarth, P. Shushkov, *J. Chem. Theory Comput.* 2017, 13, 1989-2009),
@@ -379,9 +389,8 @@ def build_eht_hcore(
 
     Returns
     -------
-    tuple[Tensor, Tensor]
-        Symmetric core Hamiltonian of shape ``(..., nao, nao)`` (in Hartree)
-        and unique-shell reference occupations ``setup.refocc``.
+    Tensor
+        Symmetric core Hamiltonian of shape ``(..., nao, nao)`` in Hartree.
     """
     ihelp = setup.ihelp if ihelp is None else ihelp
 
@@ -479,7 +488,7 @@ def build_eht_hcore(
         hcore = hcore * overlap
 
     # force symmetry to avoid problems through numerical errors
-    return symmetrize(hcore, force=True), setup.refocc
+    return symmetrize(hcore, force=True)
 
 
 def build_hcore(
@@ -489,10 +498,10 @@ def build_hcore(
     charge: Tensor | float | int | None = None,
     *,
     ihelp: IndexHelper | None = None,
-) -> tuple[Tensor, Tensor]:
+) -> Tensor:
     r"""
-    Build the xTB core Hamiltonian :math:`H^0` of the method of ``setup`` and
-    return reference shell occupations (shorthand for :meth:`H0Setup.hcore`).
+    Build the xTB core Hamiltonian :math:`H^0` of the method of ``setup``
+    (shorthand for :meth:`H0Setup.hcore`).
 
     Parameters
     ----------
@@ -512,8 +521,7 @@ def build_hcore(
 
     Returns
     -------
-    tuple[Tensor, Tensor]
-        Symmetric core Hamiltonian of shape ``(..., nao, nao)`` (in Hartree)
-        and unique-shell reference occupations ``setup.refocc``.
+    Tensor
+        Symmetric core Hamiltonian of shape ``(..., nao, nao)`` in Hartree.
     """
     return setup.hcore(positions, overlap, charge, ihelp=ihelp)

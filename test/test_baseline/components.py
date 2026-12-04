@@ -482,7 +482,7 @@ def _hcore(method: str) -> Target:
 
         def f(x: Tensor) -> Tensor:
             overlap = build_overlap(integral_setup, x)
-            return build_hcore(h0_setup, x, overlap)[0]
+            return build_hcore(h0_setup, x, overlap)
 
         return f, _leaf(positions)
 

@@ -255,10 +255,10 @@ def run(
     h0 = setup_gfn2_h0(numbers, pm, ihelp, **dd)
 
     if skip_overlap is True:
-        h, _ = build_hcore(h0, positions, None)
+        h = build_hcore(h0, positions, None)
     else:
         s = calc_overlap(numbers, positions, par, dd)
-        h, _ = build_hcore(h0, positions, s)
+        h = build_hcore(h0, positions, s)
     assert pytest.approx(h.cpu(), abs=tol) == h.mT.cpu()
     assert pytest.approx(h.cpu(), abs=tol) == ref.cpu()
 

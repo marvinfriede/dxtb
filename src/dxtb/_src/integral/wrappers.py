@@ -217,7 +217,7 @@ def hcore(
     # set up H0 first: it validates the method name of the parametrization
     setup = setup_h0(numbers, pm, ihelp, **dd).to(**dd)
     s = overlap(structure, pm, driver=driver)
-    return build_hcore(setup, positions, s.to(**dd), charge)[0]
+    return build_hcore(setup, positions, s.to(**dd), charge)
 
 
 def _validate_structure(structure: Structure, *, allow_batch: bool) -> None:

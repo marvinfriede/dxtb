@@ -96,7 +96,6 @@ def test_h0_setup_node_schema_roundtrip_dtype_device_and_stack(
         "hscale",
         "kcn",
         "kpair",
-        "refocc",
         "selfenergy",
         "shpoly",
         "valence",
@@ -125,7 +124,6 @@ def test_h0_setup_node_schema_roundtrip_dtype_device_and_stack(
     assert converted.unique.dtype == core.unique.dtype
     assert converted.valence.dtype == core.valence.dtype
     assert converted.hscale.dtype == torch.float32
-    assert converted.refocc.dtype == torch.float32
     assert core.hscale.dtype == torch.float64
     if isinstance(core, GFN0H0Setup):
         assert converted.eeq_model is not core.eeq_model
@@ -156,8 +154,8 @@ def test_h0_geometry_parameter_and_transform_parity(method: str) -> None:
     charge_arg = charge if method == "gfn0" else None
 
     def objective(geometry: torch.Tensor) -> torch.Tensor:
-        hcore, refocc = build_hcore(core, geometry, overlap, charge=charge_arg)
-        return hcore.square().sum() + refocc.square().sum()
+        hcore = build_hcore(core, geometry, overlap, charge=charge_arg)
+        return hcore.square().sum()
 
     x0 = positions.clone().requires_grad_(True)
     val = objective(x0)
@@ -175,7 +173,7 @@ def test_h0_geometry_parameter_and_transform_parity(method: str) -> None:
     assert torch.isfinite(mixed).all()
 
     def flat_h0(x: torch.Tensor) -> torch.Tensor:
-        return build_hcore(core, x, overlap, charge_arg)[0].reshape(-1)
+        return build_hcore(core, x, overlap, charge_arg).reshape(-1)
 
     _assert_close(jacfwd(flat_h0)(positions), jacrev(flat_h0)(positions))
     direction = torch.ones_like(positions)
@@ -185,7 +183,7 @@ def test_h0_geometry_parameter_and_transform_parity(method: str) -> None:
     geometries = torch.stack((positions, positions + 0.02))
 
     def build_geom(x: torch.Tensor) -> torch.Tensor:
-        return build_hcore(core, x, overlap, charge_arg)[0]
+        return build_hcore(core, x, overlap, charge_arg)
 
     mapped = vmap(build_geom)(geometries)
     explicit = torch.stack([build_geom(x) for x in geometries])
@@ -240,7 +238,7 @@ def test_h0_custom_cn_and_missing_gfn0_charge() -> None:
         return torch.zeros_like(numbers, dtype=geometry.dtype) + captured
 
     custom = core.replace(cn=closure)
-    value, _ = build_hcore(custom, positions, overlap)
+    value = build_hcore(custom, positions, overlap)
     assert torch.isfinite(value).all()
     (closure_grad,) = torch.autograd.grad(value.sum(), captured)
     assert torch.isfinite(closure_grad).all()

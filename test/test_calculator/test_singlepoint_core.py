@@ -861,7 +861,7 @@ def test_core_singlepoint_rejects_non_single_system_positions(
     system = Model(par=ParamModule(GFN1_XTB, dtype=positions.dtype)).setup(
         torch.tensor([1, 1])
     )
-    with pytest.raises(ValueError, match=r"shape \(nat, 3\)"):
+    with pytest.raises(ValueError, match=r"shape \(2, 3\)"):
         singlepoint(system, positions)
 
 

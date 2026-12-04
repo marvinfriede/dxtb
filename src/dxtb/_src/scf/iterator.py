@@ -82,6 +82,7 @@ if TYPE_CHECKING:
     from dxtb.config import ConfigSCF
 
 __all__ = [
+    "get_orbital_refocc",
     "get_refocc",
     "reference_electron_count",
     "solve",
@@ -512,6 +513,17 @@ def reference_electron_count(refs: Tensor, ihelp: IndexHelper) -> Tensor:
     )
 
 
+def get_orbital_refocc(refs: Tensor, ihelp: IndexHelper) -> Tensor:
+    """Spread unique-shell reference occupations evenly across atomic orbitals."""
+    refocc = ihelp.spread_ushell_to_orbital(refs)
+    ops = ihelp.spread_shell_to_orbital(ihelp.orbitals_per_shell)
+    return torch.where(
+        ops != 0,
+        storch.safe_divide(refocc, ops.type(refocc.dtype)),
+        torch.tensor(0, device=refs.device, dtype=refs.dtype),
+    )
+
+
 def get_refocc(
     refs: Tensor,
     chrg: Tensor,
@@ -521,13 +533,7 @@ def get_refocc(
     validate_spin: bool = True,
 ) -> tuple[Tensor, Tensor, Tensor]:
     """Compute orbital reference populations ``n0``, Aufbau occupations, and ``(n_alpha, n_beta)``."""
-    refocc = ihelp.spread_ushell_to_orbital(refs)
-    ops = ihelp.spread_shell_to_orbital(ihelp.orbitals_per_shell)
-    n0 = torch.where(
-        ops != 0,
-        storch.safe_divide(refocc, ops.type(refocc.dtype)),
-        torch.tensor(0, device=refs.device, dtype=refs.dtype),
-    )
+    n0 = get_orbital_refocc(refs, ihelp)
     ref_nel = reference_electron_count(refs, ihelp)
     chrg_f = (
         chrg.to(ref_nel.dtype)

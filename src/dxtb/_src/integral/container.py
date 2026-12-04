@@ -23,10 +23,9 @@ Immutable Node container for the integral matrices of one evaluation.
 
 from __future__ import annotations
 
-from tad_mctc.exceptions import DeviceError, DtypeError
 from tad_mctc.tree import Node, child
 
-from dxtb._src.typing import Any, Tensor
+from dxtb._src.typing import Tensor
 
 __all__ = ["IntegralMatrices"]
 
@@ -59,25 +58,3 @@ class IntegralMatrices(Node):
     overlap: Tensor = child()
     dipole: Tensor | None = child(default=None)
     quadrupole: Tensor | None = child(default=None)
-
-    def _normalize(self) -> dict[str, Any]:
-        if isinstance(self.hcore, Tensor):
-            dev = self.hcore.device
-            dtype = self.hcore.dtype
-            for name, t in (
-                ("overlap", self.overlap),
-                ("dipole", self.dipole),
-                ("quadrupole", self.quadrupole),
-            ):
-                if isinstance(t, Tensor):
-                    if t.device != dev:
-                        raise DeviceError(
-                            f"Device mismatch: hcore is on '{dev}', "
-                            f"but '{name}' is on '{t.device}'."
-                        )
-                    if t.is_floating_point() and t.dtype != dtype:
-                        raise DtypeError(
-                            f"Dtype mismatch: expected '{dtype}', "
-                            f"but '{name}' has dtype '{t.dtype}'."
-                        )
-        return {}

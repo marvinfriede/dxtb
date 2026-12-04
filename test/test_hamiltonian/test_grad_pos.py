@@ -61,7 +61,7 @@ def gradchecker(
 
     def func(p: Tensor) -> Tensor:
         s = build_overlap(setup, p)
-        return build_hcore(h0, p, s)[0]
+        return build_hcore(h0, p, s)
 
     return func, pos
 
@@ -146,7 +146,7 @@ def gradchecker_batch(
 
     def func(p: Tensor) -> Tensor:
         s = calc_overlap(numbers, p, par, dd, mask=mask)
-        return build_hcore(h0, p, s)[0]
+        return build_hcore(h0, p, s)
 
     return func, pos
 

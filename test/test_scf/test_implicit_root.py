@@ -1095,7 +1095,7 @@ def test_iterator_routes_implicit_broyden_through_functional_primal(
         case.system.ihelp,
         config,
         case.integrals,
-        case.system.h0_setup.refocc,
+        case.system.refocc,
     )
     assert bool(result.converged)
 
@@ -1271,9 +1271,9 @@ def test_no2_potential_implicit_response_matches_dense_ift_and_physical_fd(
         temperature=300.0,
         field=field_leaf,
     )
-    assert case.system.h0_setup is not None
+    assert case.system.refocc is not None
     torch.testing.assert_close(
-        case.system.h0_setup.refocc,
+        case.system.refocc,
         torch.tensor([1.5, 3.5, 2.0, 4.0], **_DD),
     )
     root_record = _run_root(

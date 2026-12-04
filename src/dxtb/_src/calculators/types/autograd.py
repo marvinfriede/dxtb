@@ -28,7 +28,6 @@ import contextlib
 from collections.abc import Callable
 
 import torch
-from tad_mctc.exceptions import DeviceError, DtypeError
 
 from dxtb import OutputHandler, timer
 from dxtb._src.calculators.properties import functional as _fn
@@ -47,33 +46,6 @@ from .energy import (
 __all__ = ["AutogradCalculator"]
 
 Scalar = Tensor | float | int
-
-
-def _check_real_tensor(
-    name: str,
-    val: Any,
-    dev: torch.device,
-    dt: torch.dtype,
-    *,
-    optional: bool = False,
-) -> None:
-    if optional and val is None:
-        return
-    if not isinstance(val, Tensor):
-        exp = "Tensor or None" if optional else "torch.Tensor"
-        raise TypeError(f"{name} must be a {exp}, not {type(val).__name__}.")
-    if val.dtype is torch.bool or val.is_complex():
-        raise TypeError(
-            f"{name} must be a real floating tensor, got '{val.dtype}'."
-        )
-    if val.device != dev:
-        raise DeviceError(
-            f"Device mismatch: expected '{dev}', got '{val.device}' for {name}."
-        )
-    if val.dtype != dt:
-        raise DtypeError(
-            f"Dtype mismatch: expected '{dt}', got '{val.dtype}' for {name}."
-        )
 
 
 def _require_field_grad(field_grad: Any) -> None:
@@ -113,13 +85,6 @@ class AutogradCalculator(EnergyCalculator):
         graph: bool = True,
         kw: dict[str, Any] | None = None,
     ) -> Tensor:
-        _check_real_tensor("positions", pos, self.device, self.dtype)
-        _check_real_tensor(
-            "field", field, self.device, self.dtype, optional=True
-        )
-        _check_real_tensor(
-            "field_grad", fgrad, self.device, self.dtype, optional=True
-        )
         old = timer.cuda_sync
         if kw and "cuda_sync_in_scf" in kw:
             timer.cuda_sync = bool(kw["cuda_sync_in_scf"])
@@ -145,7 +110,6 @@ class AutogradCalculator(EnergyCalculator):
         field: Tensor | None = None,
         field_grad: Tensor | None = None,
         create_graph: bool = False,
-        retain_graph: bool | None = None,
         **kwargs: Any,
     ) -> Tensor:
         r"""
@@ -172,16 +136,12 @@ class AutogradCalculator(EnergyCalculator):
         create_graph : bool, optional
             If ``True``, graph of the derivative will be constructed, allowing
             to compute higher-order derivative products. Defaults to ``False``.
-        retain_graph : bool | None, optional
-            Whether to retain the computation graph (ignored by functional
-            ``torch.func`` evaluation). Defaults to ``None``.
 
         Returns
         -------
         Tensor
             Atomic forces of shape ``(..., nat, 3)``.
         """
-        del retain_graph
         check_singlepoint_options(kwargs, "forces")
         OutputHandler.write_stdout("\nForces\n------\n", v=5)
         timer.start("Forces")
@@ -364,7 +324,7 @@ class AutogradCalculator(EnergyCalculator):
             positions,
             chrg,
             spin,
-            self._f0(field),
+            field,
             field_grad,
         )
 
@@ -469,7 +429,7 @@ class AutogradCalculator(EnergyCalculator):
             positions,
             chrg,
             spin,
-            self._f0(field),
+            field,
             field_grad,
             axes=(1,),
             graph=bool(create_graph),
@@ -519,7 +479,7 @@ class AutogradCalculator(EnergyCalculator):
             positions,
             chrg,
             spin,
-            self._f0(field),
+            field,
             field_grad,
         )
 
@@ -569,13 +529,12 @@ class AutogradCalculator(EnergyCalculator):
             Polarizability derivative of shape ``(..., 3, 3, nat, 3)``.
         """
         check_singlepoint_options(kwargs, "pol_deriv")
-        f = self._f0(field)
         return self._eval(
             _fn.system_pol_deriv,
             positions,
             chrg,
             spin,
-            f,
+            field,
             field_grad,
             axes=(2,),
             graph=bool(create_graph),
@@ -627,13 +586,12 @@ class AutogradCalculator(EnergyCalculator):
         Tensor
             Hyperpolarizability tensor of shape ``(..., 3, 3, 3)``.
         """
-        f = self._f0(field)
         return self._eval(
             _fn.system_hyperpolarizability,
             positions,
             chrg,
             spin,
-            f,
+            field,
             field_grad,
             graph=bool(create_graph),
         )
@@ -701,7 +659,7 @@ class AutogradCalculator(EnergyCalculator):
             positions,
             chrg,
             spin,
-            self._f0(field),
+            field,
             field_grad,
             create_graph=False,
             **kwargs,
@@ -773,7 +731,7 @@ class AutogradCalculator(EnergyCalculator):
             positions,
             chrg,
             spin,
-            self._f0(field),
+            field,
             field_grad,
             create_graph=False,
             **kwargs,

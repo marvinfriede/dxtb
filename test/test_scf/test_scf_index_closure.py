@@ -162,9 +162,10 @@ def test_single_index_identity_and_single_check_per_evaluation(
 
     assert sys_oh2.integral_setup is not None
     assert sys_oh2.h0_setup is not None
+    assert sys_oh2.refocc is not None
     standalone_ih = IndexHelper.from_numbers(sys_oh2.numbers.clone(), par)
     chrg0 = torch.tensor([0.0], dtype=torch.float64)
-    st_mats, st_refocc = build_integral_matrices(
+    st_mats = build_integral_matrices(
         sys_oh2.integral_setup, sys_oh2.h0_setup, standalone_ih, pos, chrg0
     )
     st_entries = interaction_entries(
@@ -180,7 +181,7 @@ def test_single_index_identity_and_single_check_per_evaluation(
         standalone_ih,
         sys_oh2.config.scf,
         st_mats,
-        st_refocc,
+        sys_oh2.refocc,
     )
     assert len(captured_inputs) == 1
     assert captured_inputs[0].index is standalone_ih
@@ -237,15 +238,16 @@ def test_scf_dynamo_capture_and_post_compile_mutation_guard() -> None:
     comp_sys = Model(par=par1_comp, config=comp_cfg).setup(nums_h2)
     assert comp_sys.integral_setup is not None
     assert comp_sys.h0_setup is not None
+    assert comp_sys.refocc is not None
     chrg0 = torch.tensor([0.0], dtype=torch.float64)
-    mats, refocc = build_integral_matrices(
+    mats = build_integral_matrices(
         comp_sys.integral_setup,
         comp_sys.h0_setup,
         comp_sys.ihelp,
         pos_h2,
         chrg0,
     )
-    n0, occ, nel = get_refocc(refocc, chrg0, None, comp_sys.ihelp)
+    n0, occ, nel = get_refocc(comp_sys.refocc, chrg0, None, comp_sys.ihelp)
     entries = _build_entries(comp_sys, pos_h2, None, None)
     base_inputs = setup_scf_inputs(
         comp_sys.numbers,
@@ -305,7 +307,7 @@ def test_scf_without_system_object() -> None:
         evaluate_integrals,
         setup_integral_evaluation,
     )
-    from dxtb._src.xtb import build_hcore, setup_h0
+    from dxtb._src.xtb import build_hcore, setup_h0, setup_refocc
 
     nums = torch.tensor([8, 1, 1], dtype=torch.int64)
     pos = torch.tensor(
@@ -321,14 +323,15 @@ def test_scf_without_system_object() -> None:
     pt_setup1 = pytorch_setup(bas1)
     ovlp1 = build_overlap(pt_setup1, pos)
     h0_1 = setup_h0(nums, par1, ihelp1, dtype=torch.float64)
-    hcore1, _ = build_hcore(h0_1, pos, ovlp1, charge=chrg)
+    refocc1 = setup_refocc(nums, par1, dtype=torch.float64)
+    hcore1 = build_hcore(h0_1, pos, ovlp1, charge=chrg)
     mats1 = IntegralMatrices(hcore=hcore1, overlap=ovlp1)
     es2_1 = new_es2(nums, par1, shell_resolved=True, dtype=torch.float64)
     assert es2_1 is not None
     entries1 = interaction_entries(InteractionList(es2_1), nums, pos, ihelp1)
     scf_cfg1 = ConfigSCF.create(method=labels.GFN1_XTB, maxiter=40)
 
-    n0_1, occ_1, nel_1 = get_refocc(h0_1.refocc, chrg, None, ihelp1)
+    n0_1, occ_1, nel_1 = get_refocc(refocc1, chrg, None, ihelp1)
     standalone_inputs = setup_scf_inputs(
         nums,
         mats1,
@@ -350,7 +353,7 @@ def test_scf_without_system_object() -> None:
         ihelp1,
         scf_cfg1,
         mats1,
-        h0_1.refocc,
+        refocc1,
     )
     assert bool(solved1.converged)
 
@@ -360,7 +363,8 @@ def test_scf_without_system_object() -> None:
     bas0 = make_basis(nums, par0, ihelp0, dtype=torch.float64)
     ovlp0 = build_overlap(pytorch_setup(bas0), pos)
     h0_0 = setup_h0(nums, par0, ihelp0, dtype=torch.float64)
-    hcore0, _ = build_hcore(h0_0, pos, ovlp0, charge=chrg)
+    refocc0 = setup_refocc(nums, par0, dtype=torch.float64)
+    hcore0 = build_hcore(h0_0, pos, ovlp0, charge=chrg)
     res0 = solve(
         nums,
         pos,
@@ -370,7 +374,7 @@ def test_scf_without_system_object() -> None:
         ihelp0,
         ConfigSCF(method=labels.GFN0_XTB),
         IntegralMatrices(hcore=hcore0, overlap=ovlp0),
-        h0_0.refocc,
+        refocc0,
     )
     assert int(res0.iterations) == 0
 
@@ -388,11 +392,12 @@ def test_scf_without_system_object() -> None:
     assert int_setup2 is not None
     ovlp2, dip2, quad2 = evaluate_integrals(int_setup2, pos)
     h0_2 = setup_h0(nums, par2, ihelp2, dtype=torch.float64)
-    hcore2, _ = build_hcore(h0_2, pos, ovlp2, charge=chrg)
+    refocc2 = setup_refocc(nums, par2, dtype=torch.float64)
+    hcore2 = build_hcore(h0_2, pos, ovlp2, charge=chrg)
     mats2 = IntegralMatrices(
         hcore=hcore2, overlap=ovlp2, dipole=dip2, quadrupole=quad2
     )
-    n0_2, occ_2, nel_2 = get_refocc(h0_2.refocc, chrg, None, ihelp2)
+    n0_2, occ_2, nel_2 = get_refocc(refocc2, chrg, None, ihelp2)
     scf_cfg2 = ConfigSCF.create(method=labels.GFN2_XTB, maxiter=40)
     inputs2 = setup_scf_inputs(
         nums,
@@ -481,7 +486,7 @@ def _standalone_h2o_bundle(method_label: int, dtype: torch.dtype) -> tuple[
         evaluate_integrals,
         setup_integral_evaluation,
     )
-    from dxtb._src.xtb import build_hcore, setup_h0
+    from dxtb._src.xtb import build_hcore, setup_h0, setup_refocc
 
     raw_par = {
         labels.GFN0_XTB: GFN0_XTB,
@@ -496,6 +501,7 @@ def _standalone_h2o_bundle(method_label: int, dtype: torch.dtype) -> tuple[
     ihelp = IndexHelper.from_numbers(nums, par)
     pt_setup = pytorch_setup(make_basis(nums, par, ihelp, dtype=dtype))
     h0 = setup_h0(nums, par, ihelp, dtype=dtype)
+    refocc = setup_refocc(nums, par, dtype=dtype)
     chrg0 = torch.tensor([0.0], dtype=dtype)
     if method_label == labels.GFN2_XTB:
         int_setup = setup_integral_evaluation(
@@ -508,13 +514,13 @@ def _standalone_h2o_bundle(method_label: int, dtype: torch.dtype) -> tuple[
         )
         assert int_setup is not None
         ovlp, dip, quad = evaluate_integrals(int_setup, pos)
-        hcore, _ = build_hcore(h0, pos, ovlp, charge=chrg0)
+        hcore = build_hcore(h0, pos, ovlp, charge=chrg0)
         mats = IntegralMatrices(
             hcore=hcore, overlap=ovlp, dipole=dip, quadrupole=quad
         )
     else:
         ovlp = build_overlap(pt_setup, pos)
-        hcore, _ = build_hcore(h0, pos, ovlp, charge=chrg0)
+        hcore = build_hcore(h0, pos, ovlp, charge=chrg0)
         mats = IntegralMatrices(hcore=hcore, overlap=ovlp)
     if method_label == labels.GFN0_XTB:
         entries: tuple[InteractionEntry, ...] = ()
@@ -528,7 +534,7 @@ def _standalone_h2o_bundle(method_label: int, dtype: torch.dtype) -> tuple[
             method=method_label, differentiation="unrolled", maxiter=40
         )
     cfg = replace(cfg, fermi=replace(cfg.fermi, etemp=300.0))
-    return nums, pos, entries, ihelp, cfg, mats, h0.refocc
+    return nums, pos, entries, ihelp, cfg, mats, refocc
 
 
 def test_standalone_solve_charge_spin_dtypes_and_autograd() -> None:
@@ -714,7 +720,9 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
     sp_b0 = calc_b0.singlepoint(bpos)
     bmats0 = IntegralMatrices(hcore=sp_b0.hcore, overlap=sp_b0.overlap)
     b0_ihelp = IndexHelper.from_numbers(bnums, par0, batch_mode=1)
-    bh0_0 = setup_h0(bnums, par0, b0_ihelp, dtype=torch.float64)
+    from dxtb._src.xtb import setup_refocc
+
+    brefocc_0 = setup_refocc(bnums, par0, dtype=torch.float64)
     bcfg0 = ConfigSCF(method=labels.GFN0_XTB)
 
     out_b0 = solve(
@@ -726,7 +734,7 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
         b0_ihelp,
         bcfg0,
         bmats0,
-        bh0_0.refocc,
+        brefocc_0,
     )
     assert not isinstance(out_b0, dict)
     torch.testing.assert_close(
@@ -742,11 +750,11 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
             b0_ihelp,
             bcfg0,
             bmats0,
-            bh0_0.refocc,
+            brefocc_0,
         )
     with pytest.raises(ValueError, match="incompatible"):
         get_refocc(
-            bh0_0.refocc,
+            brefocc_0,
             torch.zeros((2,), dtype=torch.float64),
             None,
             b0_ihelp,

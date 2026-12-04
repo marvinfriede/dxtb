@@ -472,6 +472,7 @@ def test_system_node_stacking_and_descriptor_conversion() -> None:
     rebuilt = _pytree.tree_unflatten(leaves, spec)
     assert rebuilt.integral_setup is None
     assert rebuilt.h0_setup is None
+    assert rebuilt.refocc is None
 
     c2 = model.setup(torch.tensor([6, 6]))
     n2 = model.setup(torch.tensor([7, 7]))
@@ -490,6 +491,8 @@ def test_system_node_stacking_and_descriptor_conversion() -> None:
     ).setup(torch.tensor([8, 1, 1]))
     converted = water.to(dtype=torch.float32)
     assert converted.dtype == torch.float32
+    assert converted.refocc is not None
+    assert converted.refocc.dtype == torch.float32
     assert converted.numbers.dtype == water.numbers.dtype
     assert (
         converted.ihelp.atom_to_unique.dtype == water.ihelp.atom_to_unique.dtype

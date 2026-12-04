@@ -135,7 +135,7 @@ class GFN0H0Setup(H0Setup):
         charge: Tensor | float | int | None = None,
         *,
         ihelp: IndexHelper | None = None,
-    ) -> tuple[Tensor, Tensor]:
+    ) -> Tensor:
         r"""
         Build the GFN0-xTB core Hamiltonian (see :func:`build_gfn0_hcore`).
 
@@ -155,9 +155,9 @@ class GFN0H0Setup(H0Setup):
 
         Returns
         -------
-        tuple[Tensor, Tensor]
-            Symmetric core Hamiltonian of shape ``(..., nao, nao)`` (in
-            Hartree) and unique-shell reference occupations ``refocc``.
+        Tensor
+            Symmetric core Hamiltonian of shape ``(..., nao, nao)`` in
+            Hartree.
         """
         return build_gfn0_hcore(self, positions, overlap, charge, ihelp=ihelp)
 
@@ -461,10 +461,9 @@ def build_gfn0_hcore(
     charge: Tensor | float | int | None = None,
     *,
     ihelp: IndexHelper | None = None,
-) -> tuple[Tensor, Tensor]:
+) -> Tensor:
     r"""
-    Build the charge- and EEQ-dependent GFN0-xTB core Hamiltonian :math:`H^0`
-    and return ``(h0, refocc)``.
+    Build the charge- and EEQ-dependent GFN0-xTB core Hamiltonian :math:`H^0`.
 
     Implements the non-self-consistent GFN0-xTB Hamiltonian of Pracht et al.,
     *ChemRxiv* (2019), DOI: `10.26434/chemrxiv.8326202.v1
@@ -501,9 +500,9 @@ def build_gfn0_hcore(
 
     Returns
     -------
-    tuple[Tensor, Tensor]
-        Symmetric GFN0 core Hamiltonian of shape ``(..., nao, nao)`` (in
-        Hartree) and unique-shell reference occupations ``setup.refocc``.
+    Tensor
+        Symmetric GFN0 core Hamiltonian of shape ``(..., nao, nao)`` in
+        Hartree.
     """
     if charge is None:
         raise ValueError("Total molecular charge is required for GFN0 H0.")
@@ -584,4 +583,4 @@ def build_gfn0_hcore(
     # particular, the duplicate hydrogen s shells have no on-site block.
     diagonal = ihelp.spread_shell_to_orbital(selfenergy)
     h0 = symmetrize(h0, force=True) + torch.diag_embed(diagonal)
-    return h0, setup.refocc
+    return h0

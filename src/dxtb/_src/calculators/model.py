@@ -157,6 +157,7 @@ class System(Node):
     _dtype: torch.dtype = context(default=torch.float64)
     integral_setup: IntegralSetup | None = child(default=None)
     h0_setup: H0Setup | None = child(default=None)
+    refocc: Tensor | None = child(default=None)
     classical_terms: tuple[Term, ...] = child(default=())
     interaction_terms: tuple[Term, ...] = child(default=())
 
@@ -271,10 +272,10 @@ class System(Node):
         field_grad: Tensor | None = None,
     ) -> Result:
         """Evaluate this System, reporting SCF failures only in the result."""
-        from dxtb._src.calculators.singlepoint import system_singlepoint
+        from dxtb._src.calculators.singlepoint import singlepoint
 
-        return system_singlepoint(
-            self, positions, chrg, spin, field, field_grad
+        return singlepoint(
+            self, positions, chrg, spin, field, field_grad, eager=False
         )
 
     energy = _func_method("system_energy", "Evaluate scalar total energy.")
@@ -511,8 +512,10 @@ class Model:
         OutputHandler.write_stdout_nf(" - Integrals         ... ", v=4)
         h0_s: H0Setup | None = None
         int_s: IntegralSetup | None = None
+        refocc: Tensor | None = None
         if config.ints.level >= labels.INTLEVEL_OVERLAP:
             h0_s = _xtb.setup_h0(numbers, par, ihelp, **bdd)
+            refocc = _xtb.setup_refocc(numbers, par, **bdd)
             ikw = {
                 "driver_type": config.ints.driver,
                 "intlevel": config.ints.level,
@@ -529,6 +532,7 @@ class Model:
             _dtype=bdd["dtype"],
             integral_setup=int_s,
             h0_setup=h0_s,
+            refocc=refocc,
             classical_terms=cls_terms,
             interaction_terms=int_terms,
         )

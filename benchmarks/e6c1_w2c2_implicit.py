@@ -351,12 +351,14 @@ def setup_shared_parameter_system(
 
 def prepare_call_inputs(case: PhysicalCase) -> PreparedInputs:
     """Prepare integrals, default interactions, occupations, and SCF state."""
-    integrals, refocc = build_integral_matrices(
+    integrals = build_integral_matrices(
         case.system.integral_setup,
         case.system.h0_setup,
+        case.system.ihelp,
         case.positions,
         case.charge,
     )
+    refocc = case.system.refocc
     n0, occupation, nel = get_refocc(
         refocc, case.charge, case.spin, case.system.ihelp
     )

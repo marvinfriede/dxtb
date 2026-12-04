@@ -619,7 +619,7 @@ def test_unrolled_trajectory_vs_converged_implicit_root_derivatives() -> None:
     def implicit_conv_energy(p: torch.Tensor) -> torch.Tensor:
         chrg = p.new_zeros((1,))
         spin = p.new_zeros((1,))
-        integrals, refocc = build_integral_matrices(
+        integrals = build_integral_matrices(
             sys_conv.integral_setup, sys_conv.h0_setup, sys_conv.ihelp, p, chrg
         )
         entries = _build_entries(sys_conv, p, None, None)
@@ -630,6 +630,7 @@ def test_unrolled_trajectory_vs_converged_implicit_root_derivatives() -> None:
             x_atol=1.0e-12,
             x_atol_max=1.0e-12,
         )
+        assert sys_conv.refocc is not None
         solved = solve(
             numbers,
             p,
@@ -639,7 +640,7 @@ def test_unrolled_trajectory_vs_converged_implicit_root_derivatives() -> None:
             sys_conv.ihelp,
             implicit_cfg,
             integrals,
-            refocc,
+            sys_conv.refocc,
         )
         assert bool(solved.converged)
         return solved.energy.sum()

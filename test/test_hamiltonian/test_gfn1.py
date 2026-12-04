@@ -69,7 +69,7 @@ def run(
 
     s = calc_overlap(numbers, positions, par, dd)
 
-    h, _ = build_hcore(h0, positions, s)
+    h = build_hcore(h0, positions, s)
     assert pytest.approx(h.cpu(), abs=tol) == h.mT.cpu()
     assert pytest.approx(h.cpu(), abs=tol) == ref.cpu()
 
@@ -211,6 +211,6 @@ def test_no_cn(dtype: torch.dtype) -> None:
 
     s = calc_overlap(numbers, positions, par, dd)
 
-    h, _ = build_hcore(h0, positions, s)
+    h = build_hcore(h0, positions, s)
     assert pytest.approx(h.cpu(), abs=tol) == h.mT.cpu()
     assert pytest.approx(h.cpu(), abs=tol) == ref.cpu()

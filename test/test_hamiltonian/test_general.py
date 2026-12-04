@@ -30,12 +30,12 @@ from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, IndexHelper, Param, ParamModule
 from dxtb._src.calculators.model import Model
 from dxtb._src.components.classicals import Halogen
 from dxtb._src.components.interactions.coulomb import AES2
+from dxtb._src.scf.iterator import get_orbital_refocc
 from dxtb._src.xtb import (
     GFN0H0Setup,
     H0Setup,
     assemble_xtb_components,
     get_method,
-    get_occupation,
     setup_gfn0_h0,
     setup_gfn1_h0,
     setup_gfn2_h0,
@@ -154,7 +154,7 @@ def test_change_device(device_str: str) -> None:
 
 
 def test_occupation_per_method_models_and_removed_legacy_classes() -> None:
-    """Verify get_occupation, per-method models and components, and legacy removal."""
+    """Verify orbital refocc, per-method models and components, and legacy removal."""
     assert importlib.util.find_spec("dxtb._src.xtb.abc") is None
     assert importlib.util.find_spec("dxtb._src.xtb.base") is None
 
@@ -178,8 +178,9 @@ def test_occupation_per_method_models_and_removed_legacy_classes() -> None:
         sys = model.setup(numbers)
         assert isinstance(sys.h0_setup, H0Setup)
         assert isinstance(sys.h0_setup, GFN0H0Setup) == (method == "gfn0")
+        assert sys.refocc is not None
 
-        occ = get_occupation(sys.h0_setup)
+        occ = get_orbital_refocc(sys.refocc, sys.ihelp)
         torch.testing.assert_close(
             occ.sum(), torch.tensor(8.0, dtype=torch.float64)
         )

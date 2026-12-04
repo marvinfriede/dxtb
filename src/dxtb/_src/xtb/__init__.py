@@ -59,7 +59,7 @@ from .h0 import (
     build_eht_hcore,
     build_hcore,
     get_method,
-    get_occupation,
+    setup_refocc,
 )
 
 __all__ = [
@@ -77,11 +77,11 @@ __all__ = [
     "get_gfn0_eeq_charges",
     "get_gfn0_selfenergy",
     "get_method",
-    "get_occupation",
     "setup_gfn0_h0",
     "setup_gfn1_h0",
     "setup_gfn2_h0",
     "setup_h0",
+    "setup_refocc",
 ]
 
 

@@ -115,6 +115,7 @@ class GetPropertiesMixin(ABC):
     get_potential_energy = get_energy
 
     # nuclear derivatives
+    get_forces = _prop_getter("forces")
     get_hessian = _prop_getter("hessian")
     get_normal_modes = _prop_getter("normal_modes")
     get_frequencies = _prop_getter("frequencies")
@@ -150,54 +151,6 @@ class GetPropertiesMixin(ABC):
     get_raman_intensity = get_raman_intensities
     get_raman_depol = _prop_getter("raman_depol", "depol")
     get_rama_depol = get_raman_depol
-
-    def get_forces(
-        self,
-        positions: Tensor,
-        chrg: Tensor | float | int = defaults.CHRG,
-        spin: Tensor | float | int | None = defaults.SPIN,
-        *,
-        create_graph: bool = False,
-        retain_graph: bool | None = None,
-        **kwargs: Any,
-    ) -> Tensor:
-        r"""
-        Calculate the nuclear forces :math:`f` via AD.
-
-        .. math::
-
-            f = -\dfrac{\partial E}{\partial R}
-
-        Parameters
-        ----------
-        positions : Tensor
-            Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
-        chrg : Tensor | float | int, optional
-            Total charge. Defaults to 0.
-        spin : Tensor | float | int | None, optional
-            Number of unpaired electrons. Defaults to ``None``.
-        create_graph : bool, optional
-            If ``True``, graph of the derivative will be constructed, allowing
-            to compute higher-order derivative products. Defaults to ``False``.
-        retain_graph : bool | None, optional
-            Whether to retain the computation graph. Defaults to ``None``.
-
-        Returns
-        -------
-        Tensor
-            Atomic forces of shape ``(..., nat, 3)``.
-        """
-        prop = self.get_property(
-            "forces",
-            positions,
-            chrg=chrg,
-            spin=spin,
-            create_graph=create_graph,
-            retain_graph=retain_graph,
-            **kwargs,
-        )
-        assert isinstance(prop, Tensor)
-        return prop
 
     def get_charges(
         self,
