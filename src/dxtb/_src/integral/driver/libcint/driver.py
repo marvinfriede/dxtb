@@ -50,32 +50,22 @@ def _build_shell_layout(
     ushells_per_unique: Tensor,
     unique_angular: Tensor,
 ) -> ShellLayout:
-    """Extract static per-element ``(angmom, unique_shell_idx)`` metadata."""
-    unique_numbers = _to_int_list(unique)
-    shell_counts = _to_int_list(ushells_per_unique)
+    """
+    Extract static per-element ``(angmom, unique_shell_idx)`` metadata.
+
+    The atomic numbers contain no padding (``setup_libcint`` rejects it), so
+    every element owns ``count`` consecutive unique shells.
+    """
     angular = _to_int_list(unique_angular)
-    n_slots = len(angular)
 
     layout: list[tuple[int, tuple[tuple[int, int], ...]]] = []
     shell = 0
-    for number, count in zip(unique_numbers, shell_counts):
-        if count == 0:
-            if shell < n_slots and angular[shell] < 0:
-                shell += 1
-            continue
-
-        element_shells: list[tuple[int, int]] = []
-        for _ in range(count):
-            angmom = angular[shell]
-            if angmom >= 0:
-                element_shells.append((angmom, shell))
-            shell += 1
-
-        if number > 0:
-            if element_shells:
-                layout.append((number, tuple(element_shells)))
-        elif element_shells:
-            raise ValueError("Padding atomic number zero cannot own shells.")
+    for number, count in zip(
+        _to_int_list(unique), _to_int_list(ushells_per_unique)
+    ):
+        shells = range(shell, shell + count)
+        layout.append((number, tuple((angular[i], i) for i in shells)))
+        shell += count
 
     return tuple(layout)
 

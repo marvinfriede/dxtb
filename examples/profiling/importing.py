@@ -38,15 +38,8 @@ t3 = time.perf_counter()
 
 ############################
 
-import scipy  # noqa
-
-t4 = time.perf_counter()
-
-############################
-
 print("Torch", t1 - t0)
 print("dxtb", t2 - t1)
 print("Param", t3 - t2)
-print("scipy", t4 - t3)
 
-del scipy, torch, GFN1_XTB
+del torch, GFN1_XTB
