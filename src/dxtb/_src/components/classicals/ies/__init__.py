@@ -24,7 +24,6 @@ Electronegativity-equilibration energy.
 from .factory import new_ies
 from .ies import (
     IES,
-    LABEL_IES,
     IESSetup,
     ies_energy,
     setup_ies,
@@ -33,7 +32,6 @@ from .ies import (
 __all__ = [
     "IES",
     "IESSetup",
-    "LABEL_IES",
     "ies_energy",
     "new_ies",
     "setup_ies",

@@ -59,15 +59,11 @@ __all__ = [
     "DispersionD4SCSetup",
     "DispersionD4SC",
     "DispersionD4SCCache",
-    "LABEL_DISPERSIOND4SC",
     "build_d4sc_cache",
     "new_d4sc",
     "setup_d4sc",
 ]
 
-
-LABEL_DISPERSIOND4SC = "DispersionD4SC"
-"""Label for the :class:`.DispersionD4SC` interaction, coinciding with the class name."""
 
 _D4_REF_CACHE: dict[
     tuple[str, float, float, torch.device | None, torch.dtype], D4Reference

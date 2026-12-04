@@ -34,28 +34,11 @@ DEFAULT_BASIS_INT = torch.uint8
 
 # General
 
-STRICT = False
-"""
-Strict mode. Always throws errors if ``True``, instead of making sensible adaptations.
-"""
-
 BATCH_MODE = 0
 """Batch mode for calculation."""
 
-BATCH_MODE_CHOICES = [0, 1, 2]
-"""
-List of possible choices for `BATCH_MODE`:
-
-- 0: No batching
-- 1: Regular batching with padding
-- 2: Batched calculation without padding
-"""
-
 STEP_SIZE = 1e-5
 """Step size for numerical differentiation."""
-
-EINSUM_OPTIMIZE = "greedy"
-"""Optimization algorithm for `einsum`."""
 
 METHOD = labels.GFN1_XTB
 """General method for calculation from the xtb family."""
@@ -118,16 +101,6 @@ INTLEVEL_CHOICES = [0, 1, 2, 3, 4]
 """List of possible choices for `INTLEVEL`."""
 
 
-DP_SHAPE = 3
-"""Number of dimensions of the dipole integral."""
-
-QP_SHAPE = 6
-"""
-Number of dimension of the quadrupole integral.
-Libcint returns 9, which can be reduced to 6 due to symmetry.
-"""
-
-
 # SCF settings
 
 GUESS = labels.GUESS_EEQ
@@ -139,33 +112,11 @@ GUESS_CHOICES = ["eeq", "sad"]
 DAMP = 0.5
 """Damping factor for mixing in SCF iterations."""
 
-DAMP_INIT = 0.1
-"""Initial damping factor for mixing in SCF iterations."""
-
 DAMP_DYNAMIC = False
 """Whether to use dynamic damping in SCF iterations."""
 
 DAMP_DYNAMIC_FACTOR = 0.99
 """Damping factor when norm of error is smaller than threshold."""
-
-DAMP_SOFT_START = True
-"""
-If enabled, then simple mixing will be used for the first ``generations``
-number of steps, otherwise only for the first (in Anderson mixing only).
-"""
-
-DAMP_GENERATIONS = 5
-"""
-Number of generations to use during mixing.
-Defaults to 5 as suggested by Eyert.
-"""
-
-DAMP_DIAGONAL_OFFSET = 0.01
-"""
-Offset added to the equation system's diagonal's to prevent a linear
-dependence during the mixing process. If set to ``None`` then rescaling
-will be disabled.
-"""
 
 MAXITER = 100
 """Maximum number of SCF iterations."""
@@ -185,9 +136,6 @@ LOG_LEVEL = "info"
 LOG_LEVEL_CHOICES = ["critical", "error", "warn", "warning", "info", "debug"]
 """List of possible choices for `LOG_LEVEL`."""
 
-XITORCH_VERBOSITY = False
-"""Verbosity of printout."""
-
 X_ATOL = 1.0e-4
 """
 The absolute tolerance of the norm of the input of the equilibrium function.
@@ -195,11 +143,6 @@ The absolute tolerance of the norm of the input of the equilibrium function.
 
 X_ATOL_MAX = 1.0e-5
 """The absolute tolerance of the max norm (L∞) of the error in the SCF."""
-
-F_ATOL = 1.0e-4
-"""
-The absolute tolerance of the norm of the output of the equilibrium function.
-"""
 
 # Fermi smearing
 
@@ -240,9 +183,6 @@ TORCH_DTYPE_CHOICES = ["float16", "float32", "float64", "double", "sp", "dp"]
 
 TORCH_DEVICE = "cpu"
 """Default device for tensors."""
-
-TORCH_DEVICE_CHOICES = ["cpu", "cuda"]
-"""List of possible choices for `TORCH_DEVICE`."""
 
 PAD = 0
 """Defaults value to indicate padding."""

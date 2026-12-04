@@ -125,21 +125,6 @@ class BaseResult(TensorLike):
         # use custom __getitem__ method to apply unit conversion when defined
         torch.save(self[prop].detach(), filepath)
 
-    def save_all_to_pt(self, filepaths: list[PathLike] | None = None) -> None:
-        """
-        Save all tensor properties to PyTorch ``.pt`` files.
-
-        Parameters
-        ----------
-        filepaths : list[PathLike] | None, optional
-            Paths to save each property to. Defaults to ``None``.
-        """
-        slots = get_all_slots(self)
-        paths = [None] * len(slots) if filepaths is None else filepaths
-        for prop, path in zip(slots, paths):
-            if "unit" not in prop:
-                self.save_prop_to_pt(prop, path)
-
     def __iter__(self) -> Generator[Tensor, None, None]:
         return iter(
             getattr(self, s) for s in get_all_slots(self) if "unit" not in s

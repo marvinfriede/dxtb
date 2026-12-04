@@ -48,14 +48,9 @@ from ..base import Classical
 __all__ = [
     "Halogen",
     "HalogenSetup",
-    "LABEL_HALOGEN",
     "halogen_energy",
     "setup_halogen",
 ]
-
-
-LABEL_HALOGEN = "Halogen"
-"""Label for the :class:`.Halogen` component, coinciding with the class name."""
 
 
 class HalogenSetup(Node):

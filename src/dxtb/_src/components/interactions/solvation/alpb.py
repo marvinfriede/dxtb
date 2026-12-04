@@ -83,7 +83,6 @@ from .born import get_born_radii
 alpha = 0.571412
 """Constant of the analytical linearized Poisson-Boltzmann (ALPB) model."""
 
-DEFAULT_KERNEL = "p16"
 DEFAULT_ALPB = True
 DEFAULT_BORN_SCALE = 1.0
 DEFAULT_BORN_OFFSET = 0.0

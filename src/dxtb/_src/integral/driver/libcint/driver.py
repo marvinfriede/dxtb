@@ -26,6 +26,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import torch
+from tad_mctc import Structure
 from tad_mctc.tree import Node, child, context
 
 from dxtb._src.basis.bas import CGTOExpansion, _to_int_list
@@ -158,7 +159,7 @@ class LibcintIntegralSetup(Node):
     def create_libcint(
         self,
         positions: Tensor,
-    ) -> tuple[libcint.Basis, libcint.Structure]:
+    ) -> tuple[libcint.Basis, Structure]:
         """Construct call-local libcint basis and structure for ``positions``."""
         # pylint: disable=import-outside-toplevel
         from dxtb._src.exlibs import libcint
@@ -194,7 +195,7 @@ class LibcintIntegralSetup(Node):
 
         return (
             libcint.Basis(shells=shells_by_element),
-            libcint.Structure(numbers=self.numbers, positions=positions),
+            Structure(numbers=self.numbers, positions=positions),
         )
 
 

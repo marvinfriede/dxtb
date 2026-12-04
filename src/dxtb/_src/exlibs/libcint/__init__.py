@@ -18,7 +18,6 @@
 
 try:
     from tad_libcint import Basis, Shell, int1e, overlap
-    from tad_mctc.io.structure import Structure
 except ImportError as e:
     raise ImportError(
         f"Failed to import required modules. {e}. tad-libcint provides a "
@@ -26,4 +25,4 @@ except ImportError as e:
         "evaluation. It can be installed via 'pip install tad-libcint'."
     ) from e
 
-__all__ = ["Basis", "Shell", "Structure", "int1e", "overlap"]
+__all__ = ["Basis", "Shell", "int1e", "overlap"]

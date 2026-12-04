@@ -39,7 +39,6 @@ from dxtb._src.typing import Any, CountingFunction, Tensor, override
 from .base import Dispersion
 
 __all__ = [
-    "LABEL_DISPERSIOND3",
     "DispersionD3",
     "DispersionD3Setup",
     "dispersion_d3_energy",
@@ -50,10 +49,6 @@ __all__ = [
 # (40 bohr for the coordination number, 60/40 bohr for two-/three-body).
 _DXTB_D3_CN_CUTOFF = 25.0
 _DXTB_D3_DISPERSION_CUTOFF = 50.0
-
-
-LABEL_DISPERSIOND3 = "DispersionD3"
-"""Label for the :class:`.DispersionD3` component, coinciding with the class name."""
 
 
 class DispersionD3Setup(Node):

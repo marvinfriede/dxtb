@@ -30,7 +30,6 @@ from tad_mctc.typing.pytorch import (
     Molecule,
     Tensor,
     TensorLike,
-    get_default_device,
     get_default_dtype,
 )
 
@@ -40,6 +39,5 @@ __all__ = [
     "Molecule",
     "Tensor",
     "TensorLike",
-    "get_default_device",
     "get_default_dtype",
 ]

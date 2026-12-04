@@ -23,6 +23,7 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
+from tad_mctc import Structure
 from tad_mctc.tree import Node, stack
 from torch.utils._pytree import tree_flatten, tree_unflatten
 
@@ -105,7 +106,7 @@ def _raw_libcint_from_basis(
     active = numbers > 0
     return (
         libcint.Basis(shells=shells_by_element),
-        libcint.Structure(
+        Structure(
             numbers=numbers[active].cpu(),
             positions=positions[active].to(device=torch.device("cpu")),
         ),

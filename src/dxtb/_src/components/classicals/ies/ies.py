@@ -50,14 +50,9 @@ from ..base import Classical
 __all__ = [
     "IES",
     "IESSetup",
-    "LABEL_IES",
     "ies_energy",
     "setup_ies",
 ]
-
-
-LABEL_IES = "IES"
-"""Label for the :class:`.IES` component, coinciding with the class name."""
 
 
 class IESSetup(Node):

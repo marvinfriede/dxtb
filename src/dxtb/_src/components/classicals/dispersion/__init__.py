@@ -19,7 +19,6 @@ Dispersion models in the extended tight-binding Method.
 """
 
 from .d3 import (
-    LABEL_DISPERSIOND3,
     DispersionD3,
     DispersionD3Setup,
     dispersion_d3_energy,

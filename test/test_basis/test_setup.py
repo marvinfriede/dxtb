@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import pytest
 import torch
+from tad_mctc import Structure
 
 from dxtb import IndexHelper
 from dxtb._src.exlibs import libcint
@@ -64,7 +65,7 @@ def test_single(dtype: torch.dtype, name: str):
         positions
     )
     assert isinstance(libcint_basis, libcint.Basis)
-    assert isinstance(structure, libcint.Structure)
+    assert isinstance(structure, Structure)
     assert torch.equal(structure.numbers, numbers.cpu())
     assert torch.equal(structure.positions, positions.cpu())
 

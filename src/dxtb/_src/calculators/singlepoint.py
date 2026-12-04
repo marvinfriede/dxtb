@@ -25,7 +25,7 @@ from dxtb import labels
 from dxtb._src import scf
 from dxtb._src.calculators.model import System
 from dxtb._src.calculators.result import Result
-from dxtb._src.components.custom import validate_custom_cache
+from dxtb._src.components.base import validate_custom_cache
 from dxtb._src.components.interactions.field.efield import (
     LABEL_EFIELD,
     ElectricField,

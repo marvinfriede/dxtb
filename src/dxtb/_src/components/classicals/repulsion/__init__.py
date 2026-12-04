@@ -58,7 +58,6 @@ Example
 
 from .factory import new_repulsion
 from .rep import (
-    LABEL_REPULSION,
     Repulsion,
     RepulsionSetup,
     repulsion_energy,
@@ -66,7 +65,6 @@ from .rep import (
 )
 
 __all__ = [
-    "LABEL_REPULSION",
     "new_repulsion",
     "Repulsion",
     "RepulsionSetup",

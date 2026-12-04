@@ -79,16 +79,11 @@ from .average import AveragingFunction, averaging_function, harmonic_average
 __all__ = [
     "ES2",
     "ES2Setup",
-    "LABEL_ES2",
     "build_es2_cache",
     "build_es2_coulomb",
     "new_es2",
     "setup_es2",
 ]
-
-
-LABEL_ES2 = "ES2"
-"""Label for the 'ES2' interaction, coinciding with the class name."""
 
 
 @dataclass(frozen=True, eq=False)

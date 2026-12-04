@@ -29,8 +29,8 @@ from tad_mctc.tree import Node, child, context
 from dxtb import IndexHelper, OutputHandler, labels
 from dxtb._src import xtb as _xtb
 from dxtb._src.components import classicals as _cls
+from dxtb._src.components.base import validate_custom_cache
 from dxtb._src.components.classicals import Classical, ClassicalList
-from dxtb._src.components.custom import validate_custom_cache
 from dxtb._src.components.interactions import (
     Interaction,
     InteractionList,

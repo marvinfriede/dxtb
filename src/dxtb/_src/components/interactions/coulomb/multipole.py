@@ -48,15 +48,11 @@ from ..base import Interaction, InteractionCache
 __all__ = [
     "AES2",
     "AES2Setup",
-    "LABEL_AES2",
     "build_aes2_cache",
     "new_aes2",
     "setup_aes2",
 ]
 
-
-LABEL_AES2 = "AES2"
-"""Label for the 'AES2' interaction, coinciding with the class name."""
 
 _QUAD_SCALE = (1.0, 2.0, 1.0, 2.0, 2.0, 1.0)
 _QUAD_SCALE_CACHE: dict[tuple[torch.dtype, torch.device], Tensor] = {}

@@ -75,10 +75,6 @@ class GetPropertiesMixin(ABC):
     implemented_properties: list[str]
     """Names of implemented methods of the Calculator."""
 
-    def get_implemented_properties(self) -> list[str]:
-        """Return sorted list of implemented property names."""
-        return sorted(self.implemented_properties)
-
     @abstractmethod
     def get_property(
         self,

@@ -21,25 +21,10 @@ Exceptions: Miscellaneous
 Custom warnings.
 """
 
-__all__ = ["GeneralWarning", "ParameterWarning", "ToleranceWarning"]
-
-
-class GeneralWarning(Warning):
-    """
-    General warning for non-specific issues.
-    """
+__all__ = ["ParameterWarning"]
 
 
 class ParameterWarning(UserWarning):
     """
     Warning for when a parameter is not set.
-    """
-
-
-class ToleranceWarning(UserWarning):
-    """
-    Warning for unreasonable tolerances.
-
-    Extremely tight tolerances can make iterative solver progress smaller
-    than the working precision, so the requested accuracy may not be reached.
     """

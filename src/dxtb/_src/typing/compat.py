@@ -33,9 +33,6 @@ from tad_mctc.typing.compat import (
     Self,
     Sequence,
     Size,
-    Sliceable,
-    TensorOrTensors,
-    TypeAlias,
     TypeGuard,
     override,
 )
@@ -49,15 +46,11 @@ __all__ = [
     "Generator",
     "PathLike",
     "Scatter",
-    "ScatterOrGather",
     "Self",
     "Sequence",
     "Size",
-    "Sliceable",
     "Slicer",
     "Tensor",
-    "TensorOrTensors",
-    "TypeAlias",
     "TypeGuard",
     "override",
 ]
@@ -67,5 +60,4 @@ __all__ = [
 Gather = Callable[[Tensor, int, Tensor], Tensor]
 Scatter = Callable[[Tensor, int, Tensor, str], Tensor]
 
-ScatterOrGather = Gather | Scatter
 Slicer = list[slice] | tuple[slice] | tuple[type(...)]

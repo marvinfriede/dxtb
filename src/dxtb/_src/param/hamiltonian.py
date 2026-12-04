@@ -34,27 +34,6 @@ from pydantic import BaseModel
 __all__ = ["PHamiltonian", "PHamiltonianXTB"]
 
 
-class ShellScaling(BaseModel):
-    """
-    Shell-dependent scaling factor for the off-site blocks
-    """
-
-    ss: float
-    """Scaling factor for two s-shells."""
-
-    pp: float
-    """Scaling factor for two p-shells."""
-
-    dd: float
-    """Scaling factor for two d-shells."""
-
-    sd: float
-    """Scaling factor for an s- and a d-shell."""
-
-    pd: float
-    """Scaling factor for a p- and a d-shell."""
-
-
 class PHamiltonianXTB(BaseModel):
     """
     Global parameters for the formation of the core Hamiltonian from the

@@ -48,11 +48,11 @@ from tad_mctc.batch import pack
 from tad_mctc.math import einsum
 from tad_mctc.tree import Node, child, context
 
-from dxtb._src.typing import Any, Tensor, override
+from dxtb._src.typing import Any, Tensor
 
 from ..param import Param, ParamModule
 from ..param.element import get_elem_angular
-from ..utils import t2int, wrap_gather, wrap_scatter_reduce
+from ..utils import wrap_gather, wrap_scatter_reduce
 from ..utils.tensors import disable_functorch, unwrap_functorch_tensor
 
 __all__ = ["IndexHelper"]
@@ -1087,44 +1087,6 @@ class IndexHelper(Node):
             extra=extra,
         )
 
-    def spread_ushell_to_orbital_cart(
-        self, x: Tensor, dim: int | tuple[int, int] = -1, extra: bool = False
-    ) -> Tensor:
-        """
-        Spread unique shell tensor to orbital-resolved tensor.
-
-        Parameters
-        ----------
-        x : Tensor
-            Unique shell tensor.
-        dim : int | (int, int)
-            Dimension to spread over, defaults to -1.
-        extra : bool
-             Tensor to reduce contains a extra dimension of arbitrary size.
-             Defaults to ``False``.
-
-        Returns
-        -------
-        Tensor
-            Orbital-resolved tensor.
-        """
-
-        return self.spread_shell_to_orbital_cart(
-            self.spread_ushell_to_shell(x, dim=dim, extra=extra),
-            dim=dim,
-            extra=extra,
-        )
-
-    @property
-    def orbitals_to_atom(self) -> Tensor:
-        fast = self._fast_idx_1d("orb_to_at")
-        if fast is not None:
-            return fast
-        return self._orbitals_to_atom()
-
-    def _orbitals_to_atom(self) -> Tensor:
-        return self.spread_shell_to_orbital(self.shells_to_atom)
-
     @property
     def orbitals_per_shell_cart(self) -> Tensor:
         return self._orbitals_per_shell_cart()
@@ -1163,75 +1125,6 @@ class IndexHelper(Node):
             orbitals_to_shell = _fill(orbital_index, orbitals_per_shell)
 
         return orbitals_to_shell
-
-    @property
-    def orbitals_to_atom_cart(self) -> Tensor:
-        return self._orbitals_to_atom_cart()
-
-    def _orbitals_to_atom_cart(self) -> Tensor:
-        return self.spread_shell_to_orbital_cart(self.shells_to_atom)
-
-    def get_shell_indices(self, atom_idx: int) -> Tensor:
-        """
-        Get shell indices belong to given atom.
-
-        Parameters
-        ----------
-        atom_idx : int
-            Index of given atom.
-
-        Returns
-        -------
-        Tensor
-            Index list of shells belonging to given atom.
-        """
-        return (self.shells_to_atom == atom_idx).nonzero(as_tuple=True)[0]
-
-    def get_orbital_indices(self, shell_idx: int) -> Tensor:
-        """
-        Get orbital indices belong to given shell.
-
-        Parameters
-        ----------
-        shell_idx : int
-            Index of given shell.
-
-        Returns
-        -------
-        Tensor
-            Index list of orbitals belonging to given shell.
-        """
-        return (self.orbitals_to_shell == shell_idx).nonzero(as_tuple=True)[0]
-
-    def orbital_atom_mapping(self, idx: int) -> Tensor:
-        """
-        Mapping of atom index to orbital index, i.e., return indices of orbitals
-        belonging to given atom. The orbital order is given by
-        :attr:`orbitals_to_shell`.
-
-        Parameters
-        ----------
-        idx : int
-            Index of target atom.
-
-        Returns
-        -------
-        Tensor
-            1d-Tensor containing the indices of the orbitals.
-        """
-        # FIXME: batched mode
-        if self.batch_mode > 0:
-            raise NotImplementedError(
-                "Currently, `orbital_atom_mapping` only supports a single sample."
-            )
-
-        return torch.tensor(
-            [
-                oidx
-                for sidx in self.get_shell_indices(idx)
-                for oidx in self.get_orbital_indices(t2int(sidx)).tolist()
-            ]
-        )
 
     @property
     def orbitals_per_atom(self) -> Tensor:
@@ -1282,10 +1175,6 @@ class IndexHelper(Node):
     def nao(self) -> int:
         return int(self.orbitals_per_shell.sum(-1).max())
 
-    @property
-    def nbatch(self) -> int | None:
-        return self.atom_to_unique.ndim if self.batch_mode > 0 else None
-
     def __str__(self) -> str:  # pragma: no cover
         return (
             f"IndexHelper(\n"
@@ -1309,87 +1198,3 @@ class IndexHelper(Node):
 
     def __repr__(self) -> str:  # pragma: no cover
         return str(self)
-
-
-class IndexHelperGFN1(IndexHelper):
-    """
-    Index helper for GFN1 basis set.
-    """
-
-    @override
-    @classmethod
-    def from_numbers(
-        cls,
-        numbers: Tensor,
-        batch_mode: int | None = None,
-    ) -> IndexHelper:
-        """
-        Construct an index helper instance from atomic numbers and their
-        angular momenta. The latter are collected from the GFN1 parametrization.
-
-        Parameters
-        ----------
-        numbers : Tensor
-            Atomic numbers for all atoms in the Structure (shape: ``(..., nat)``).
-        batch_mode : int
-            Batch layout of the atomic numbers:
-
-            - 0: one Structure (no Batch)
-            - 1: Padded batch
-            - 2: Conformer batch
-
-        Returns
-        -------
-        IndexHelper
-            Instance of index helper for given basis set.
-        """
-        # pylint: disable=import-outside-toplevel
-        from dxtb import GFN1_XTB
-
-        return super().from_numbers(
-            numbers,
-            GFN1_XTB,
-            batch_mode=batch_mode,
-        )
-
-
-class IndexHelperGFN2(IndexHelper):
-    """
-    Index helper for GFN2 basis set.
-    """
-
-    @override
-    @classmethod
-    def from_numbers(
-        cls,
-        numbers: Tensor,
-        batch_mode: int | None = None,
-    ) -> IndexHelper:
-        """
-        Construct an index helper instance from atomic numbers and their
-        angular momenta. The latter are collected from the GFN1 parametrization.
-
-        Parameters
-        ----------
-        numbers : Tensor
-            Atomic numbers for all atoms in the Structure (shape: ``(..., nat)``).
-        batch_mode : int
-            Batch layout of the atomic numbers:
-
-            - 0: one Structure (no Batch)
-            - 1: Padded batch
-            - 2: Conformer batch
-
-        Returns
-        -------
-        IndexHelper
-            Instance of index helper for given basis set.
-        """
-        # pylint: disable=import-outside-toplevel
-        from dxtb import GFN2_XTB
-
-        return super().from_numbers(
-            numbers,
-            GFN2_XTB,
-            batch_mode=batch_mode,
-        )

@@ -265,32 +265,6 @@ class _OutputHandler:
 
     #######################################
 
-    def write_row(
-        self, table_name: str, key: str, row: list[Any]
-    ) -> None:  # pragma: no cover
-        """
-        Write a single row of data to a specified table in both console and JSON output.
-
-        Parameters
-        ----------
-        table_name : str
-            The name of the table to which the row belongs.
-        row : List[Any]
-            A single row of data to be written.
-        iter_number : int
-            The iteration number or row identifier.
-        """
-        self.console_logger.info("   ".join([key] + row))
-
-        if table_name not in self.json_data:
-            self.json_data[table_name] = {}
-        self.json_data[table_name][key.strip()] = row
-
-        # Update JSON file with the new row
-        self.json_output({})
-
-    #######################################
-
     def warn(self, msg: str, warning_type: type[Warning] = UserWarning) -> None:
         """
         Add a warning message to the list of warnings.

@@ -22,12 +22,10 @@ This module contains all used built-in type annotations.
 """
 
 from typing import (
-    IO,
     TYPE_CHECKING,
     Any,
     Generic,
     Iterable,
-    Iterator,
     Literal,
     Mapping,
     NoReturn,
@@ -42,12 +40,10 @@ from typing import (
 )
 
 __all__ = [
-    "IO",
     "TYPE_CHECKING",
     "Any",
     "Generic",
     "Iterable",
-    "Iterator",
     "Literal",
     "Mapping",
     "NoReturn",

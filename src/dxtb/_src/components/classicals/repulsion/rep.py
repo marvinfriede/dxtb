@@ -74,16 +74,11 @@ from dxtb._src.typing import Tensor, override
 from ..base import Classical
 
 __all__ = [
-    "LABEL_REPULSION",
     "Repulsion",
     "RepulsionSetup",
     "repulsion_energy",
     "setup_repulsion",
 ]
-
-
-LABEL_REPULSION = "Repulsion"
-"""Label for the :class:`.Repulsion` component, coinciding with the class name."""
 
 
 class RepulsionSetup(Node):

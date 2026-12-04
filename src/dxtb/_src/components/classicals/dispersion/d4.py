@@ -45,15 +45,11 @@ from tad_dftd import D4Model, Damping, defaults
 from .base import Dispersion
 
 __all__ = [
-    "LABEL_DISPERSIOND4",
     "DispersionD4",
     "DispersionD4Setup",
     "dispersion_d4_energy",
     "setup_dispersion_d4",
 ]
-
-LABEL_DISPERSIOND4 = "DispersionD4"
-"""Label for the :class:`.DispersionD4` component, coinciding with the class name."""
 
 
 class DispersionD4Setup(Node):

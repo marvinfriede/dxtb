@@ -65,15 +65,10 @@ from ..base import Interaction, InteractionCache
 __all__ = [
     "ES3",
     "ES3Setup",
-    "LABEL_ES3",
     "build_es3_cache",
     "new_es3",
     "setup_es3",
 ]
-
-
-LABEL_ES3 = "ES3"
-"""Label for the :class:`.ES3` interaction, coinciding with the class name."""
 
 
 class ES3Setup(Node):
