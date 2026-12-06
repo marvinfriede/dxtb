@@ -14,15 +14,20 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Lazy import boundary for tad-libcint's public integral API."""
+"""
+Integral Driver: Libcint Availability
+=====================================
+
+Whether the optional ``tad-libcint`` package (``pip install dxtb[libcint]``)
+is installed. This module is separate from the driver so that importing
+``dxtb`` does not import ``tad_libcint``.
+"""
 
 try:
-    from tad_libcint import Basis, Shell, int1e, overlap
-except ImportError as e:
-    raise ImportError(
-        f"Failed to import required modules. {e}. tad-libcint provides a "
-        "Python interface to the 'libcint' library for fast integral "
-        "evaluation. It can be installed via 'pip install tad-libcint'."
-    ) from e
+    import tad_libcint  # noqa: F401  # pylint: disable=unused-import
 
-__all__ = ["Basis", "Shell", "int1e", "overlap"]
+    has_libcint = True
+except ImportError:
+    has_libcint = False
+
+__all__ = ["has_libcint"]

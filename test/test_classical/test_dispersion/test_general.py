@@ -22,9 +22,10 @@ from __future__ import annotations
 
 import pytest
 import torch
+from tad_mctc.exceptions import DeviceError
 
 from dxtb import GFN1_XTB, GFN2_XTB, ParamModule
-from dxtb._src.typing.exceptions import DeviceError, ParameterWarning
+from dxtb._src.exceptions import ParameterWarning
 from dxtb.components.dispersion import new_d4sc, new_dispersion
 
 from ...conftest import DEVICE

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import torch
+from tad_mctc.typing import Tensor
 
 from dxtb._src.calculators.config.scf import ConfigSCF
 from dxtb._src.scf.anderson import (
@@ -20,7 +21,6 @@ from dxtb._src.scf.solver import (
     setup_solver_settings,
     solve_scf_problem,
 )
-from dxtb._src.typing import Tensor
 
 
 @dataclass(frozen=True)

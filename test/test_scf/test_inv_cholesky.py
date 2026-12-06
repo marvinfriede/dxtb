@@ -26,11 +26,11 @@ import pytest
 import torch
 from tad_mctc import Structure
 from tad_mctc.convert import symbol_to_number
+from tad_mctc.typing import DD
 
 from dxtb import GFN1_XTB, Calculator
 from dxtb._src.integral.wrappers import overlap
 from dxtb._src.scf import data as scf_data
-from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
 from .samples import samples

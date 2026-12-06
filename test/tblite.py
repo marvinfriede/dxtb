@@ -71,9 +71,8 @@ from typing import Any, Literal
 import numpy as np
 import torch
 from tad_mctc.io.structure import Structure as MctcStructure
+from tad_mctc.typing import Tensor
 from tad_mctc.units.energy import KELVIN2AU
-
-from dxtb._src.typing import Tensor
 
 __all__ = [
     "Options",

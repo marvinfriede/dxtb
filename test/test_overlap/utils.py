@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import torch
 from tad_mctc.batch import deflate, pack
+from tad_mctc.typing import DD, Tensor
 
 from dxtb import IndexHelper
 from dxtb._src.integral.driver.pytorch import (
@@ -30,7 +31,6 @@ from dxtb._src.integral.driver.pytorch import (
     setup_integrals,
 )
 from dxtb._src.param import Param, ParamModule
-from dxtb._src.typing import DD, Tensor
 
 from ..utils import make_basis, pytorch_setup
 

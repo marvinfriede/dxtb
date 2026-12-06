@@ -133,6 +133,18 @@ Run broad validation there.
 
 For low-level PyTorch/core changes, run the affected focused suite across all five environments.
 
+### tad-mctc: latest main, editable install
+
+During development, dxtb (including the vendored `tad_dftd`) needs the latest `tad-mctc` main, not the release pinned in `setup.cfg`.
+For example, `tad_dftd` imports `tad_mctc.neighbor.triangles`, which no release contains yet.
+Install the local `tad-mctc` checkout editable in each test environment, so changes needed in `tad-mctc` can be made and tested together with dxtb:
+
+```bash
+<env>/bin/python -m pip install -e <path-to-tad-mctc-checkout>
+```
+
+The `tad-mctc==0.11.3` pin is outdated until the next `tad-mctc` release.
+
 ## Package workflow
 
 For each major package:

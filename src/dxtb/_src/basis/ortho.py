@@ -27,8 +27,7 @@ from __future__ import annotations
 import math
 
 import torch
-
-from dxtb._src.typing import Tensor
+from tad_mctc.typing import Tensor
 
 __all__ = ["orthogonalize", "gaussian_integral"]
 

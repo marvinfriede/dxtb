@@ -18,117 +18,108 @@
 Components: List
 ================
 
-Base class for all collections (lists) of tight-binding components.
+Base class for all collections (lists) of tight-binding components and for
+the caches that the lists build for their components.
+
+Lists and caches are immutable :class:`~tad_mctc.tree.Node` objects, so a
+:class:`~dxtb.calculators.System` holding them is a pytree that ``vmap``,
+``stack`` and ``.to`` traverse.
 """
 
 from __future__ import annotations
 
-import copy
-from abc import ABC, abstractmethod
+from collections.abc import Iterator
+from typing import Any, ClassVar, Generic, TypeVar
 
-import torch
-
-from dxtb._src.typing import Any, Generic, Self, Tensor, TypeVar
+from tad_mctc.tree import Node, child
 
 from .base import Component
 
 __all__ = ["ComponentList", "ComponentListCache"]
 
 
-class ComponentListCacheABC(ABC, dict):
-    """
-    List of component caches.
-
-    Note
-    ----
-    The cache class inherits from `dict`.
-    """
+C = TypeVar("C", bound=Component)
 
 
-class ComponentListCache(ComponentListCacheABC):
+class ComponentListCache(Node):
     """
-    List of restart data for individual components.
+    Restart data of the components of a list, keyed by component label.
+
+    A component without restart data (``None``) has no entry; :meth:`get`
+    returns ``None`` for it.
     """
+
+    caches: dict[str, Any] = child(default_factory=dict)
+    """Restart data of each component, keyed by the component label."""
+
+    def __getitem__(self, label: str) -> Any:
+        return self.caches[label]
+
+    def __contains__(self, label: object) -> bool:
+        return label in self.caches
+
+    def get(self, label: str) -> Any:
+        """
+        Get the restart data of a component.
+
+        Parameters
+        ----------
+        label : str
+            Label of the component.
+
+        Returns
+        -------
+        Any
+            Restart data, or ``None`` if the component has none.
+        """
+        return self.caches.get(label)
 
     def __str__(self) -> str:  # pragma: no cover
-        return f"{self.__class__.__name__}({list(self.keys())})"
+        return f"{self.__class__.__name__}({list(self.caches)})"
 
     def __repr__(self) -> str:  # pragma: no cover
         return str(self)
 
 
-################################################################################
-
-
-class ComponentListABC(ABC):
-    """
-    Abstract base class for component lists.
-    """
-
-    @abstractmethod
-    def get_energy(self, *args: Any, **kwargs: Any) -> Tensor:
-        """
-        Compute the energy for a list of components.
-        """
-
-    @abstractmethod
-    def get_cache(self, *args: Any, **kwargs: Any) -> ComponentListCacheABC:
-        """
-        Create restart data for all components.
-        """
-
-
-C = TypeVar("C", bound=Component)
-
-
-class ComponentList(ComponentListABC, Generic[C]):
+class ComponentList(Node, Generic[C]):
     """
     List of tight-binding components.
 
-    A plain container: the components themselves are immutable
-    :class:`~tad_mctc.tree.Node` objects, and :meth:`to`/:meth:`type` return
-    a new list of converted components.
+    ``None`` entries are skipped and repeated objects are kept once, in input
+    order.
+
+    Raises
+    ------
+    TypeError
+        A component does not inherit from :attr:`component_type`.
+    ValueError
+        Distinct components share a label.
     """
 
-    components: list[C]
-    """List of tight-binding component instances."""
+    components: tuple[C, ...] = child(default=())
+    """Tight-binding component instances in evaluation order."""
 
-    component_type: type[Component] = Component
+    component_type: ClassVar[type[Component]] = Component
     """Class every component of the list must inherit from."""
 
-    __slots__ = ("components",)
+    def _normalize(self) -> dict[str, Any]:
+        # Repeated objects are kept once; `None` entries are skipped.
+        return {
+            "components": tuple(
+                dict.fromkeys(c for c in self.components if c is not None)
+            )
+        }
 
-    def __init__(self, *components: C | None) -> None:
-        """
-        Instantiate a collection of tight-binding components.
-
-        Parameters
-        ----------
-        components : C | None
-            Components; ``None`` entries are skipped and repeated objects are
-            kept once, in input order.
-
-        Raises
-        ------
-        TypeError
-            A component does not inherit from :attr:`component_type`.
-        ValueError
-            Distinct components share a label.
-        """
+    def _validate(self) -> None:
+        super()._validate()
         name = self.component_type.__name__
-        for c in components:
-            if c is not None and not isinstance(c, self.component_type):
+        seen: set[str] = set()
+        for c in self.components:
+            if not isinstance(c, self.component_type):
                 raise TypeError(
                     f"{name} components must inherit from {name}; got "
                     f"{type(c).__module__}.{type(c).__qualname__}."
                 )
-
-        self.components = list(
-            dict.fromkeys(c for c in components if c is not None)
-        )
-
-        seen: set[str] = set()
-        for c in self.components:
             if c.label in seen:
                 raise ValueError(
                     f"Distinct {name} components share the label '{c.label}'."
@@ -137,12 +128,12 @@ class ComponentList(ComponentListABC, Generic[C]):
 
     @property
     def labels(self) -> list[str]:
-        """Alphabetically sorted list of all components labels."""
-        return sorted([component.label for component in self.components])
+        """Alphabetically sorted list of all component labels."""
+        return sorted(c.label for c in self.components)
 
     def get_interaction(self, name: str) -> C:
         """
-        Obtain an component from the list of components by its label.
+        Obtain a component from the list by its label.
 
         Parameters
         ----------
@@ -164,24 +155,11 @@ class ComponentList(ComponentListABC, Generic[C]):
                 return component
         raise ValueError(f"The component named '{name}' is not in the list.")
 
-    def to(
-        self,
-        device: torch.device | None = None,
-        dtype: torch.dtype | None = None,
-    ) -> Self:
-        """Return a new list with all components converted."""
-        new = copy.copy(self)
-        new.components = [
-            c.to(device=device, dtype=dtype) for c in self.components
-        ]
-        return new
-
-    def type(self, dtype: torch.dtype) -> Self:
-        """Return a new list with all components converted to ``dtype``."""
-        return self.to(dtype=dtype)
-
     def __len__(self) -> int:
         return len(self.components)
+
+    def __iter__(self) -> Iterator[C]:
+        return iter(self.components)
 
     def __str__(self) -> str:  # pragma: no cover
         return f"{self.__class__.__name__}({self.labels})"

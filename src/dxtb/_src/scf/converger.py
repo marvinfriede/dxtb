@@ -21,7 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar, Protocol, runtime_checkable
 
-from dxtb._src.typing import Tensor
+from tad_mctc.typing import Tensor
 
 from .data import SCFStep
 from .problem import SCFProblem

@@ -25,16 +25,13 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 from tad_mctc import storch
+from tad_mctc.typing import Tensor
 from torch.utils import _pytree as pytree
 
 from dxtb import IndexHelper, OutputHandler
 from dxtb._src.components.interactions import Charges, Potential
+from dxtb._src.exceptions import SCFConvergenceError, SCFConvergenceWarning
 from dxtb._src.integral.container import IntegralMatrices
-from dxtb._src.typing import Tensor
-from dxtb._src.typing.exceptions import (
-    SCFConvergenceError,
-    SCFConvergenceWarning,
-)
 from dxtb._src.utils.tensors import (
     disable_functorch,
     inputs_track_derivatives,

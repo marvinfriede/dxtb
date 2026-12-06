@@ -24,12 +24,13 @@ polarizability derivative.
 
 from __future__ import annotations
 
+from typing import Any, Literal, NoReturn
+
 import torch
 from tad_mctc import storch
 from tad_mctc.math import einsum
+from tad_mctc.typing import Tensor
 from tad_mctc.units import AU2AA4AMU
-
-from dxtb._src.typing import Any, Literal, NoReturn, Tensor
 
 from .result import BaseResult
 
@@ -53,8 +54,6 @@ class RamanResult(BaseResult):
         freqs: Tensor,
         ints: Tensor,
         depol: Tensor,
-        device: torch.device | None = None,
-        dtype: torch.dtype | None = None,
     ) -> None:
         """
         Initialize the Raman result.
@@ -67,18 +66,8 @@ class RamanResult(BaseResult):
             Raman intensities (activities) in atomic units.
         depol : Tensor
             Depolarization ratio (unitless).
-        device : torch.device | None, optional
-            Device of the tensors. If ``None``, the device of ``freqs`` is used.
-            Defaults to ``None``.
-        dtype : torch.dtype | None, optional
-            Data type of the tensors. If ``None``, the data type of ``freqs`` is
-            used. Defaults to ``None``.
         """
-        super().__init__(
-            freqs=freqs,
-            device=freqs.device if device is None else device,
-            dtype=freqs.dtype if dtype is None else dtype,
-        )
+        super().__init__(freqs)
         self._ints = ints
         self._ints_unit = "a.u."
         self._depol = depol

@@ -34,8 +34,7 @@ from typing import ClassVar
 
 import torch
 from tad_mctc.tree import Node, child
-
-from dxtb._src.typing import Self, Tensor
+from tad_mctc.typing import Self, Tensor
 
 __all__ = ["Charges", "MultipoleLayout", "Potential"]
 

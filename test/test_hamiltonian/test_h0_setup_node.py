@@ -219,7 +219,7 @@ def test_calculator_type_and_model_setup_single_h0_setup(
         return original(*args, **kwargs)
 
     monkeypatch.setattr(xtb_module, "setup_h0", counted)
-    single = calc.model.setup(numbers, dd=calc.dd)
+    single = calc.model.setup(numbers).to(**calc.dd)
     assert len(calls) == 1
     assert type(single.h0_setup) is H0Setup
     single.singlepoint(samples["H2"]["positions"].to(dtype=torch.float64))

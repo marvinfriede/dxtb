@@ -31,7 +31,9 @@ Example
 
 from __future__ import annotations
 
-from dxtb._src.typing import Any, PathLike
+from typing import Any
+
+from tad_mctc.typing import PathLike
 
 __all__ = ["LazyLoaderParam"]
 

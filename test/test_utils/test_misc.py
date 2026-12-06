@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import pytest
 
-from dxtb._src.typing.exceptions import SCFConvergenceError
+from dxtb._src.exceptions import SCFConvergenceError
 from dxtb._src.utils import (
     is_float,
     is_float_list,

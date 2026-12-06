@@ -22,10 +22,10 @@ from __future__ import annotations
 
 import pytest
 import torch
+from tad_mctc.typing import DD
 
 from dxtb._src.basis.ortho import gaussian_integral, orthogonalize
 from dxtb._src.basis.slater import slater_to_gauss
-from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
 from ..utils import overlap_1d

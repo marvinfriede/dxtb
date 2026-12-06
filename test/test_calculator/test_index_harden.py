@@ -21,13 +21,13 @@ from __future__ import annotations
 import pytest
 import torch
 from tad_mctc.exceptions import StructureError
+from tad_mctc.typing import Tensor
 
 from dxtb import GFN2_XTB, labels
 from dxtb._src.calculators.model import Model, System
 from dxtb._src.calculators.singlepoint import build_integral_matrices
 from dxtb._src.integral.driver.pytorch import build_overlap, evaluate_moments
 from dxtb._src.param import ParamModule
-from dxtb._src.typing import Tensor
 from dxtb.config import Config
 
 from ..utils import setup_with_parameter

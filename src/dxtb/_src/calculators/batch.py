@@ -25,11 +25,11 @@ from typing import Any, Protocol, TypeVar
 
 import torch
 import torch.nn.functional as F
+from tad_mctc.typing import DD, Tensor
 
 from dxtb._src.calculators.model import Model, System
 from dxtb._src.calculators.singlepoint import Scalar
 from dxtb._src.constants import defaults
-from dxtb._src.typing import DD, Tensor
 
 __all__ = [
     "BatchRunner",
@@ -40,6 +40,12 @@ __all__ = [
 ]
 
 _T = TypeVar("_T")
+
+
+def _setup(model: Model, numbers: Tensor, dd: DD | None) -> System:
+    """Set up ``numbers`` with ``model`` and convert the System to ``dd``."""
+    system = model.setup(numbers)
+    return system if dd is None else system.to(**dd)
 
 
 def _map_unique(
@@ -169,7 +175,7 @@ class SingleSystem:
         return SingleSystem(self.system.to(device=device, dtype=dtype))
 
     def rebuild(self, model: Model, dd: DD) -> SingleSystem:
-        return SingleSystem(model.setup(self.system.numbers, dd=dd))
+        return SingleSystem(_setup(model, self.system.numbers, dd))
 
 
 @dataclass(frozen=True)
@@ -195,12 +201,14 @@ class PaddedBatch:
     ) -> _T:
         if not isinstance(positions, Tensor):
             raise TypeError("positions must be a torch.Tensor.")
+
         nb = self.nb
         if positions.shape != (nb, self.max_nat, 3):
             raise ValueError(
                 f"positions shape {tuple(positions.shape)} != expected "
                 f"{(nb, self.max_nat, 3)}."
             )
+
         args = (
             _batch_arg("charge", chrg, nb),
             _batch_arg("spin", spin, nb),
@@ -236,7 +244,7 @@ class PaddedBatch:
 
     def rebuild(self, model: Model, dd: DD) -> PaddedBatch:
         def setup(s: System) -> System:
-            return model.setup(s.numbers, dd=dd)
+            return _setup(model, s.numbers, dd)
 
         return PaddedBatch(
             _map_unique(self.systems, setup),
@@ -256,22 +264,26 @@ def make_runner(
     """Validate ``numbers`` and construct the matching :class:`BatchRunner`."""
     if not isinstance(numbers, Tensor):
         raise TypeError("Atomic numbers must be a torch.Tensor.")
+
     if numbers.ndim == 1:
         if batch_mode not in (None, 0):
             raise ValueError(
                 f"1D atomic numbers require batch_mode 0 or None, got {batch_mode!r}."
             )
-        sys = model.setup(numbers, dd=dd)
+        sys = _setup(model, numbers, dd)
         return sys.numbers, SingleSystem(sys)
+
     if numbers.ndim != 2 or numbers.numel() == 0:
         raise ValueError(
             f"Atomic numbers must be non-empty 1D or 2D, got {tuple(numbers.shape)}."
         )
+
     mode = 1 if batch_mode is None else batch_mode
     if mode not in (1, 2):
         raise ValueError(
             f"2D atomic numbers require batch_mode 1 or 2, got {batch_mode!r}."
         )
+
     if numbers.device.type == "meta":
         raise ValueError("Batched atomic numbers must be concrete tensors.")
 
@@ -284,10 +296,12 @@ def make_runner(
             raise ValueError(
                 f"Batch entry {idx} contains only padding (Z == 0)."
             )
+
         if 0 in row[:ni]:
             raise ValueError(
                 f"Batch entry {idx} has interior Z == 0 padding; must be right-padded."
             )
+
         if mode == 2 and (ni != max_nat or row != rows[0]):
             raise ValueError(
                 "Conformer batch_mode=2 requires identical unpadded compositions."
@@ -295,16 +309,19 @@ def make_runner(
         nats.append(ni)
 
     if mode == 2:
-        sys = model.setup(numbers[0], dd=dd)
+        sys = _setup(model, numbers[0], dd)
         nums_out = numbers.to(sys.device, copy=True)
         return nums_out, PaddedBatch((sys,), len(nats), max_nat, 2)
+
     cache: dict[tuple[int, ...], System] = {}
     systems: list[System] = []
     for b, ni in enumerate(nats):
         key = tuple(rows[b][:ni])
         if key not in cache:
-            cache[key] = model.setup(numbers[b, :ni], dd=dd)
+            cache[key] = _setup(model, numbers[b, :ni], dd)
+
         systems.append(cache[key])
+
     dev = systems[0].device
     nums_out = numbers.to(dev, copy=True)
     return nums_out, PaddedBatch(tuple(systems), len(nats), max_nat, 1)

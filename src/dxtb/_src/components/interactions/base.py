@@ -27,13 +27,18 @@ from __future__ import annotations
 import inspect
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any, ClassVar, final
 
 import torch
+from tad_mctc.typing import Tensor
 
 from dxtb import IndexHelper
-from dxtb._src.typing import Any, Tensor, final
 
 from ...components.base import Component, ComponentCache
+from ...constants.labels.integrals import (
+    INTLEVEL_DIPOLE,
+    INTLEVEL_QUADRUPOLE,
+)
 from .container import Charges, Potential
 
 __all__ = [
@@ -53,6 +58,15 @@ def _hook_overridden(bound_method: Any, base_func: Any) -> bool:
 
 
 _HOOK_MULTIPOLE_FLAGS: dict[Any, tuple[bool, bool]] = {}
+
+_DIPOLE_HOOKS = ("get_dipole_atom_energy", "get_dipole_atom_potential")
+"""Hooks that need the atomic dipole moments (dipole integrals)."""
+
+_QUADRUPOLE_HOOKS = (
+    "get_quadrupole_atom_energy",
+    "get_quadrupole_atom_potential",
+)
+"""Hooks that need the atomic quadrupole moments (quadrupole integrals)."""
 
 
 def _hook_multipole_flags(func: Any) -> tuple[bool, bool]:
@@ -177,6 +191,12 @@ class Interaction(Component):
     returns per-geometry, charge-independent setup data to avoid repeated
     calculations during the SCF iterations.
 
+    An interaction that uses atomic dipole or quadrupole moments declares the
+    integrals it needs in :attr:`int_level`; the
+    :class:`~dxtb.calculators.Model` raises the integral level accordingly.
+    Overriding a dipole (quadrupole) hook requires at least
+    ``INTLEVEL_DIPOLE`` (``INTLEVEL_QUADRUPOLE``).
+
     Example
     -------
     The third-order electrostatics :class:`~dxtb.components.coulomb.ES3`
@@ -184,7 +204,39 @@ class Interaction(Component):
     ``get_monopole_atom_potential``, and ``get_monopole_shell_potential``
     alongside ``get_cache``. Nuclear and parameter derivatives are obtained
     automatically via PyTorch autograd / ``torch.func``.
+
+    Raises
+    ------
+    TypeError
+        A subclass overrides a dipole or quadrupole hook but declares a lower
+        :attr:`int_level`.
     """
+
+    int_level: ClassVar[int] = 0
+    """
+    Lowest integral level the interaction needs (see
+    :mod:`dxtb.labels`). Without dipole (quadrupole) integrals, the atomic
+    dipole (quadrupole) moments are ``None`` and the corresponding hooks are
+    skipped.
+    """
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        for level, hooks in (
+            (INTLEVEL_QUADRUPOLE, _QUADRUPOLE_HOOKS),
+            (INTLEVEL_DIPOLE, _DIPOLE_HOOKS),
+        ):
+            overridden = [
+                h
+                for h in hooks
+                if getattr(cls, h) is not getattr(Interaction, h)
+            ]
+            if overridden and cls.int_level < level:
+                raise TypeError(
+                    f"{cls.__qualname__} overrides {', '.join(overridden)} "
+                    f"but declares int_level={cls.int_level}; set "
+                    f"`int_level = {level}` or higher."
+                )
 
     def get_cache(
         self,
@@ -222,10 +274,11 @@ class Interaction(Component):
         on the atomic numbers.
 
         The built-in interactions implement this method together with
-        :meth:`build_cache`: a :class:`~dxtb.calculators.System` builds their
-        setup once and their cache for each geometry from it. Any other
-        interaction, including a subclass of a built-in, builds its cache with
-        :meth:`get_cache` for each geometry; the System does not call this
+        :meth:`build_cache`: an :class:`~dxtb.components.InteractionList`
+        (e.g. of a :class:`~dxtb.calculators.System`) builds their setup once
+        and their cache for each geometry from it. Any other interaction,
+        including a subclass of a built-in, builds its cache with
+        :meth:`get_cache` for each geometry; the list does not call this
         method for it. Here, the interaction has no setup.
 
         Parameters

@@ -127,15 +127,11 @@ def test_gfn2_public_forward_and_mapped_derivatives(
     mapped = torch.func.vmap(system.singlepoint, in_dims=(0,))(positions)
     serial = [system.singlepoint(position) for position in positions]
     _assert_result_tree_matches(mapped, serial)
-    assert tuple(
-        type(term.component).__name__ for term in system.classical_terms
-    ) == (
+    assert tuple(type(c).__name__ for c in system.classicals) == (
         "DispersionD4",
         "Repulsion",
     )
-    assert tuple(
-        type(term.component).__name__ for term in system.interaction_terms
-    ) == (
+    assert tuple(type(c).__name__ for c in system.interactions) == (
         "ES2",
         "AES2",
         "ES3",

@@ -24,11 +24,12 @@ Abstract base class for dispersion models.
 from __future__ import annotations
 
 from abc import abstractmethod
+from typing import Any, Literal
 
 from tad_mctc.tree import child, context
+from tad_mctc.typing import Tensor
 
 from dxtb import IndexHelper
-from dxtb._src.typing import Any, Literal, Tensor
 from tad_dftd import Param as D4Param
 
 from ...classicals import Classical, ClassicalCache

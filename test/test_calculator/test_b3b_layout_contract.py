@@ -50,7 +50,6 @@ from dxtb._src.components.classicals.repulsion import repulsion_energy
 from dxtb._src.components.classicals.shortrangebond import (
     short_range_bond_energy,
 )
-from dxtb._src.components.interactions.coulomb import ES2, ES3
 from dxtb._src.integral.driver.pytorch import build_overlap
 from dxtb._src.param import ParamModule
 from dxtb._src.scf import iterator as scf_iterator
@@ -97,20 +96,21 @@ def test_single_system_node_ownership_and_packed_mode_rejection() -> None:
     assert not hasattr(single, "batch_mode")
     assert not hasattr(single, "exact_core")
     assert single.dtype is torch.float64
-    assert single.term(Repulsion) is not None
-    assert type(single.term(Repulsion).setup).__name__ == "RepulsionSetup"
+    assert "Repulsion" in single.classicals.labels
+    rep_setup = single.classical_cache["Repulsion"]
+    assert type(rep_setup).__name__ == "RepulsionSetup"
     assert single.integral_setup is not None
     assert not hasattr(single.integral_setup, "index")
     assert not hasattr(single.integral_setup.backend, "index")
     assert "ihelp" in single._child_names
-    assert [term.label for term in single.classical_terms] == [
+    assert list(single.classical_cache.caches) == [
         component.label for component in single.classicals.components
     ]
-    assert [term.label for term in single.interaction_terms] == [
+    assert list(single.interaction_setup.caches) == [
         component.label for component in single.interactions.components
     ]
-    assert single.term(ES2).setup is not None
-    assert single.term(ES3).setup is not None
+    assert single.interaction_setup.get("ES2") is not None
+    assert single.interaction_setup.get("ES3") is not None
 
     packed_numbers = torch.tensor([[1, 1], [1, 1]])
     with pytest.raises(ValueError, match="1D"):
@@ -130,7 +130,7 @@ def test_classical_terms_evaluate_through_their_components(
     method: object,
     method_label: int,
 ) -> None:
-    """Classical terms keep their order and match the energy functions."""
+    """Classicals keep their order and match the energy functions."""
     numbers = torch.tensor([1, 1])
     positions = torch.tensor(
         [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], dtype=torch.float64
@@ -144,7 +144,7 @@ def test_classical_terms_evaluate_through_their_components(
         ),
     )
     system = model.setup(numbers)
-    assert [term.label for term in system.classical_terms] == [
+    assert list(system.classical_cache.caches) == [
         component.label for component in system.classicals.components
     ]
     charge = torch.zeros(1, dtype=positions.dtype, device=positions.device)
@@ -158,10 +158,11 @@ def test_classical_terms_evaluate_through_their_components(
     }
     actual = system.singlepoint(positions, chrg=charge)
     assert [label for label, _ in actual.classical] == [
-        term.label for term in system.classical_terms
+        component.label for component in system.classicals
     ]
-    for term, (_, energy) in zip(system.classical_terms, actual.classical):
-        expected = functions[type(term.component)](term.setup)
+    for component, (_, energy) in zip(system.classicals, actual.classical):
+        setup = system.classical_cache[component.label]
+        expected = functions[type(component)](setup)
         torch.testing.assert_close(energy, expected)
 
 
@@ -188,7 +189,7 @@ def test_interaction_descriptors_feed_functional_preparation(
     entries = _build_entries(system, positions, None, None)
     assert all(isinstance(e, InteractionEntry) for e in entries)
     assert tuple(e.component.label for e in entries) == tuple(
-        term.label for term in system.interaction_terms
+        component.label for component in system.interactions
     )
 
 
@@ -248,13 +249,14 @@ def test_dtype_and_calculator_type_on_empty_setup(
 ) -> None:
     """No-integral setups preserve explicit setup dtype and Calculator.type."""
     config = Config.create(method=method_label, exclude=("all",), int_level=0)
-    system = Model(
-        par=ParamModule(method, dtype=torch.float64),
-        config=config,
-        auto_int_level=False,
-    ).setup(
-        torch.tensor([1, 1]),
-        dd={"device": torch.device("cpu"), "dtype": torch.float32},
+    system = (
+        Model(
+            par=ParamModule(method, dtype=torch.float64),
+            config=config,
+            auto_int_level=False,
+        )
+        .setup(torch.tensor([1, 1]))
+        .to(device=torch.device("cpu"), dtype=torch.float32)
     )
     assert system.h0_setup is None
     assert system.integral_setup is None

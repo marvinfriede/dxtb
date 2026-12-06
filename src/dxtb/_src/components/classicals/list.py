@@ -15,28 +15,28 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """
-Components: List
-================
+Components: Classical List
+==========================
 
 Container for classical contributions.
 """
 
 from __future__ import annotations
 
-from dxtb._src.timing import timer
-from dxtb._src.typing import (
-    TYPE_CHECKING,
-    Any,
-    Literal,
-    Tensor,
-    overload,
-    override,
-)
+from typing import TYPE_CHECKING, Any, Literal, overload
 
+from tad_mctc.typing import DD, Tensor, override
+
+from dxtb._src.timing import timer
+
+from ..base import validate_custom_cache
 from ..list import ComponentList, ComponentListCache
 from .base import Classical
+from .dispersion import DispersionD3, DispersionD4
 from .halogen import Halogen
+from .ies import IES
 from .repulsion import Repulsion
+from .shortrangebond import ShortRangeBond
 
 if TYPE_CHECKING:
     from dxtb import IndexHelper
@@ -44,9 +44,26 @@ if TYPE_CHECKING:
 __all__ = ["ClassicalList", "ClassicalListCache"]
 
 
+BUILTIN_CLASSICALS = (
+    DispersionD3,
+    DispersionD4,
+    Halogen,
+    IES,
+    Repulsion,
+    ShortRangeBond,
+)
+"""
+Built-in classicals, matched by exact type: a subclass of a built-in is a
+custom component.
+"""
+
+
 class ClassicalListCache(ComponentListCache):
     """
     Cache for classical contributions.
+
+    The cache of a classical contribution depends only on the atomic numbers
+    and is built once per :class:`~dxtb.calculators.System`.
     """
 
 
@@ -57,9 +74,8 @@ class ClassicalList(ComponentList[Classical]):
 
     component_type = Classical
 
-    @override
     def get_cache(
-        self, numbers: Tensor, ihelp: IndexHelper
+        self, numbers: Tensor, ihelp: IndexHelper, *, dd: DD | None = None
     ) -> ClassicalListCache:
         """
         Create restart data for individual classical contributions.
@@ -70,26 +86,27 @@ class ClassicalList(ComponentList[Classical]):
             Atomic numbers for all atoms in the Structure (shape: ``(..., nat)``).
         ihelp: IndexHelper
             Index mapping for the basis set.
+        dd : DD | None, optional
+            Device and floating-point dtype the cache of a custom classical
+            must have. Defaults to ``None`` (not checked).
 
         Returns
         -------
         ClassicalListCache
             Restart data for the classicals.
         """
-        cache = ClassicalListCache()
-
-        d = {}
+        caches: dict[str, Any] = {}
         for classical in self.components:
             timer.start(classical.label, parent_uid="Classicals")
-            d[classical.label] = classical.get_cache(
-                numbers=numbers, ihelp=ihelp
-            )
+            cache = classical.get_cache(numbers=numbers, ihelp=ihelp)
+            if type(classical) not in BUILTIN_CLASSICALS:
+                validate_custom_cache(classical, cache, dd)
+            if cache is not None:
+                caches[classical.label] = cache
             timer.stop(classical.label)
 
-        cache.update(**d)
-        return cache
+        return ClassicalListCache(caches=caches)
 
-    @override
     def get_energy(
         self, positions: Tensor, cache: ClassicalListCache, **kwargs: Any
     ) -> dict[str, Tensor]:
@@ -102,20 +119,20 @@ class ClassicalList(ComponentList[Classical]):
             Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
         cache : ClassicalListCache
             Restart data for the classical contribution.
+        **kwargs : Any
+            Forwarded to each component's ``get_energy`` (e.g. ``charge``).
 
         Returns
         -------
         dict[str, Tensor]
-            Energy vectors of all classical contributions.
+            Energy vectors of all classical contributions, keyed by label in
+            evaluation order (empty for an empty list).
         """
-        if len(self.components) <= 0:
-            return {"none": positions.new_zeros(positions.shape[:-1])}
-
         energies: dict[str, Tensor] = {}
         for classical in self.components:
             timer.start(classical.label, parent_uid="Classicals")
             energies[classical.label] = classical.get_energy(
-                positions, cache[classical.label], **kwargs
+                positions, cache.get(classical.label), **kwargs
             )
             timer.stop(classical.label)
 

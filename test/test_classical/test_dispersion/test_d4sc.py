@@ -27,11 +27,11 @@ import pytest
 import torch
 from tad_mctc.batch import pack
 from tad_mctc.tree import context
+from tad_mctc.typing import DD
 
 from dxtb import Calculator
 from dxtb._src.calculators.result import Result
 from dxtb._src.components.interactions.container import Charges
-from dxtb._src.typing import DD
 from dxtb.components.dispersion import new_dispersion
 
 from ...conftest import DEVICE

@@ -23,6 +23,7 @@ from dataclasses import FrozenInstanceError, fields
 import pytest
 import torch
 from tad_mctc.tree import Node, child, stack
+from tad_mctc.typing import Tensor
 from torch.utils import _pytree
 
 from dxtb import GFN2_XTB, ParamModule
@@ -34,7 +35,6 @@ from dxtb._src.components.interactions.dispersion.d4sc import (
     new_d4sc,
     setup_d4sc,
 )
-from dxtb._src.typing import Tensor
 from dxtb.config import Config
 from tad_dftd import D4Model
 
@@ -163,11 +163,12 @@ def test_system_owns_core_node_and_core_builder_matches_legacy() -> None:
     """Model setup stores one Node and both setup forms share D4 physics."""
     numbers, positions = _sample()
     system = _model().setup(numbers)
-    assert type(system.term(DispersionD4SC).setup) is DispersionD4SCSetup
-    assert system.term(DispersionD4SC).setup is not None
-    setup = system.term(DispersionD4SC).setup
+    assert system.interaction_setup.get("DispersionD4SC") is not None
+    setup = system.interaction_setup["DispersionD4SC"]
+    assert type(setup) is DispersionD4SCSetup
     assert setup is not None
-    legacy = setup_d4sc(system.term(DispersionD4SC).component, numbers)
+    d4sc = system.interactions.get_interaction("DispersionD4SC")
+    legacy = setup_d4sc(d4sc, numbers)
     assert setup.param.keys() == legacy.param.keys()
     assert type(setup.model) is type(legacy.model)
     legacy_data = build_d4sc_cache(legacy, positions)
@@ -175,7 +176,6 @@ def test_system_owns_core_node_and_core_builder_matches_legacy() -> None:
     torch.testing.assert_close(core_data.cn, legacy_data.cn)
     torch.testing.assert_close(core_data.dispmat, legacy_data.dispmat)
     q = torch.tensor([0.1, -0.1], **DD)
-    d4sc = system.term(DispersionD4SC).component
     torch.testing.assert_close(
         d4sc.get_monopole_atom_energy(core_data, q),
         d4sc.get_monopole_atom_energy(legacy_data, q),
@@ -249,8 +249,8 @@ def test_independent_systems_and_alternate_d4sc_setup_authority() -> None:
     )
     system_a = model_a.setup(numbers)
     system_b = model_b.setup(numbers)
-    setup_a = system_a.term(DispersionD4SC).setup
-    assert setup_a is not system_b.term(DispersionD4SC).setup
+    setup_a = system_a.interaction_setup["DispersionD4SC"]
+    assert setup_a is not system_b.interaction_setup["DispersionD4SC"]
     assert not torch.allclose(
         system_a.singlepoint(positions).energy,
         system_b.singlepoint(positions).energy,
@@ -268,8 +268,12 @@ def test_independent_systems_and_alternate_d4sc_setup_authority() -> None:
         interaction=(subclass,),
         auto_int_level=False,
     ).setup(numbers)
-    assert sub_system.term(DispersionD4SC) is None
-    # The subclass is a custom term: no System setup, its own get_cache.
-    assert sub_system.term(CustomD4SC).setup is None
+    assert not [
+        i for i in sub_system.interactions if type(i) is DispersionD4SC
+    ]
+    # The subclass is a custom interaction: no System setup, its own
+    # get_cache.
+    assert subclass.label in sub_system.interactions.labels
+    assert subclass.label not in sub_system.interaction_setup
     sub_data = system_interaction_caches(sub_system, positions)
     assert sub_data[subclass.label].model is subclass.model

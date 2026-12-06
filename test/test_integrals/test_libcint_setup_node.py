@@ -30,8 +30,6 @@ from torch.utils._pytree import tree_flatten, tree_unflatten
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, Calculator, IndexHelper, labels
 from dxtb._src.basis.bas import Basis
 from dxtb._src.calculators.singlepoint import build_integral_matrices
-from dxtb._src.exlibs import libcint
-from dxtb._src.exlibs.available import has_libcint, has_pyscf
 from dxtb._src.integral.driver.libcint import (
     LibcintIntegralSetup,
 )
@@ -50,7 +48,7 @@ from dxtb._src.param import ParamModule
 from ..utils import libcint_setup, make_basis, pytorch_setup
 from .samples import samples
 
-pytestmark = pytest.mark.skipif(not has_libcint, reason="libcint not available")
+libcint = pytest.importorskip("tad_libcint")
 
 
 def _basis_and_setup(
@@ -327,7 +325,7 @@ def test_libcint_core_basis_keeps_slater_parameter_graph(method: str) -> None:
 
 
 def test_libcint_node_preserves_higher_angular_shell_order() -> None:
-    """The wrapper's derived AO order matches raw tad-libcint, PyTorch, and PySCF."""
+    """The wrapper's derived AO order matches raw tad-libcint and PyTorch."""
     assert not hasattr(Basis, "create_libcint")
     numbers = samples["SiH4"]["numbers"]
     positions = samples["SiH4"]["positions"].to(dtype=torch.float64)
@@ -344,26 +342,6 @@ def test_libcint_node_preserves_higher_angular_shell_order() -> None:
     assert core_overlap.shape == pt_overlap.shape
     torch.testing.assert_close(core_overlap, raw_overlap, atol=0.0, rtol=0.0)
     torch.testing.assert_close(core_overlap, pt_overlap, atol=1e-13, rtol=1e-13)
-
-    if has_pyscf:
-        from tad_mctc.convert import numpy_to_tensor
-        from tad_mctc.math import einsum
-
-        from dxtb._src.exlibs.pyscf.mol import M
-
-        from ..test_libcint.ao_order import reorder_pyscf_ao
-
-        assert M is not False
-        mol = M(numbers, positions, xtb_version="gfn2", parse_arg=False)
-        pyscf_overlap = reorder_pyscf_ao(
-            numpy_to_tensor(mol.intor("int1e_ovlp"), dtype=positions.dtype),
-            basis.ihelp,
-        )
-        norm = pyscf_overlap.diagonal(dim1=-1, dim2=-2).rsqrt()
-        pyscf_overlap = einsum("ij,i,j->ij", pyscf_overlap, norm, norm)
-        torch.testing.assert_close(
-            core_overlap, pyscf_overlap, atol=1e-10, rtol=1e-10
-        )
 
 
 @pytest.mark.parametrize("name", ["H2", "LiH", "H2O", "SiH4", "CH4"])

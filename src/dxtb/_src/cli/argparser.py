@@ -22,12 +22,12 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from typing import Any
 
 import torch
 
 from dxtb import __version__
 from dxtb._src.constants import defaults, labels
-from dxtb._src.typing import Any
 
 __all__ = ["parser"]
 

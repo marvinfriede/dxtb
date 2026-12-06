@@ -28,13 +28,13 @@ from typing import TYPE_CHECKING
 import torch
 from tad_mctc import Structure
 from tad_mctc.tree import Node, child, context
+from tad_mctc.typing import Tensor
 
 from dxtb._src.basis.bas import CGTOExpansion, _to_int_list
 from dxtb._src.basis.indexhelper import IndexHelper
-from dxtb._src.typing import Tensor
 
 if TYPE_CHECKING:
-    from dxtb._src.exlibs import libcint
+    import tad_libcint as libcint
 
 __all__ = [
     "LibcintIntegralSetup",
@@ -97,11 +97,13 @@ class LibcintIntegralSetup(Node):
             raise ValueError(
                 "LibcintIntegralSetup.numbers must be a non-scalar integer tensor."
             )
+
         n_ushells = len(self.alphas)
         if len(self.coeffs) != n_ushells:
             raise ValueError(
                 "LibcintIntegralSetup alphas and coeffs must have equal length."
             )
+
         batch_shape = self.numbers.shape[:-1]
         for alpha, coeff in zip(self.alphas, self.coeffs):
             if (
@@ -123,6 +125,7 @@ class LibcintIntegralSetup(Node):
                     "LibcintIntegralSetup.shell_layout entries must map "
                     "distinct positive atomic numbers to non-empty shell tuples."
                 )
+
             seen_elements.add(number)
             for angmom, shell_idx in element_shells:
                 if angmom < 0 or shell_idx < 0 or shell_idx >= n_ushells:
@@ -152,13 +155,14 @@ class LibcintIntegralSetup(Node):
     ) -> tuple[libcint.Basis, Structure]:
         """Construct call-local libcint basis and structure for ``positions``."""
         # pylint: disable=import-outside-toplevel
-        from dxtb._src.exlibs import libcint
+        import tad_libcint as libcint
 
         if positions.shape != (*self.numbers.shape, 3):
             raise ValueError(
                 f"Expected positions of shape {(*self.numbers.shape, 3)}, "
                 f"got {tuple(positions.shape)}."
             )
+
         if positions.device.type != "cpu":
             positions = positions.to(device=torch.device("cpu"))
 

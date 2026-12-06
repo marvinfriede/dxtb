@@ -23,12 +23,15 @@ Interaction of the charge density with external electric field gradient.
 
 from __future__ import annotations
 
+from typing import Any, ClassVar
+
 import torch
 from tad_mctc.exceptions import DeviceError, DtypeError
 from tad_mctc.tree import child
+from tad_mctc.typing import Tensor, override
 
 from dxtb import IndexHelper
-from dxtb._src.typing import Any, Tensor, override
+from dxtb._src.constants.labels.integrals import INTLEVEL_QUADRUPOLE
 from dxtb._src.utils.tensors import normalize_device
 
 from ..base import Interaction, InteractionCache
@@ -133,6 +136,9 @@ class ElectricFieldGrad(Interaction):
     :math:`\Theta_{ij} = -3 \, \partial E / \partial G_{ij}` (see
     :meth:`dxtb.Calculator.quadrupole`).
     """
+
+    int_level: ClassVar[int] = INTLEVEL_QUADRUPOLE
+    """The field gradient couples to the atomic quadrupole moments."""
 
     field_grad: Tensor = child()
     """Instantaneous electric field gradient (shape: ``(3, 3)``)."""

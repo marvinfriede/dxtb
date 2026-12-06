@@ -20,9 +20,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 from functools import partial
+from typing import Any, Literal
 
 import pytest
 import torch
+from tad_mctc.typing import Tensor
 
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, Calculator, ParamModule, labels
 from dxtb._src.calculators.model import Model, System
@@ -32,8 +34,7 @@ from dxtb._src.calculators.properties.vibration import (
     raman_ints_depol,
     vib_analysis,
 )
-from dxtb._src.typing import Any, Literal, Tensor
-from dxtb._src.typing.exceptions import SCFConvergenceError
+from dxtb._src.exceptions import SCFConvergenceError
 from dxtb.components.base import Interaction
 from dxtb.config import Config
 
@@ -125,8 +126,10 @@ def _make_system(
     name, method_label = _method_spec(method)
     cfg = Config.create(method=method_label, int_level=int_level, **cfg_kw)
     par = get_param_module(name, **dd)
-    return Model(par=par, config=cfg, interaction=interaction).setup(
-        numbers, dd=dd
+    return (
+        Model(par=par, config=cfg, interaction=interaction)
+        .setup(numbers)
+        .to(**dd)
     )
 
 
@@ -336,7 +339,13 @@ def test_detached_first_order_skips_implicit_attach(
 
 @pytest.mark.parametrize(
     ("method", "tight"),
-    [(GFN1_XTB, True), (GFN2_XTB, True), (GFN2_XTB, False)],
+    [
+        # The tight GFN1 case (exact parity) runs by default; the others
+        # (about 25 s each) run nightly with the tests marked `slow`.
+        (GFN1_XTB, True),
+        pytest.param(GFN2_XTB, True, marks=pytest.mark.slow),
+        pytest.param(GFN2_XTB, False, marks=pytest.mark.slow),
+    ],
     ids=["gfn1-tight", "gfn2-tight", "gfn2-default_tol"],
 )
 def test_all_nine_derivatives_and_spectra_parity(
@@ -476,7 +485,7 @@ def test_degenerate_open_shell_aufbau_no_classicals_and_custom() -> None:
         exclude=["rep", "disp", "hal"],
         **tol,
     )
-    assert not sys_nocls.classical_terms
+    assert len(sys_nocls.classicals) == 0
     _assert_forces_and_hessian(sys_nocls, H2O_POS)
 
     # 5. Variational custom Interaction

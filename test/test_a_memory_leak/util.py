@@ -24,10 +24,10 @@ from __future__ import annotations
 
 import gc
 import warnings
+from typing import Literal, overload
 
 import torch
-
-from dxtb._src.typing import Callable, Generator, Literal, Tensor, overload
+from tad_mctc.typing import Callable, Generator, Tensor
 
 
 def garbage_collect() -> None:

@@ -36,11 +36,11 @@ import numpy as np
 import pytest
 import torch
 from scipy.optimize import brentq
+from tad_mctc.typing import DD
 from tad_mctc.units import KELVIN2AU
 from torch.func import jacrev, jvp
 
 from dxtb._src.constants import defaults
-from dxtb._src.typing import DD
 from dxtb._src.wavefunction import filling
 
 from ..conftest import DEVICE
@@ -602,6 +602,8 @@ def test_temperature_derivative():
     assert torch.allclose(second(2), second(5), rtol=1e-8, atol=1e-8)
 
 
+# Slow (over 20 s); runs nightly with the tests marked `slow`.
+@pytest.mark.slow
 def test_degenerate_third_derivative_finite_differences():
     """
     Third derivatives of the occupations for a threefold degenerate level

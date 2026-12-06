@@ -19,10 +19,10 @@
 from __future__ import annotations
 
 import torch
+from tad_mctc.typing import Tensor
 
 from dxtb import IndexHelper
 from dxtb._src.constants import labels
-from dxtb._src.typing import Tensor
 from dxtb._src.utils.tensors import disable_functorch, unwrap_functorch_tensor
 
 __all__ = ["get_guess"]

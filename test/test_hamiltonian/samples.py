@@ -20,9 +20,9 @@ Molecules for testing the Hamiltonian. Reference values are stored in npz file.
 
 from __future__ import annotations
 
-from ..molecules import mols
+from tad_mctc.typing import Molecule
 
-from dxtb._src.typing import Molecule
+from ..molecules import mols
 
 extra: dict[str, Molecule] = {
     "H2_nocn": {

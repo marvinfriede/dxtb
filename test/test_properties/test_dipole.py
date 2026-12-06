@@ -24,11 +24,11 @@ import pytest
 import torch
 from tad_mctc.batch import pack
 from tad_mctc.convert import tensor_to_numpy
+from tad_mctc.typing import DD, Tensor
 from tad_mctc.units import VAA2AU
 
 from dxtb import Calculator
-from dxtb._src.exlibs.available import has_libcint
-from dxtb._src.typing import DD, Tensor
+from dxtb._src.integral.driver.libcint.available import has_libcint
 from dxtb.labels import INTLEVEL_DIPOLE
 
 from ..conftest import DEVICE

@@ -27,11 +27,12 @@ from __future__ import annotations
 
 from typing import Callable
 
+from tad_mctc.typing import Tensor
+
 from dxtb._src.constants.labels import (
     INTALGORITHM_CHOICES,
     INTALGORITHM_DEFAULT,
 )
-from dxtb._src.typing import Tensor
 
 __all__ = ["ALGORITHMS", "DEFAULT_ALGORITHM", "get_kernel"]
 

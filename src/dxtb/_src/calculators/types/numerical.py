@@ -26,14 +26,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import partial, wraps
-from typing import TypeVar, cast
+from typing import Any, TypeVar, cast
 
 import torch
+from tad_mctc.typing import Tensor
 
 from dxtb import OutputHandler
 from dxtb._src.calculators.properties import functional as _fn
 from dxtb._src.constants import defaults
-from dxtb._src.typing import Any, Tensor
 
 from ..properties import vibration as vib
 from .autograd import Scalar, _require_field_grad
@@ -351,8 +351,8 @@ class NumericalCalculator(EnergyCalculator):
         chrg: Scalar = defaults.CHRG,
         spin: Scalar | None = defaults.SPIN,
         step_size: int | float = defaults.STEP_SIZE,
-        field_grad: Tensor | None = None,
         field: Tensor | None = None,
+        field_grad: Tensor | None = None,
     ) -> Tensor:
         r"""
         Numerically calculate the traceless electric quadrupole moment
@@ -374,12 +374,12 @@ class NumericalCalculator(EnergyCalculator):
             Number of unpaired electrons. Defaults to ``None``.
         step_size : int | float, optional
             Step size for numerical differentiation.
-        field_grad : Tensor | None, optional
-            External electric field gradient of shape ``(..., 3, 3)``
-            (required).
         field : Tensor | None, optional
             External homogeneous electric field of shape ``(..., 3)``.
             Defaults to ``None``.
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``
+            (required).
 
         Returns
         -------

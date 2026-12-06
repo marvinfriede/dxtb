@@ -21,13 +21,14 @@ Test export of the basis set.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 import pytest
 import torch
+from tad_mctc.typing import DD
 
 from dxtb import IndexHelper
 from dxtb._src.basis.bas import format_contraction
-from dxtb._src.typing import DD, Literal
 
 from ..utils import get_param_module, make_basis
 
@@ -66,9 +67,12 @@ def test_export(
     txt = bas.to_bse(qcformat=qcformat)
 
     # check with saved basis files
-    root = Path(__file__).parents[2]
-    s = f"src/dxtb/_src/exlibs/pyscf/mol/basis/{xtb_version}/{number:02d}"
-    p = root / f"{s}.{qcformat}"
+    p = (
+        Path(__file__).parent
+        / "basis"
+        / xtb_version
+        / f"{number:02d}.{qcformat}"
+    )
     assert p.exists(), f"Basis set not found in '{p}'."
 
     with open(p, encoding="utf-8") as f:

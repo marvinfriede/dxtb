@@ -25,9 +25,9 @@ from typing import ClassVar, cast
 
 import torch
 from tad_mctc.tree import Node, child
+from tad_mctc.typing import Tensor
 from torch.utils import _pytree as pytree
 
-from dxtb._src.typing import Tensor
 from dxtb._src.utils.tensors import disable_functorch, unwrap_functorch_tensor
 
 from .converger import (

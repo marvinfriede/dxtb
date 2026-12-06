@@ -23,9 +23,9 @@ from __future__ import annotations
 import pytest
 import torch
 from tad_mctc.autograd import dgradcheck, dgradgradcheck
+from tad_mctc.typing import DD, Callable, Tensor
 
 from dxtb import GFN1_XTB, Calculator
-from dxtb._src.typing import DD, Callable, Tensor
 
 from ..utils import scf_options
 from .samples import samples

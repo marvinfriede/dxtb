@@ -76,14 +76,16 @@ Example
 
 from __future__ import annotations
 
+from typing import Literal
+
 import torch
 from tad_mctc import Structure
 from tad_mctc.batch import pack
+from tad_mctc.typing import DD, Callable, Tensor
 
 from dxtb import IndexHelper
 from dxtb._src.constants import labels
 from dxtb._src.param import Param, ParamModule, as_param_module
-from dxtb._src.typing import DD, Callable, Literal, Tensor
 
 from .driver import libcint, pytorch
 from .evaluation import setup_integral_evaluation
@@ -278,7 +280,7 @@ def _integral(
     """Build one integral for a Structure or each Structure of a batch."""
     if driver is None:
         # pylint: disable=import-outside-toplevel
-        from dxtb._src.exlibs.available import has_libcint
+        from dxtb._src.integral.driver.libcint.available import has_libcint
 
         driver = (
             labels.INTDRIVER_LIBCINT

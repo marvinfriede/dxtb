@@ -24,11 +24,6 @@ basis loader applies it again. The coefficients are therefore divided by
 is built; otherwise every primitive is double normalized, which breaks the
 Gram-Schmidt-orthogonalized double-zeta shells of H.
 
-``dxtb._src.exlibs.pyscf.mol.base`` sets ``pyscf.gto.mole.NORMALIZE_GTO =
-False`` as an import-time side effect. This file relies on PySCF's default
-(``True``), so it saves and restores the flag around every ``gto.M`` call;
-without that the result depends on the test order within a worker.
-
 The pytorch drivers and PySCF agree to ``1e-12`` and better, also for the
 d shells of SiH4.
 """
@@ -42,13 +37,13 @@ import pytest
 import torch
 from scipy.special import factorial2
 from tad_mctc import Structure
+from tad_mctc.typing import DD
 
 from dxtb import GFN1_XTB as par
 from dxtb import IndexHelper
-from dxtb._src.exlibs.available import has_libcint
+from dxtb._src.integral.driver.libcint.available import has_libcint
 from dxtb._src.integral.driver.pytorch import build_dipole, build_quadrupole
 from dxtb._src.integral.driver.pytorch.impls.kernels import ALGORITHMS
-from dxtb._src.typing import DD
 from dxtb.integrals.wrappers import overlap
 from dxtb.labels import INTDRIVER_LIBCINT, INTDRIVER_PYTORCH
 
@@ -115,17 +110,7 @@ def _build_pyscf_mol(numbers: torch.Tensor, positions: torch.Tensor):
 
     spin = int(numbers.sum().item()) % 2
 
-    # `dxtb._src.exlibs.pyscf` (imported elsewhere in the suite, e.g. by
-    # test/test_mol/test_external.py) flips this process-global PySCF flag
-    # to False as an import-time side effect. This harness relies on
-    # PySCF's default (True) normalization, so save and restore it
-    # explicitly rather than assume the library default holds.
-    prev_normalize = gto.mole.NORMALIZE_GTO
-    gto.mole.NORMALIZE_GTO = True
-    try:
-        return gto.M(atom=atom_lines, basis=basis_dict, unit="Bohr", spin=spin)
-    finally:
-        gto.mole.NORMALIZE_GTO = prev_normalize
+    return gto.M(atom=atom_lines, basis=basis_dict, unit="Bohr", spin=spin)
 
 
 @pytest.mark.parametrize("name", ["LiH", "SiH4"])

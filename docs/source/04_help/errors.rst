@@ -10,7 +10,8 @@ The following sections summarize common runtime and validation errors in
 SCF convergence and certification errors
 ----------------------------------------
 
-``SCFConvergenceError`` (or ``SCFConvergenceWarning`` when
+:class:`~dxtb.exceptions.SCFConvergenceError` (or
+:class:`~dxtb.exceptions.SCFConvergenceWarning` when
 ``force_convergence=False`` on unrolled eager runs) indicates that the SCF loop
 did not reach a certified stationary SCF solution within ``maxiter`` iterations.
 Try switching to a more

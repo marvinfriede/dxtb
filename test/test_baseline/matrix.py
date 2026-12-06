@@ -57,9 +57,9 @@ from typing import Any, Callable
 import numpy as np
 import torch
 from tad_mctc.batch import pack
+from tad_mctc.typing import Tensor
 
 from dxtb import GFN1_XTB, GFN2_XTB, Calculator, ParamModule, labels
-from dxtb._src.typing import Tensor
 
 from ..molecules import mols
 from .molecules import get_system

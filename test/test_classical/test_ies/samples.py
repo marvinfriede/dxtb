@@ -20,10 +20,11 @@ Reference values for isotropic electrostatics tests.
 
 from __future__ import annotations
 
-import torch
-from ...molecules import merge_nested_dicts, mols
+from typing import TypedDict
 
-from dxtb._src.typing import Molecule, Tensor, TypedDict
+import torch
+from tad_mctc.typing import Molecule, Tensor
+from ...molecules import merge_nested_dicts, mols
 
 
 class Refs(TypedDict):

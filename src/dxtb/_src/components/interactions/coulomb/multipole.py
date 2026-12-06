@@ -30,16 +30,19 @@ with the atomic multipole moments in every iteration.
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 import torch
 from tad_mctc import Structure, storch
 from tad_mctc.batch import real_pairs
 from tad_mctc.exceptions import DeviceError
 from tad_mctc.ncoord import cn_gfn2
 from tad_mctc.tree import Node, child
+from tad_mctc.typing import DD, Tensor, override
 
 from dxtb import IndexHelper
+from dxtb._src.constants.labels.integrals import INTLEVEL_QUADRUPOLE
 from dxtb._src.param import Param, ParamModule, as_param_module
-from dxtb._src.typing import DD, Tensor, override
 from dxtb._src.utils.tensors import normalize_device
 
 from ..base import Interaction, InteractionCache
@@ -204,6 +207,9 @@ class AES2(Interaction):
     """
     Anisotropic second-order electrostatic energy (AES2).
     """
+
+    int_level: ClassVar[int] = INTLEVEL_QUADRUPOLE
+    """AES2 couples the atomic dipole and quadrupole moments."""
 
     dmp3: Tensor = child()
     """Damping exponent for inverse cubic contributions."""

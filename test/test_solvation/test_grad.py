@@ -22,10 +22,10 @@ from __future__ import annotations
 
 import pytest
 import torch
+from tad_mctc.typing import DD
 
 from dxtb import GFN1_XTB, Calculator
 from dxtb._src.components.interactions.solvation import alpb
-from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
 from ..utils import scf_options

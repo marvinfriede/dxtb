@@ -47,7 +47,7 @@ from tad_mctc.ncoord.common import _periodic_images
 from tad_mctc.neighbor import gather_index
 from tad_mctc.neighbor.images import PeriodicShifts
 from tad_mctc.neighbor.list import NeighborList
-from tad_mctc.neighbor.triples import TripleList
+from tad_mctc.neighbor.triangles import Triangles
 from tad_mctc.tools import is_compiling
 from tad_mctc.typing import DD, TableFunction, Tensor
 from torch.utils.checkpoint import checkpoint as _torch_checkpoint
@@ -623,7 +623,7 @@ def dispersion_atm_sparse(
     structure: Structure,
     c6: Tensor | Any,
     param: DampingParam,
-    nbl: NeighborList | TripleList,
+    nbl: NeighborList | Triangles,
     *,
     damping: ThreeBodyDamping = ZeroThreeBodyD3(),
     rvdw_table: Tensor | TableFunction | None = None,
@@ -638,21 +638,23 @@ def dispersion_atm_sparse(
 ) -> Tensor:
     """
     Axilrod-Teller-Muto dispersion term over the triangles of a neighbour
-    list (see :class:`~tad_mctc.neighbor.triples.TripleList`), for a
-    molecule or a cell, in chunks of at most `max_triples` triples.
+    list (see :class:`~tad_mctc.neighbor.triangles.Triangles`), for a
+    molecule or a cell, in chunks of at most `max_triples` candidate
+    triangles.
     """
-    if isinstance(nbl, TripleList):
-        triples = nbl
-        triples.check_compatible(structure, cutoff)
+    if isinstance(nbl, Triangles):
+        triangles = nbl
+        triangles.check_compatible(structure, cutoff)
     else:
         nbl.check_compatible(structure, cutoff)
-        triples = TripleList.from_neighborlist(nbl, chunk_size=max_triples)
+        triangles = Triangles.build(nbl)
 
     numbers, positions = structure.numbers, structure.positions
     flat_positions = positions.reshape(-1, 3)
     total_atoms = flat_positions.shape[0]
 
-    pairs = triples.pairs
+    pairs = triangles.pairs
+    assert pairs is not None, "the index of a neighbour list"
     r2, c6_pairs, pair_radii_values = slot_values(
         structure,
         c6,
@@ -663,28 +665,39 @@ def dispersion_atm_sparse(
         with_rvdw=damping.reads_rvdw,
         with_znum=False,
     )(gather_index(pairs.idx_i), gather_index(pairs.idx_j), pairs.shift)
-    radii = _read_radii(damping, pair_radii_values)
+
+    # The values of the slots of the list, in the order of the entries of
+    # the index, by which a triangle names its sides.
+    slot = gather_index(triangles.slot)
+
+    def by_entry(values: Tensor) -> Tensor:
+        return values.index_select(0, slot)
+
+    r2, c6_pairs = by_entry(r2), by_entry(c6_pairs)
+    radii = _map_radii(by_entry, _read_radii(damping, pair_radii_values))
 
     flat_adiw: Tensor | None = None
     if adiw is not None and gl_weights is not None:
         flat_adiw = adiw.reshape(total_atoms, -1)
 
-    total = triples.idx_i.shape[0]
-    size = max(1, min(max_triples, max(total, 1)))
+    capacity = triangles.capacity
+    size = max(1, min(max_triples, capacity))
 
+    # At least one chunk, empty without candidates, so that the energy is
+    # still part of the graph of the positions.
     energy = flat_positions.new_zeros(total_atoms)
-    for start in range(0, max(total, 1), size):
-        rows = slice(start, start + size)
-        idx_i = gather_index(triples.idx_i[rows])
-        idx_j = gather_index(triples.idx_j[rows])
-        idx_k = gather_index(triples.idx_k[rows])
+    for start in range(0, max(capacity, 1), size):
+        tri = triangles.chunk(start, min(size, capacity - start))
+        idx_i = gather_index(tri.idx_c)
+        idx_j = gather_index(tri.idx_j)
+        idx_k = gather_index(tri.idx_k)
         args = (
             r2,
             c6_pairs,
             radii,
-            triples.side_ij[rows],
-            triples.side_jk[rows],
-            triples.side_ik[rows],
+            tri.side_cj,
+            tri.side_jk,
+            tri.side_ck,
             damping,
             param,
             cutoff,
@@ -694,6 +707,7 @@ def dispersion_atm_sparse(
             idx_k,
             flat_adiw,
             gl_weights,
+            tri.valid,
         )
         if checkpoint:
             share = _torch_checkpoint(
@@ -725,10 +739,13 @@ def _triple_energy(
     idx_k: Tensor | None = None,
     flat_adiw: Tensor | None = None,
     gl_weights: Tensor | None = None,
+    valid: Tensor | None = None,
 ) -> Tensor:
     """
     A third of the ATM energy of each triple, which the caller adds to each
-    of its three atoms.
+    of its three atoms; zero for a triple that is not `valid` (a candidate
+    of a :class:`~tad_mctc.neighbor.triangles.Triangles` chunk that is no
+    triangle, whose sides are arbitrary entries).
     """
 
     def of(table: Tensor) -> tuple[Tensor, Tensor, Tensor]:
@@ -749,6 +766,7 @@ def _triple_energy(
         param,
         cutoff,
         width,
+        valid=valid,
     )
     if (
         flat_adiw is not None

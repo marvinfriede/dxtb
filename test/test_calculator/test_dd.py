@@ -23,9 +23,9 @@ from __future__ import annotations
 import pytest
 import torch
 from tad_mctc.exceptions import DeviceError, DtypeError
+from tad_mctc.typing import MockTensor, Tensor
 
 from dxtb import GFN0_XTB, GFN1_XTB, Calculator, labels
-from dxtb._src.typing import MockTensor, Tensor
 
 
 def test_fail_dtype() -> None:

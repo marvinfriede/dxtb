@@ -30,7 +30,7 @@ import json
 
 import pytest
 
-from dxtb._src.exlibs.available import has_libcint
+from dxtb._src.integral.driver.libcint.available import has_libcint
 
 from .matrix import CELLS, Cell, run_cell
 from .status import STATUS_DIR, run_isolated

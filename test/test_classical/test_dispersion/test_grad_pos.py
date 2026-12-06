@@ -24,9 +24,9 @@ import pytest
 import torch
 from tad_mctc.autograd import dgradcheck, dgradgradcheck
 from tad_mctc.batch import pack
+from tad_mctc.typing import DD, Callable, Tensor
 
 from dxtb._src.components.classicals.dispersion import new_dispersion
-from dxtb._src.typing import DD, Callable, Tensor
 
 from ...conftest import DEVICE
 from ...utils import get_param_module

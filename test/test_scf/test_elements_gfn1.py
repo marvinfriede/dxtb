@@ -34,10 +34,10 @@ from __future__ import annotations
 import pytest
 import torch
 from tad_mctc.batch import pack
+from tad_mctc.typing import DD
 
 from dxtb import GFN1_XTB, Calculator
-from dxtb._src.typing import DD
-from dxtb._src.typing.exceptions import SCFConvergenceError
+from dxtb._src.exceptions import SCFConvergenceError
 
 from ..conftest import DEVICE
 from ..utils import scf_options

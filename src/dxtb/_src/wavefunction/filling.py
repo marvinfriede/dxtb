@@ -46,9 +46,9 @@ from numbers import Integral
 import torch
 from tad_mctc.convert import any_to_tensor
 from tad_mctc.tree import Node, child
+from tad_mctc.typing import Tensor
 
 from dxtb._src.constants import defaults
-from dxtb._src.typing import Tensor
 from dxtb._src.utils.tensors import disable_functorch, unwrap_functorch_tensor
 
 __all__ = [
@@ -257,22 +257,27 @@ def _check_spin(nel: Tensor, uhf: Tensor) -> None:
             (too_many.to(nel.dtype), parity_mismatch.to(nel.dtype), nel, uhf),
             dim=-1,
         )
+
     raw = unwrap_functorch_tensor(rows, allow_vmap=True)
     if raw is None or raw.device.type == "meta":
         return
+
     with disable_functorch():
         raw = raw.reshape(-1, 4)
         if not bool(raw[:, :2].any()):
             return
+
         # Too many unpaired electrons are reported before a parity mismatch.
         too_many = bool(raw[:, 0].any())
         bad = raw[:, 0] if too_many else raw[:, 1]
         n_val, u_val = raw[int(bad.nonzero()[0]), 2:].tolist()
+
     if too_many:
         raise ValueError(
             f"Number of unpaired electrons ({u_val:g}) larger than "
             f"number of electrons ({n_val:g})."
         )
+
     # odd/even spin and even/odd number of electrons
     raise ValueError(
         f"Odd (even) number of unpaired electrons ({u_val:g}) but "

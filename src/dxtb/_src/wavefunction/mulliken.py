@@ -24,9 +24,9 @@ Wavefunction analysis via Mulliken populations.
 from __future__ import annotations
 
 import torch
+from tad_mctc.typing import Tensor
 
 from dxtb import IndexHelper
-from dxtb._src.typing import Tensor
 
 __all__ = [
     "get_orbital_populations",

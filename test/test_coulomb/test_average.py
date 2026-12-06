@@ -22,9 +22,9 @@ from __future__ import annotations
 
 import pytest
 import torch
+from tad_mctc.typing import DD
 
 from dxtb._src.components.interactions.coulomb import averaging_function
-from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
 

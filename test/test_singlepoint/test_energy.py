@@ -27,10 +27,10 @@ import pytest
 import torch
 from tad_mctc import read, read_chrg
 from tad_mctc.batch import pack
+from tad_mctc.typing import DD
 
 from dxtb import Calculator
-from dxtb._src.exlibs.available import has_libcint
-from dxtb._src.typing import DD
+from dxtb._src.integral.driver.libcint.available import has_libcint
 
 from ..conftest import DEVICE
 from ..utils import get_param_module, scf_options

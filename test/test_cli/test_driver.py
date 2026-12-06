@@ -22,10 +22,10 @@ from __future__ import annotations
 
 import pytest
 import torch
+from tad_mctc.typing import DD
 
 from dxtb._src.cli import Driver, parser
 from dxtb._src.timing import timer
-from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
 from ..utils import coordfile

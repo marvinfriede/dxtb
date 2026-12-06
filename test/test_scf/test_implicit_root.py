@@ -5,10 +5,10 @@ from __future__ import annotations
 import pytest
 import torch
 
+from dxtb._src.exceptions import SCFConvergenceError
 from dxtb._src.scf.data import setup_scf_inputs
 from dxtb._src.scf.implicit import implicit_root
 from dxtb._src.scf.iterator import _solve_implicit
-from dxtb._src.typing.exceptions import SCFConvergenceError
 from dxtb.scf import SCFDifferentiation, SCFVariable
 
 from ..utils import scf_options
@@ -785,7 +785,7 @@ def test_implicit_preparation_rejects_nonconverged_and_one_shot_roots() -> None:
     import pytest
 
     from dxtb import GFN1_XTB
-    from dxtb._src.typing.exceptions import SCFConvergenceError
+    from dxtb._src.exceptions import SCFConvergenceError
 
     case = _case(
         "H2",

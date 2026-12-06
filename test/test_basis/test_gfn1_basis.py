@@ -32,6 +32,7 @@ import copy
 
 import pytest
 import torch
+from tad_mctc.typing import DD
 
 from dxtb import IndexHelper
 from dxtb._src.basis.slater import (
@@ -40,9 +41,8 @@ from dxtb._src.basis.slater import (
     pCoeff6sp_s,
     slater_to_gauss,
 )
-from dxtb._src.exlibs.available import has_libcint
+from dxtb._src.integral.driver.libcint.available import has_libcint
 from dxtb._src.param import GFN1_XTB, GFN2_XTB, Param, ParamModule
-from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
 from ..utils import libcint_setup, make_basis, overlap_1d, pytorch_setup
@@ -270,7 +270,7 @@ def test_custom_param_sto_selection() -> None:
 
 def test_basis_construction_and_export() -> None:
     """Verify Basis CGTO expansion, backend setups, and BSE export use sto."""
-    from dxtb._src.exlibs.available import has_libcint
+    from dxtb._src.integral.driver.libcint.available import has_libcint
 
     # Fe (Z=26, 4s/4p) and Rb (Z=37, 5s/5p) in unsorted atom order
     numbers = torch.tensor([37, 26], device=DEVICE)

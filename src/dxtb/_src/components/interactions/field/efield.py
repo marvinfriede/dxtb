@@ -23,12 +23,15 @@ Interaction of the charge density with an external electric field.
 
 from __future__ import annotations
 
+from typing import Any, ClassVar
+
 import torch
+from tad_mctc.exceptions import DeviceError, DtypeError
 from tad_mctc.tree import child
+from tad_mctc.typing import Tensor, override
 
 from dxtb import IndexHelper
-from dxtb._src.typing import Any, Tensor, override
-from dxtb._src.typing.exceptions import DeviceError, DtypeError
+from dxtb._src.constants.labels.integrals import INTLEVEL_DIPOLE
 from dxtb._src.utils.tensors import normalize_device
 
 from ..base import Interaction, InteractionCache
@@ -95,6 +98,9 @@ class ElectricField(Interaction):
     The calculators take the field as the ``field`` argument of each
     evaluation and create this interaction internally.
     """
+
+    int_level: ClassVar[int] = INTLEVEL_DIPOLE
+    """The field couples to the atomic dipole moments."""
 
     field: Tensor = child()
     """Instantaneous electric field vector."""

@@ -23,8 +23,9 @@ from __future__ import annotations
 import logging
 import sys
 
+from tad_mctc.typing import Sequence
+
 from dxtb import __version__
-from dxtb._src.typing import Sequence
 
 from .argparser import parser
 from .driver import Driver

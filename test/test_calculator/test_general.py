@@ -136,8 +136,8 @@ def test_to_meta_and_cross_device_rebuild(numbers: torch.Tensor) -> None:
     assert all(s.dtype == torch.float32 for s in rebuilt.systems)
 
     if numbers.ndim == 1:
-        direct = calc.model.setup(
-            numbers, dd={"device": torch.device("meta"), "dtype": torch.float32}
+        direct = calc.model.setup(numbers).to(
+            device=torch.device("meta"), dtype=torch.float32
         )
         assert direct.device.type == "meta"
         assert direct.dtype == torch.float32

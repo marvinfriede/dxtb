@@ -121,7 +121,7 @@ def test_field_call_data_vmap_matches_loop() -> None:
     )
     efield = new_efield(torch.zeros(3, dtype=torch.double))
     efield_grad = new_efield_grad(torch.zeros((3, 3), dtype=torch.double))
-    interactions = InteractionList(efield, efield_grad)
+    interactions = InteractionList(components=(efield, efield_grad))
 
     def field_energy(f: torch.Tensor) -> torch.Tensor:
         cache = build_electric_field_cache(positions, f)
@@ -149,10 +149,13 @@ def test_field_call_data_vmap_matches_loop() -> None:
     torch.testing.assert_close(mapped_grad_energy, loop_grad_energy)
 
     def potential(f: torch.Tensor, g: torch.Tensor) -> torch.Tensor:
-        call_data = InteractionListCache()
-        call_data[efield.label] = build_electric_field_cache(positions, f)
-        call_data[efield_grad.label] = build_electric_field_grad_cache(
-            positions, g
+        call_data = InteractionListCache(
+            caches={
+                efield.label: build_electric_field_cache(positions, f),
+                efield_grad.label: build_electric_field_grad_cache(
+                    positions, g
+                ),
+            }
         )
         pot = interactions.get_potential(call_data, charges, ihelp)
         return pot.pack(pot.layout())
@@ -513,7 +516,7 @@ def test_field_get_cache_is_fresh_and_update_reset_are_rejected() -> None:
     assert not hasattr(ef, "cache")
     assert not hasattr(ef, "_cachevars")
     assert not hasattr(ef, "_cachegrad")
-    field_list = InteractionList(ef)
+    field_list = InteractionList(components=(ef,))
 
     grad = new_efield_grad(torch.ones((3, 3), dtype=torch.double))
     first_grad = grad.get_cache(numbers=numbers, positions=positions)

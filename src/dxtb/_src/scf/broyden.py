@@ -24,8 +24,7 @@ from typing import Any, ClassVar, cast
 
 import torch
 from tad_mctc.tree import Node, child
-
-from dxtb._src.typing import Tensor
+from tad_mctc.typing import Tensor
 
 from .converger import (
     SCFConvergerContext,

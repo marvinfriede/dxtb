@@ -1,5 +1,13 @@
 # Batching, Differentiation, and Calculator Lifecycle Final Contract
 
+> **Status: historical batch routing.** The batched `Calculator` routing
+> described below (`packed_result`, `evaluate_calculator_packed_singlepoint`,
+> `evaluate_packed_systems`, lane grouping, grouped `vmap`) was removed in
+> `0a7e07bc`. Batched `Calculator` calls now run through the `PaddedBatch`
+> runner (`dxtb._src.calculators.batch`): one 1D `System` per batch entry,
+> shared by identical compositions, evaluated in a loop, with right-padded
+> outputs. The single-System functional contract is unaffected.
+
 ## 1. Executive Summary
 
 This document defines the final architectural contract for batching, differentiation, and `Calculator` lifecycle management in `dxtb` on `refactor` (formerly `claude/tender-dijkstra-cda42s`), completing the post-S13.1 `Calculator` refactoring:
@@ -31,7 +39,7 @@ This document defines the final architectural contract for batching, differentia
 | Interface | Input Shapes | Execution Route | Primary Use Case |
 |---|---|---|---|
 | **Single `System`** | `numbers: (N,)`, `positions: (N, 3)` | `System.singlepoint` -> `_singlepoint_functional` (`ExactSystemCore`) or `_singlepoint_eager` | Composable functional workflows, `torch.func` transforms (`grad`, `jacrev`, `jvp`, `jacfwd`, `vmap`), and parameter training |
-| **Batched `Calculator`** (`batch_mode=1` or `batch_mode=2`) | `numbers: (B, Nmax)`, `positions: (B, Nmax, 3)` | `Calculator.singlepoint` -> `evaluate_calculator_packed_singlepoint` (grouped `vmap` for lanes sharing one System + independent single-System evaluation; see [`grouped-vmap-batching.md`](grouped-vmap-batching.md)) | Heterogeneous padded molecule batches (`batch_mode=1`, including trailing and non-contiguous zero padding) and explicit conformer batches (`batch_mode=2`) |
+| **Batched `Calculator`** (`batch_mode=1` or `batch_mode=2`) | `numbers: (B, Nmax)`, `positions: (B, Nmax, 3)` | `Calculator.singlepoint` -> `PaddedBatch.run` (`dxtb._src.calculators.batch`: one 1D `System` per entry, shared by identical compositions, evaluated in a loop; outputs right-padded by `Result.pack`) | Heterogeneous right-padded molecule batches (`batch_mode=1`; interior zero padding is rejected) and explicit conformer batches (`batch_mode=2`) |
 | **Functional `torch.vmap`** | `system = model.setup(numbers)` (`(N,)`), `positions: (B, N, 3)` | `torch.vmap(system.singlepoint)`, `torch.vmap(system.energy)`, `torch.vmap(system.forces)` | Vectorized same-composition conformer evaluation and composed `torch.func` transforms |
 
 Within a single `evaluate_calculator_packed_singlepoint` call, `build_calculator_lane_systems(calc)` deduplicates identical unpadded lane compositions in a call-local dictionary so conformer batches (`batch_mode=2`) and repeated compositions in `batch_mode=1` invoke `Model.setup(..., batch_mode=0)` only once per unique composition per call.

@@ -30,9 +30,9 @@ from __future__ import annotations
 
 import pytest
 import torch
+from tad_mctc.typing import DD
 
 import dxtb
-from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
 from ..tblite import Structure, get_tblite_quadrupole, tblite_singlepoint

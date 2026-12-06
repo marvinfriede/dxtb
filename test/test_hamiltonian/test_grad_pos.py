@@ -24,10 +24,10 @@ import pytest
 import torch
 from tad_mctc.autograd import dgradcheck, dgradgradcheck
 from tad_mctc.batch import pack
+from tad_mctc.typing import DD, Callable, Tensor
 
 from dxtb import IndexHelper
 from dxtb._src.integral.driver.pytorch import build_overlap
-from dxtb._src.typing import DD, Callable, Tensor
 from dxtb._src.xtb.gfn1 import setup_gfn1_h0
 
 from ..conftest import DEVICE

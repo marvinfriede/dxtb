@@ -24,13 +24,15 @@ Function for creating a new instance of a Dispersion.
 from __future__ import annotations
 
 import warnings
+from typing import Literal
 
 import torch
 from tad_mctc.convert import any_to_tensor
+from tad_mctc.exceptions import DeviceError
+from tad_mctc.typing import DD, Tensor
 
+from dxtb._src.exceptions import ParameterWarning
 from dxtb._src.param import Param, ParamModule, as_param_module
-from dxtb._src.typing import DD, Literal, Tensor
-from dxtb._src.typing.exceptions import DeviceError, ParameterWarning
 from dxtb._src.utils.tensors import normalize_device
 
 from .base import Dispersion

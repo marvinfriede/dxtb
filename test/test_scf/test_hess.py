@@ -23,12 +23,12 @@ from __future__ import annotations
 import pytest
 import torch
 from tad_mctc.convert import reshape_fortran
+from tad_mctc.typing import DD, Tensor
 from torch.func import jacrev
 
 from dxtb import GFN1_XTB, GFN2_XTB, Calculator
 from dxtb._src.constants import labels
-from dxtb._src.exlibs.available import has_libcint
-from dxtb._src.typing import DD, Tensor
+from dxtb._src.integral.driver.libcint.available import has_libcint
 
 from ..conftest import DEVICE
 from ..utils import scf_options

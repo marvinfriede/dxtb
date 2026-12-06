@@ -25,10 +25,10 @@ from math import sqrt
 import numpy as np
 import pytest
 import torch
+from tad_mctc.typing import DD
 
 from dxtb import Calculator
 from dxtb._src.calculators.singlepoint import singlepoint
-from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
 from ..utils import get_param_module, load_from_npz, scf_options

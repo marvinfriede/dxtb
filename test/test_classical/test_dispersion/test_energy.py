@@ -28,10 +28,10 @@ import tad_dftd as d3
 import torch
 from tad_mctc.batch import pack
 from tad_mctc.data import radii
+from tad_mctc.typing import DD
 
 from dxtb import GFN1_XTB
 from dxtb._src.components.classicals.dispersion import new_dispersion
-from dxtb._src.typing import DD
 
 from ...conftest import DEVICE
 from .samples import samples

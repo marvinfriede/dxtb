@@ -25,9 +25,9 @@ import torch
 from tad_mctc.autograd import dgradcheck
 from tad_mctc.batch import pack
 from tad_mctc.convert import tensor_to_numpy
+from tad_mctc.typing import DD, Tensor
 
 from dxtb import GFN1_XTB, Calculator
-from dxtb._src.typing import DD, Tensor
 
 from ..conftest import DEVICE
 from ..utils import scf_options

@@ -81,6 +81,6 @@ jobs:
           TOXENV: ${{ env.TOXENV }}
 
       - name: Unittests with tox
-        run: EXTRAS=pyscf tox -e $TOXENV
+        run: TEST_DEPS=pyscf tox -e $TOXENV
         env:
           TOXENV: ${{ env.TOXENV }}

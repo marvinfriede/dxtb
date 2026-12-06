@@ -21,15 +21,12 @@ from __future__ import annotations
 import pytest
 import torch
 from tad_mctc import read
+from tad_mctc.typing import DD, Tensor
 
 from dxtb import GFN1_XTB, Calculator, OutputHandler
 from dxtb._src.constants import labels
+from dxtb._src.exceptions import SCFConvergenceError, SCFConvergenceWarning
 from dxtb._src.scf.iterator import _check_codes, _check_mask
-from dxtb._src.typing import DD, Tensor
-from dxtb._src.typing.exceptions import (
-    SCFConvergenceError,
-    SCFConvergenceWarning,
-)
 
 from ..conftest import DEVICE
 from ..utils import coordfile_lih, scf_options

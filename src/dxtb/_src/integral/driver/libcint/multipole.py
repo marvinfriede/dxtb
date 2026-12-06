@@ -24,8 +24,9 @@ Standalone origin-centered and internal xTB ket-centered integrals for the
 
 from __future__ import annotations
 
+from tad_mctc.typing import Tensor
+
 from dxtb._src.constants import labels
-from dxtb._src.typing import Tensor
 
 from .driver import LibcintIntegralSetup
 
@@ -40,7 +41,7 @@ __all__ = [
 def build_overlap(setup: LibcintIntegralSetup, positions: Tensor) -> Tensor:
     """Build the normalized overlap matrix of shape ``(nao, nao)``."""
     # pylint: disable=import-outside-toplevel
-    from dxtb._src.exlibs import libcint
+    import tad_libcint as libcint
 
     return libcint.overlap(*setup.create_libcint(positions))
 
@@ -48,7 +49,7 @@ def build_overlap(setup: LibcintIntegralSetup, positions: Tensor) -> Tensor:
 def build_dipole(setup: LibcintIntegralSetup, positions: Tensor) -> Tensor:
     """Build the origin-centered dipole matrix of shape ``(3, nao, nao)``."""
     # pylint: disable=import-outside-toplevel
-    from dxtb._src.exlibs import libcint
+    import tad_libcint as libcint
 
     return libcint.int1e("r0", *setup.create_libcint(positions))
 
@@ -56,7 +57,7 @@ def build_dipole(setup: LibcintIntegralSetup, positions: Tensor) -> Tensor:
 def build_quadrupole(setup: LibcintIntegralSetup, positions: Tensor) -> Tensor:
     """Build the origin-centered quadrupole matrix of shape ``(9, nao, nao)``."""
     # pylint: disable=import-outside-toplevel
-    from dxtb._src.exlibs import libcint
+    import tad_libcint as libcint
 
     return libcint.int1e("r0r0", *setup.create_libcint(positions), packed=False)
 
@@ -72,17 +73,18 @@ def evaluate_moments(
     :func:`~dxtb._src.integral.evaluation.evaluate_integrals`).
     """
     # pylint: disable=import-outside-toplevel
-    from dxtb._src.exlibs import libcint
+    import tad_libcint as libcint
 
     basis, structure = setup.create_libcint(positions)
     overlap = libcint.overlap(basis, structure)
     dipole = None
     quadrupole = None
 
+    # tad-libcint 0.4 returns native ket-centered j/jj moments;
+    # jj is already packed as xx, yx, yy, zx, zy, zz.
     if intlevel >= labels.INTLEVEL_DIPOLE:
-        # tad-libcint 0.4 returns native ket-centered j/jj moments;
-        # jj is already packed as xx, yx, yy, zx, zy, zz.
         dipole = libcint.int1e("j", basis, structure)
+
         if intlevel >= labels.INTLEVEL_QUADRUPOLE:
             quadrupole = libcint.int1e("jj", basis, structure)
 

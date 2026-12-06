@@ -24,6 +24,7 @@ import pytest
 import torch
 from tad_mctc.batch import pack
 from tad_mctc.tree import Node, stack
+from tad_mctc.typing import DD, Tensor
 from torch.utils import _pytree
 
 from dxtb import GFN0_XTB, Calculator, IndexHelper, ParamModule
@@ -35,7 +36,6 @@ from dxtb._src.components.classicals import (
     new_srb,
     short_range_bond_energy,
 )
-from dxtb._src.typing import DD, Tensor
 from dxtb.config import Config
 
 from ...conftest import DEVICE
@@ -62,7 +62,7 @@ def test_setup_is_frozen_and_contains_only_resolved_values() -> None:
     """System SRB setup has explicit values and no legacy component state."""
     model, numbers, _ = _system()
     system = model.setup(numbers)
-    setup = system.term(ShortRangeBond).setup
+    setup = system.classical_cache["ShortRangeBond"]
 
     assert isinstance(setup, Node)
     assert isinstance(setup, ShortRangeBondSetup)
@@ -182,7 +182,7 @@ def test_srb_transform_suite() -> None:
     from torch.func import jacfwd, jvp, vmap
 
     model, numbers, positions = _system()
-    setup = model.setup(numbers).term(ShortRangeBond).setup
+    setup = model.setup(numbers).classical_cache["ShortRangeBond"]
     assert setup is not None
     moved = positions.clone()
     moved[1, 1] += 0.04
@@ -240,7 +240,7 @@ def test_core_history_and_setup_authority() -> None:
     """SRB values and gradients stay stable across geometry calls."""
     model, numbers, positions_a = _system()
     system = model.setup(numbers)
-    assert system.term(ShortRangeBond) is not None
+    assert "ShortRangeBond" in system.classicals.labels
     positions_b = positions_a.clone()
     positions_b[1, 1] += 0.04
 
@@ -271,11 +271,11 @@ def test_core_history_and_setup_authority() -> None:
     torch.testing.assert_close(energy_a, energy_a_again)
     torch.testing.assert_close(gradient_a, gradient_a_again)
 
-    before = system.term(ShortRangeBond).setup.prefactor.clone()
+    before = system.classical_cache["ShortRangeBond"].prefactor.clone()
     with torch.no_grad():
-        system.term(ShortRangeBond).component.prefactor.add_(1.0)
+        system.classicals.get_interaction("ShortRangeBond").prefactor.add_(1.0)
     torch.testing.assert_close(
-        system.term(ShortRangeBond).setup.prefactor, before
+        system.classical_cache["ShortRangeBond"].prefactor, before
     )
     torch.testing.assert_close(
         _srb_energy(system.singlepoint(positions_a)), value_a
@@ -304,7 +304,7 @@ def test_exact_replacement_and_update_reset_contract() -> None:
         classical=(replacement,),
     )
     system = model.setup(numbers)
-    assert system.term(ShortRangeBond).component is replacement
+    assert system.classicals.get_interaction("ShortRangeBond") is replacement
     positions = samples["NO2"]["positions"].to(**DD64)
     replacement_energy = _srb_energy(system.singlepoint(positions))
     assert torch.isfinite(replacement_energy)
@@ -316,7 +316,7 @@ def test_exact_replacement_and_update_reset_contract() -> None:
         replacement_energy, _srb_energy(default.singlepoint(positions))
     )
 
-    assert system.term(ShortRangeBond).component is replacement
+    assert system.classicals.get_interaction("ShortRangeBond") is replacement
 
     # The setup helper is also available directly for compatibility callers.
     first = replacement.get_cache(numbers, ihelp)
@@ -340,11 +340,11 @@ def test_calculator_reset_preserves_srb_setup_and_parameter_graph() -> None:
         dtype=torch.double,
         opts={"exclude": "scf", "verbosity": 0},
     )
-    setup = calc.system.term(ShortRangeBond).setup
+    setup = calc.system.classical_cache["ShortRangeBond"]
     first = calc.singlepoint(positions)
     second = calc.singlepoint(positions.clone())
 
-    assert calc.system.term(ShortRangeBond).setup is setup
+    assert calc.system.classical_cache["ShortRangeBond"] is setup
     torch.testing.assert_close(_srb_energy(first), _srb_energy(second))
     (gradient,) = torch.autograd.grad(setup.prefactor.sum(), parameter)
     assert torch.isfinite(gradient).all()

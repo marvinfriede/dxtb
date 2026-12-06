@@ -34,9 +34,9 @@ from typing import Sequence
 import numpy as np
 import torch
 from tad_mctc.tree import Node, child, context
+from tad_mctc.typing import Tensor
 
 from dxtb import IndexHelper
-from dxtb._src.typing import Tensor
 
 from .pipeline import Kernel1D, assemble_overlap_1d
 from .trafo import NLM_CART, TRAFO

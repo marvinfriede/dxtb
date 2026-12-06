@@ -85,9 +85,9 @@ def test_component_list_preserves_input_order() -> None:
     b = _OrderedValue(label="A", hash_value=1)
     c = _OrderedValue(label="M", hash_value=2)
 
-    components = _List(a, b, c).components
+    components = _List(components=(a, b, c)).components
 
-    assert components == [a, b, c]
+    assert components == (a, b, c)
     assert components[0] is a
     assert components[1] is b
     assert components[2] is c
@@ -99,9 +99,9 @@ def test_component_list_deduplicates_first_equal_value() -> None:
     duplicate = _OrderedValue(label="duplicate", hash_value=17, key="same")
     other = _OrderedValue(label="other", hash_value=4)
 
-    components = _List(first, duplicate, other).components
+    components = _List(components=(first, duplicate, other)).components
 
-    assert components == [first, other]
+    assert components == (first, other)
     assert components[0] is first
 
 
@@ -110,8 +110,8 @@ def test_component_list_keeps_none_and_duplicate_instance_contract() -> None:
     a = _OrderedValue(label="Z", hash_value=3)
     b = _OrderedValue(label="A", hash_value=1)
 
-    assert _List(None, a, None, b, a).components == [a, b]
-    assert _List(b, a, b).components == [b, a]
+    assert _List(components=(None, a, None, b, a)).components == (a, b)
+    assert _List(components=(b, a, b)).components == (b, a)
 
 
 def test_component_list_type_preserves_order() -> None:
@@ -119,11 +119,12 @@ def test_component_list_type_preserves_order() -> None:
     a = _OrderedValue(label="Z", hash_value=3)
     b = _OrderedValue(label="A", hash_value=1)
     c = _OrderedValue(label="M", hash_value=2)
-    components = _List(a, b, c)
+    components = _List(components=(a, b, c))
 
-    components.type(torch.float32)
+    converted = components.type(torch.float32)
 
-    assert components.components == [a, b, c]
+    assert components.components == (a, b, c)
+    assert converted.components == (a, b, c)
 
 
 def test_component_list_keeps_hashability_requirement() -> None:
@@ -132,17 +133,18 @@ def test_component_list_keeps_hashability_requirement() -> None:
     class Unhashable(_OrderedValue):
         __hash__ = None
 
+    unhashable = Unhashable(label="A", hash_value=1)
     with pytest.raises(TypeError):
-        _List(Unhashable("A", 1))
+        _List(components=(unhashable,))
 
 
 def test_classical_list_preserves_order_and_duplicate_label_guard() -> None:
     """Classical contributions retain input order and reject migrated label collisions."""
     a = _Classical(label="A", value=1.0)
     b = _Classical(label="B", value=2.0)
-    classicals = ClassicalList(a, b)
-    assert classicals.components == [a, b]
-    assert ClassicalList(a, a, b).components == [a, b]
+    classicals = ClassicalList(components=(a, b))
+    assert classicals.components == (a, b)
+    assert ClassicalList(components=(a, a, b)).components == (a, b)
 
     cache = classicals.get_cache(torch.tensor([1]), None)
     energies = classicals.get_energy(torch.zeros((1, 3)), cache)
@@ -153,7 +155,7 @@ def test_classical_list_preserves_order_and_duplicate_label_guard() -> None:
     first = _Classical(label="Repulsion")
     second = _Classical(label="Repulsion")
     with pytest.raises(ValueError, match="share the label"):
-        ClassicalList(first, second)
+        ClassicalList(components=(first, second))
 
 
 def test_interaction_and_functional_order_match() -> None:
@@ -161,16 +163,19 @@ def test_interaction_and_functional_order_match() -> None:
     positions = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
     field = ElectricField(field=torch.tensor([0.0, 0.0, 0.2]))
     field_grad = ElectricFieldGrad(field_grad=torch.eye(3))
-    interactions = InteractionList(field_grad, field)
-    cache = InteractionListCache()
-    cache[field_grad.label] = build_electric_field_grad_cache(
-        positions, field_grad.field_grad
+    interactions = InteractionList(components=(field_grad, field))
+    cache = InteractionListCache(
+        caches={
+            field_grad.label: build_electric_field_grad_cache(
+                positions, field_grad.field_grad
+            ),
+            field.label: build_electric_field_cache(positions, field.field),
+        }
     )
-    cache[field.label] = build_electric_field_cache(positions, field.field)
 
-    assert interactions.components == [field_grad, field]
-    assert list(cache.keys()) == [field_grad.label, field.label]
-    assert InteractionList(field, field).components == [field]
+    assert interactions.components == (field_grad, field)
+    assert list(cache.caches) == [field_grad.label, field.label]
+    assert InteractionList(components=(field, field)).components == (field,)
 
 
 def test_interaction_list_rejects_distinct_duplicate_label() -> None:
@@ -179,7 +184,7 @@ def test_interaction_list_rejects_distinct_duplicate_label() -> None:
     second = ElectricField(field=torch.ones(3))
 
     with pytest.raises(ValueError, match="share the label"):
-        InteractionList(first, second)
+        InteractionList(components=(first, second))
 
 
 def test_component_list_process_order_is_input_order() -> None:
@@ -189,20 +194,23 @@ def test_component_list_process_order_is_input_order() -> None:
     import sys
 
     program = """
+from tad_mctc.tree import context
+from dxtb._src.components.base import Component
 from dxtb._src.components.list import ComponentList
-class C:
-    def __init__(self, label, hash_value):
-        self.label, self.hash_value = label, hash_value
+class C(Component):
+    hash_value: int = context(default=0)
     def __hash__(self):
         return self.hash_value
     def __eq__(self, other):
         return self is other
 class L(ComponentList):
-    component_type = object
-    def get_energy(self, *args, **kwargs): pass
-    def get_cache(self, *args, **kwargs): pass
-items = [C('Z', 3), C('A', 1), C('M', 2)]
-print(','.join(x.label for x in L(*items).components))
+    component_type = C
+items = [
+    C(label='Z', hash_value=3),
+    C(label='A', hash_value=1),
+    C(label='M', hash_value=2),
+]
+print(','.join(x.label for x in L(components=tuple(items)).components))
 """
     for seed in ("0", "1", "37"):
         env = os.environ.copy()

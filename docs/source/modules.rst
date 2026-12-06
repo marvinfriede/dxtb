@@ -8,6 +8,7 @@ Modules
 
    dxtb
    dxtb.config
+   dxtb.exceptions
    dxtb.integrals
    dxtb.labels
    dxtb.typing

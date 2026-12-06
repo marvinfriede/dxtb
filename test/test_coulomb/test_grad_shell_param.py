@@ -24,10 +24,10 @@ import pytest
 import torch
 from tad_mctc.autograd import dgradcheck, dgradgradcheck
 from tad_mctc.batch import pack
+from tad_mctc.typing import DD, Callable, Tensor
 
 from dxtb import GFN1_XTB, IndexHelper
 from dxtb._src.components.interactions.coulomb import ES2
-from dxtb._src.typing import DD, Callable, Tensor
 
 from ..conftest import DEVICE, NONDET_TOL
 from ..utils import get_elem_param

@@ -27,10 +27,10 @@ import pytest
 import torch
 from tad_mctc import read, read_chrg
 from tad_mctc.convert import reshape_fortran
+from tad_mctc.typing import DD, Tensor
 from torch.func import jacrev
 
 from dxtb import GFN1_XTB, Calculator
-from dxtb._src.typing import DD, Tensor
 
 from ..conftest import DEVICE
 from ..test_classical.test_dispersion.samples import samples as samples_disp

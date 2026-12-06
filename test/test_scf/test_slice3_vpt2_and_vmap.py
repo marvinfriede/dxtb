@@ -213,8 +213,18 @@ def test_symmetric_inverse_sqrt_vpt2_degenerate_overlap() -> None:
     torch.testing.assert_close(mapped, serial, atol=1e-12, rtol=1e-12)
 
 
-@pytest.mark.parametrize("mol_name", ["H2O", "NH3", "CH4"])
-@pytest.mark.parametrize("etemp", [0.0, 300.0])
+@pytest.mark.parametrize(
+    ("etemp", "mol_name"),
+    [
+        (0.0, "H2O"),
+        (0.0, "NH3"),
+        # Slow (20 s to 100 s each); run nightly with the tests marked `slow`.
+        pytest.param(0.0, "CH4", marks=pytest.mark.slow),
+        pytest.param(300.0, "H2O", marks=pytest.mark.slow),
+        pytest.param(300.0, "NH3", marks=pytest.mark.slow),
+        pytest.param(300.0, "CH4", marks=pytest.mark.slow),
+    ],
+)
 def test_vpt2_nuclear_derivatives_1st_to_4th_order(
     mol_name: str, etemp: float
 ) -> None:
@@ -260,6 +270,8 @@ def test_vpt2_nuclear_derivatives_1st_to_4th_order(
         torch.testing.assert_close(h_fr, h_rf, atol=1e-8, rtol=1e-8)
 
 
+# Slow (over 20 s); runs nightly with the tests marked `slow`.
+@pytest.mark.slow
 def test_vpt2_implicit_matches_unrolled_to_4th_order_on_degenerate_ch4() -> (
     None
 ):

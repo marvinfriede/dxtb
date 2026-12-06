@@ -49,49 +49,47 @@ def test_system_owns_frozen_repulsion_setup(method) -> None:
         par=ParamModule(method, device=DEVICE, dtype=torch.double)
     ).setup(numbers)
 
-    assert system.term(Repulsion) is not None
-    assert isinstance(system.term(Repulsion).setup, Node)
-    assert type(system.term(Repulsion).setup) is RepulsionSetup
-    assert {field.name for field in fields(system.term(Repulsion).setup)} == {
+    assert "Repulsion" in system.classicals.labels
+    rep = system.classicals.get_interaction("Repulsion")
+    rep_setup = system.classical_cache["Repulsion"]
+    assert isinstance(rep_setup, Node)
+    assert type(rep_setup) is RepulsionSetup
+    assert {field.name for field in fields(rep_setup)} == {
         "arep",
         "zeff",
         "kexp",
         "mask",
         "cutoff",
     }
-    leaves, spec = _pytree.tree_flatten(system.term(Repulsion).setup)
+    leaves, spec = _pytree.tree_flatten(rep_setup)
     rebuilt = _pytree.tree_unflatten(leaves, spec)
     assert type(rebuilt) is RepulsionSetup
     assert all(a is b for a, b in zip(leaves, _pytree.tree_leaves(rebuilt)))
 
-    converted = system.term(Repulsion).setup.to(dtype=torch.float32)
+    converted = rep_setup.to(dtype=torch.float32)
     assert converted.arep.dtype == torch.float32
     assert converted.mask.dtype == torch.bool
-    meta = system.term(Repulsion).setup.to(device="meta")
+    meta = rep_setup.to(device="meta")
     assert meta.arep.device.type == "meta"
     assert meta.mask.dtype == torch.bool
 
-    batched = stack(
-        (system.term(Repulsion).setup, system.term(Repulsion).setup)
-    )
+    batched = stack((rep_setup, rep_setup))
     assert type(batched) is RepulsionSetup
     assert batched.arep.shape[0] == 2
 
     forbidden = (Param, ParamModule, Model, Repulsion)
     assert all(
-        not isinstance(
-            getattr(system.term(Repulsion).setup, field.name), forbidden
-        )
-        for field in fields(system.term(Repulsion).setup)
+        not isinstance(getattr(rep_setup, field.name), forbidden)
+        for field in fields(rep_setup)
     )
     with pytest.raises(FrozenInstanceError):
-        system.term(Repulsion).setup.cutoff = torch.tensor(1.0)  # type: ignore[misc]
-    first = system.term(Repulsion).component.get_cache(numbers, system.ihelp)
-    second = system.term(Repulsion).component.get_cache(numbers, system.ihelp)
+        rep_setup.cutoff = torch.tensor(1.0)  # type: ignore[misc]
+    first = rep.get_cache(numbers, system.ihelp)
+    second = rep.get_cache(numbers, system.ihelp)
     assert type(first) is RepulsionSetup
     assert first is not second
-    assert not hasattr(system.term(Repulsion).component, "cache")
-    assert not hasattr(system.term(Repulsion).component, "_cachevars")
+    assert not hasattr(rep, "cache")
+    assert not hasattr(rep, "_cachevars")
 
 
 def test_core_repulsion_transforms_and_legacy_parity() -> None:
@@ -104,12 +102,11 @@ def test_core_repulsion_transforms_and_legacy_parity() -> None:
     par.set_differentiable("element.H.arep")
     parameter = par.get("element.H.arep")
     system = Model(par=par, config=Config.create(exclude="scf")).setup(numbers)
-    core = system.term(Repulsion).setup
-    repulsion = system.term(Repulsion).component
+    core = system.classical_cache["Repulsion"]
+    repulsion = system.classicals.get_interaction("Repulsion")
     assert core is not None and repulsion is not None
-    descriptor = next(
-        term for term in system.classical_terms if term.component is repulsion
-    )
+    descriptor = next(c for c in system.classicals if c is repulsion)
+    descriptor_setup = system.classical_cache[descriptor.label]
     charge = torch.zeros(1, dtype=positions.dtype, device=positions.device)
     direction = torch.arange(
         positions.numel(), dtype=positions.dtype, device=positions.device
@@ -126,8 +123,8 @@ def test_core_repulsion_transforms_and_legacy_parity() -> None:
     )[0]
 
     pos_desc = positions.clone().requires_grad_(True)
-    desc_energy = descriptor.component.get_energy(
-        pos_desc, descriptor.setup, charge=charge
+    desc_energy = descriptor.get_energy(
+        pos_desc, descriptor_setup, charge=charge
     ).sum()
     desc_pos_grad, desc_par_grad = torch.autograd.grad(
         desc_energy, (pos_desc, parameter), create_graph=True
@@ -186,15 +183,15 @@ def test_core_repulsion_ignores_legacy_object_parameter_mutation() -> None:
 
     before = system.singlepoint(positions)
     before_repulsion = dict(before.classical)["Repulsion"]
-    assert system.term(Repulsion) is not None
-    setup_cutoff = system.term(Repulsion).setup.cutoff.clone()
+    assert "Repulsion" in system.classicals.labels
+    setup_cutoff = system.classical_cache["Repulsion"].cutoff.clone()
     with torch.no_grad():
-        system.term(Repulsion).component.cutoff.fill_(0.0)
+        system.classicals.get_interaction("Repulsion").cutoff.fill_(0.0)
     after = system.singlepoint(positions.clone())
     after_repulsion = dict(after.classical)["Repulsion"]
     torch.testing.assert_close(after_repulsion, before_repulsion)
     torch.testing.assert_close(
-        system.term(Repulsion).setup.cutoff, setup_cutoff
+        system.classical_cache["Repulsion"].cutoff, setup_cutoff
     )
 
     parameter = dict(par.named_parameters())[
@@ -217,7 +214,7 @@ def test_exact_repulsion_update_and_reset_are_rejected() -> None:
         dtype=torch.double,
         opts={"verbosity": 0},
     )
-    assert calc.system.term(Repulsion) is not None
+    assert "Repulsion" in calc.system.classicals.labels
 
 
 def test_calculator_reset_preserves_repulsion_setup() -> None:
@@ -232,11 +229,11 @@ def test_calculator_reset_preserves_repulsion_setup() -> None:
     ]
     parameter.requires_grad_(True)
     calc = Calculator(numbers, par, dtype=torch.double, opts={"verbosity": 0})
-    setup = calc.system.term(Repulsion).setup
+    setup = calc.system.classical_cache["Repulsion"]
     first = calc.singlepoint(positions)
     second = calc.singlepoint(positions.clone())
 
-    assert calc.system.term(Repulsion).setup is setup
+    assert calc.system.classical_cache["Repulsion"] is setup
     torch.testing.assert_close(first.energy, second.energy)
     assert setup is not None
     (gradient,) = torch.autograd.grad(setup.arep.sum(), parameter)
@@ -265,9 +262,9 @@ def test_custom_exact_repulsion_replaces_excluded_builtin() -> None:
         classical=(custom,),
     ).setup(numbers)
 
-    assert system.term(Repulsion).component is custom
+    assert system.classicals.get_interaction("Repulsion") is custom
     torch.testing.assert_close(
-        system.term(Repulsion).setup.cutoff,
+        system.classical_cache["Repulsion"].cutoff,
         torch.tensor(1.0, device=DEVICE, dtype=torch.double),
     )
     result = system.singlepoint(positions)

@@ -48,9 +48,9 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import torch
 from tad_mctc.autograd import attach_gradient, nested_jvp
 from tad_mctc.tools.compile import is_compiling
+from tad_mctc.typing import Tensor
 from torch.utils import _pytree as pytree
 
-from dxtb._src.typing import Tensor
 from dxtb._src.utils.tensors import (
     disable_functorch,
     tracks_derivatives,

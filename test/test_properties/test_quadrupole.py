@@ -29,10 +29,10 @@ from __future__ import annotations
 import pytest
 import torch
 from tad_mctc.batch import pack
+from tad_mctc.typing import DD, Tensor
 from tad_mctc.units import VAA2AU
 
 from dxtb import GFN1_XTB, Calculator
-from dxtb._src.typing import DD, Tensor
 
 from ..conftest import DEVICE
 from ..utils import scf_options

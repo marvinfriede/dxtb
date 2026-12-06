@@ -1,9 +1,12 @@
 # Grouped-vmap heterogeneous batching
 
-Status: **current architecture** for batched `Calculator.singlepoint` and
-`evaluate_packed_systems`. It replaces the canonical cross-composition padding
-route (C8b.3, E6bimpl.0–2, E7 padding safety for mixed buckets). Documents
-describing that route are historical.
+Status: **historical.** Commit `0a7e07bc` replaced grouped vmap with the
+`SingleSystem`/`PaddedBatch` runners (`dxtb._src.calculators.batch`), which
+evaluate each batch entry with its own 1D `System` in a plain loop and
+right-pad the outputs. `lane_evaluation`, `group_lanes`,
+`build_calculator_lane_systems`, and `evaluate_packed_systems` no longer
+exist. Grouped vmap itself had replaced the canonical cross-composition
+padding route (C8b.3, E6bimpl.0–2, E7 padding safety for mixed buckets).
 
 ## Contract
 

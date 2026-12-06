@@ -23,13 +23,13 @@ from enum import Enum
 from math import isfinite
 from numbers import Real
 from operator import index
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import torch
+from tad_mctc.typing import Tensor
 
 from dxtb._src.constants import defaults, labels
 from dxtb._src.scf.problem import SCFDifferentiation
-from dxtb._src.typing import Any, Tensor
 
 if TYPE_CHECKING:
     from dxtb._src.scf.converger import SCFConverger

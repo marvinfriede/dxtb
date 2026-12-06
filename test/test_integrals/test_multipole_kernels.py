@@ -25,6 +25,7 @@ import math
 
 import pytest
 import torch
+from tad_mctc.typing import DD, Tensor
 
 from dxtb._src.integral.driver.pytorch.impls.kernels import (
     ALGORITHMS,
@@ -40,7 +41,6 @@ from dxtb._src.integral.driver.pytorch.impls.pipeline import (
     assemble_multipole_1d,
     assemble_overlap_1d,
 )
-from dxtb._src.typing import DD, Tensor
 
 from ..conftest import DEVICE
 

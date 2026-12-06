@@ -61,6 +61,7 @@ from dxtb import calculators as calculators
 from dxtb.calculators import Result as Result
 from dxtb import components as components
 from dxtb import config as config
+from dxtb import exceptions as exceptions
 from dxtb import integrals as integrals
 from dxtb import labels as labels
 from dxtb import typing as typing

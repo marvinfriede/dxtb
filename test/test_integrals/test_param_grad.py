@@ -22,13 +22,15 @@ integrals.
 
 from __future__ import annotations
 
+from typing import Literal
+
 import pytest
 import torch
+from tad_mctc.typing import DD, Tensor
 
 from dxtb import Calculator
 from dxtb._src.basis.bas import Basis, CGTOExpansion
-from dxtb._src.exlibs.available import has_libcint
-from dxtb._src.typing import DD, Literal, Tensor
+from dxtb._src.integral.driver.libcint.available import has_libcint
 
 from ..conftest import DEVICE
 from ..utils import get_param_module, setup_with_parameter

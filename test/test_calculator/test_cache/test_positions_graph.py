@@ -23,10 +23,10 @@ from __future__ import annotations
 
 import pytest
 import torch
+from tad_mctc.typing import DD, Tensor
 
 from dxtb import GFN1_XTB, GFN2_XTB, labels
-from dxtb._src.exlibs.available import has_libcint
-from dxtb._src.typing import DD, Tensor
+from dxtb._src.integral.driver.libcint.available import has_libcint
 from dxtb.calculators import AutogradCalculator
 
 from ...conftest import DEVICE

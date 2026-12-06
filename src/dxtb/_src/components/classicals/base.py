@@ -29,9 +29,11 @@ supplied to the :meth:`~Classical.get_energy` method.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import Any
+
+from tad_mctc.typing import Tensor
 
 from dxtb import IndexHelper
-from dxtb._src.typing import Any, Tensor
 
 from ..base import Component, ComponentCache
 

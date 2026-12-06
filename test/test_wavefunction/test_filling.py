@@ -31,11 +31,11 @@ import torch
 from scipy.optimize import brentq
 from tad_mctc.autograd import dgradcheck, dgradgradcheck
 from tad_mctc.batch import pack
+from tad_mctc.typing import DD
 from tad_mctc.units import KELVIN2AU
 from torch.func import jacrev
 
 from dxtb import GFN1_XTB, IndexHelper
-from dxtb._src.typing import DD
 from dxtb._src.wavefunction import filling
 from dxtb.config import ConfigSCF
 

@@ -51,8 +51,7 @@ import torch
 from tad_mctc import storch
 from tad_mctc.batch import real_atoms, real_pairs
 from tad_mctc.data.radii import VDW_D3
-
-from dxtb._src.typing import DD, Tensor
+from tad_mctc.typing import DD, Tensor
 
 __all__ = ["get_born_radii"]
 

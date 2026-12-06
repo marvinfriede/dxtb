@@ -21,14 +21,15 @@ Run tests for repulsion contribution.
 from __future__ import annotations
 
 from math import sqrt
+from typing import Literal
 
 import pytest
 import torch
 from tad_mctc.batch import pack
+from tad_mctc.typing import DD
 
 from dxtb import IndexHelper
 from dxtb._src.components.classicals import new_repulsion
-from dxtb._src.typing import DD, Literal
 
 from ...conftest import DEVICE
 from ...utils import get_param_module

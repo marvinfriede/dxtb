@@ -23,9 +23,11 @@ from __future__ import annotations
 import copy
 import dataclasses
 from pathlib import Path
+from typing import Any, Literal
 
 import torch
 from tad_mctc.data import pse
+from tad_mctc.typing import Size, Tensor
 
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, IndexHelper, Param, ParamModule
 from dxtb._src.basis.bas import Basis
@@ -39,7 +41,6 @@ from dxtb._src.integral.driver.pytorch import (
 )
 from dxtb._src.param import as_param_module
 from dxtb._src.param.element import Element
-from dxtb._src.typing import Any, Literal, Size, Tensor
 
 coordfile = Path(
     Path(__file__).parent, "test_singlepoint/mols/H2/coord"

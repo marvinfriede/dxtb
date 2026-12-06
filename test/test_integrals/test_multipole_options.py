@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import torch
 from tad_mctc.batch import deflate, pack
+from tad_mctc.typing import DD, Tensor
 
 from dxtb import GFN1_XTB as par
 from dxtb import IndexHelper
@@ -27,7 +28,6 @@ from dxtb._src.integral.driver.pytorch import (
     PytorchIntegralSetup,
     build_quadrupole,
 )
-from dxtb._src.typing import DD, Tensor
 
 from ..conftest import DEVICE
 from ..utils import make_basis, pytorch_setup

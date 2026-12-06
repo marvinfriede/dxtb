@@ -24,9 +24,9 @@ import pytest
 import torch
 from tad_mctc.batch import pack
 from tad_mctc.convert import symbol_to_number
+from tad_mctc.typing import DD
 
 from dxtb import IndexHelper
-from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
 

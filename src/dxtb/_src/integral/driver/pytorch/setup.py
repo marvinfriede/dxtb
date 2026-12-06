@@ -28,10 +28,10 @@ from typing import Sequence
 import torch
 import torch.nn.functional as F
 from tad_mctc.tree import Node, child, context
+from tad_mctc.typing import Tensor
 
 from dxtb._src.basis.bas import CGTOExpansion
 from dxtb._src.basis.indexhelper import IndexHelper
-from dxtb._src.typing import Tensor
 
 from .impls.kernels import DEFAULT_ALGORITHM, get_kernel
 from .impls.pairs import PairPlan, _normalized, prepare

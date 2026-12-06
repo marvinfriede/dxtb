@@ -28,9 +28,9 @@ import pytest
 import torch
 from tad_mctc import Structure
 from tad_mctc.batch import pack
+from tad_mctc.typing import DD
 
 from dxtb import GFN1_XTB
-from dxtb._src.typing import DD
 from dxtb.integrals.wrappers import overlap
 from dxtb.labels import INTDRIVER_PYTORCH
 

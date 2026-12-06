@@ -24,8 +24,7 @@ Averaging functions for hardnesses in GFN1-xTB.
 from __future__ import annotations
 
 from tad_mctc import storch
-
-from dxtb._src.typing import Callable, Tensor
+from tad_mctc.typing import Callable, Tensor
 
 AveragingFunction = Callable[[Tensor], Tensor]
 

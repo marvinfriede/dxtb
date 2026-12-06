@@ -510,10 +510,7 @@ def test_production_positive_budget_nonconvergence_policy(
     """Production FULL policy warns or raises after a positive failed budget."""
     from test.test_scf.test_map import _prepare_case
 
-    from dxtb._src.typing.exceptions import (
-        SCFConvergenceError,
-        SCFConvergenceWarning,
-    )
+    from dxtb._src.exceptions import SCFConvergenceError, SCFConvergenceWarning
 
     case = _prepare_case(
         GFN1_XTB,

@@ -40,13 +40,13 @@ from dxtb import IndexHelper
 from dxtb._src.param import ParamModule
 
 from .h0 import (
-    _UNSET,
     ANGULAR_LABELS,
     PAD,
+    UNSET,
     H0Setup,
-    _gather_common_h0,
-    _shell_pair_param,
-    _validate_h0_inputs,
+    gather_common_h0,
+    shell_pair_param,
+    validate_h0_inputs,
 )
 
 __all__ = [
@@ -115,12 +115,12 @@ def gather_gfn2_hscale(
             # and hence, always the same. The paper, however, specifically
             # mentions this.
             # tblite: xtb/gfn2.f90::new_gfn2_h0spec
-            value = _shell_pair_param(shell, label_i, label_j, dd)
+            value = shell_pair_param(shell, label_i, label_j, dd)
             if value is None and PAD in (label_i, label_j):
                 value = torch.tensor(1.0, **dd)  # dummy for padding
             elif value is None:
-                kii = _shell_pair_param(shell, label_i, label_i, dd)
-                kjj = _shell_pair_param(shell, label_j, label_j, dd)
+                kii = shell_pair_param(shell, label_i, label_i, dd)
+                kjj = shell_pair_param(shell, label_j, label_j, dd)
                 if kii is None or kjj is None:
                     raise KeyError(
                         "GFN2 Core Hamiltonian: missing shell parameters "
@@ -139,7 +139,7 @@ def setup_gfn2_h0(
     *,
     device: torch.device | None = None,
     dtype: torch.dtype | None = None,
-    cn: Any = _UNSET,
+    cn: Any = UNSET,
 ) -> H0Setup:
     """
     Gather composition-dependent GFN2-xTB H0 data.
@@ -164,19 +164,20 @@ def setup_gfn2_h0(
     H0Setup
         Composition-dependent GFN2-xTB H0 container.
     """
-    dd = _validate_h0_inputs(
+    dd = validate_h0_inputs(
         "gfn2", numbers, par, ihelp, device=device, dtype=dtype
     )
     # For GFN2-xTB all shells belong to the valence shell (no second H
     # s-shell), so the valence mask of the parametrization is all True.
-    common = _gather_common_h0(numbers, par, dd=dd)
+    common = gather_common_h0(numbers, par, dd=dd)
     unique = torch.unique(numbers)
     hscale = gather_gfn2_hscale(unique, ihelp, par, dd)
 
     # coordination number function (GFN2 double-exponential counting function)
-    cn_fn = cn_gfn2 if cn is _UNSET else cn
+    cn_fn = cn_gfn2 if cn is UNSET else cn
     if isinstance(cn_fn, CNModel):
         cn_fn = cn_fn.to(**dd)
+
     return H0Setup(
         ihelp=ihelp,
         hscale=hscale,

@@ -50,6 +50,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
+from typing import Any, Literal
 
 import torch
 from tad_mctc.autograd.checks import is_vmapped
@@ -62,6 +63,7 @@ from tad_mctc.storch.linsolve.result import (
     vnorm,
 )
 from tad_mctc.tools.compile import is_compiling
+from tad_mctc.typing import Tensor
 from torch.utils import _pytree as pytree
 
 from dxtb._src.components.interactions import (
@@ -69,7 +71,6 @@ from dxtb._src.components.interactions import (
     MultipoleLayout,
     Potential,
 )
-from dxtb._src.typing import Any, Literal, Tensor
 from dxtb._src.utils.tensors import (
     inputs_track_derivatives,
     tracks_derivatives,

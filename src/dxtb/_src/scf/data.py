@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 import torch
 from tad_mctc.tree import Node, child, context
+from tad_mctc.typing import Tensor
 from tad_mctc.units.energy import KELVIN2AU
 
 from dxtb import IndexHelper
@@ -38,7 +39,6 @@ from dxtb._src.components.interactions.base import (
 )
 from dxtb._src.constants import defaults
 from dxtb._src.integral.container import IntegralMatrices
-from dxtb._src.typing import Tensor
 from dxtb._src.wavefunction.filling import FermiStatus, _FermiCoreState
 
 from .spectral import (

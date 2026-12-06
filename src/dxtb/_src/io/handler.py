@@ -28,10 +28,10 @@ import json
 import logging
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import torch
-
-from dxtb._src.typing import Any, Generator, override
+from tad_mctc.typing import Generator, override
 
 from .output import (
     get_header,

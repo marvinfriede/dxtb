@@ -21,18 +21,12 @@ Typing
 Type annotations for ``dxtb``.
 """
 
-from dxtb._src.typing import DD as DD
-from dxtb._src.typing import Slicer as Slicer
-from dxtb._src.typing import Slicers as Slicers
-from dxtb._src.typing import Tensor as Tensor
-from dxtb._src.typing import TensorLike as TensorLike
-from dxtb._src.typing import override as override
+from tad_mctc.typing import DD as DD
+from tad_mctc.typing import Tensor as Tensor
+from tad_mctc.typing import override as override
 
 __all__ = [
     "DD",
-    "Slicer",
-    "Slicers",
     "Tensor",
-    "TensorLike",
     "override",
 ]

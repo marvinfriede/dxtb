@@ -23,9 +23,8 @@ from __future__ import annotations
 import pytest
 import torch
 from tad_mctc.convert import symmetrize
+from tad_mctc.typing import Tensor
 from torch.autograd.gradcheck import gradcheck
-
-from dxtb._src.typing import Tensor
 
 from ..conftest import DEVICE
 

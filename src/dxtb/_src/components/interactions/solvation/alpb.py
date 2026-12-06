@@ -57,23 +57,20 @@ Example
 
 from __future__ import annotations
 
+from typing import Any
+
 import torch
 from tad_mctc import storch
 from tad_mctc.batch import real_pairs
 from tad_mctc.convert import any_to_tensor
 from tad_mctc.data import VDW_D3
+from tad_mctc.exceptions import DeviceError
 from tad_mctc.tree import Node, child, context
+from tad_mctc.typing import DD, Tensor, override
 
 from dxtb import IndexHelper
+from dxtb._src.constants.defaults import TORCH_DTYPE
 from dxtb._src.param import Param, ParamModule, as_param_module
-from dxtb._src.typing import (
-    DD,
-    Any,
-    Tensor,
-    get_default_dtype,
-    override,
-)
-from dxtb._src.typing.exceptions import DeviceError
 from dxtb._src.utils.tensors import normalize_device
 
 from ..base import Interaction, InteractionCache
@@ -365,7 +362,7 @@ class GeneralizedBorn(Interaction):
         """
         dd: DD = {
             "device": numbers.device if device is None else device,
-            "dtype": get_default_dtype() if dtype is None else dtype,
+            "dtype": TORCH_DTYPE if dtype is None else dtype,
         }
         eps = any_to_tensor(dielectric_constant, **dd)
         alpbet = alpha / eps if alpb else torch.tensor(0.0, **dd)

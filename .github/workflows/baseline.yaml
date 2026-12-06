@@ -73,7 +73,7 @@ jobs:
           python3 -m pip install --upgrade pip
           python3 -m pip install torch==2.14.0 \
             --index-url https://download.pytorch.org/whl/cpu
-          python3 -m pip install -e ".[tox,libcint,pyscf]" \
+          python3 -m pip install -e ".[tox,libcint]" pyscf \
             -c constraints/baseline.txt
           python3 -m pip freeze
 

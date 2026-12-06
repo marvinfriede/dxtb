@@ -209,7 +209,6 @@ LAYER_MARKERS: dict[str, tuple[str, ...]] = {
     "test_interaction": ("physics_values",),
     "test_interaction/test_cache.py": ("cache",),
     "test_io": ("api_calculator",),
-    "test_libcint": ("integrals",),
     "test_loader": ("param",),
     "test_overlap": ("integrals", "physics_values"),
     "test_param": ("param",),

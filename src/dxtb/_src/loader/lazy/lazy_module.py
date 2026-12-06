@@ -36,8 +36,9 @@ Example
 from __future__ import annotations
 
 import importlib
+from typing import Any
 
-from dxtb._src.typing import Any, Callable, Sequence
+from tad_mctc.typing import Callable, Sequence
 
 
 def attach_module(package_name: str, submodules: Sequence[str]) -> tuple[

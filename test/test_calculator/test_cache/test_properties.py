@@ -20,10 +20,10 @@ from __future__ import annotations
 
 import pytest
 import torch
+from tad_mctc.typing import Tensor
 
 from dxtb import GFN1_XTB, Calculator
 from dxtb._src.calculators.result import Charges, Potential
-from dxtb._src.typing import Tensor
 from dxtb.calculators import AutogradCalculator
 
 from ...conftest import DEVICE

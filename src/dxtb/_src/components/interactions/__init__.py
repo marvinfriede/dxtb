@@ -25,5 +25,5 @@ from .base import Interaction
 from .container import *
 from .coulomb import *
 from .field import *
-from .list import InteractionList, InteractionListCache
+from .list import InteractionList, InteractionListCache, InteractionListSetup
 from .solvation import *

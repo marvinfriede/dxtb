@@ -43,12 +43,13 @@ Example
 
 from __future__ import annotations
 
+from typing import Any
+
 import torch
 from tad_mctc.batch import pack
 from tad_mctc.math import einsum
 from tad_mctc.tree import Node, child, context
-
-from dxtb._src.typing import Any, Tensor
+from tad_mctc.typing import Tensor
 
 from ..param import Param, ParamModule
 from ..param.element import get_elem_angular

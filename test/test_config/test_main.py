@@ -23,10 +23,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
+from tad_mctc.typing import get_default_dtype
 
 from dxtb._src.constants import defaults, labels
-from dxtb._src.exlibs.available import has_libcint
-from dxtb._src.typing import get_default_dtype
+from dxtb._src.integral.driver.libcint.available import has_libcint
 from dxtb.config import Config as Cfg
 from dxtb.scf import (
     BroydenConverger,

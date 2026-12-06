@@ -40,5 +40,4 @@ def test_empty() -> None:
     assert isinstance(c, ClassicalListCache)
 
     e = clist.get_energy(positions, c)
-    assert "none" in e
-    assert (e["none"] == torch.zeros(e["none"].shape)).all()
+    assert e == {}

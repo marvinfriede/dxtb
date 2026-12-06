@@ -126,16 +126,12 @@ def test_gfn1_public_vmap_preserves_classical_and_coulomb_terms() -> None:
     serial = [system.singlepoint(position) for position in positions]
 
     _assert_result_matches_serial(mapped, serial)
-    assert [
-        type(term.component).__name__ for term in system.classical_terms
-    ] == [
+    assert [type(c).__name__ for c in system.classicals] == [
         "Halogen",
         "DispersionD3",
         "Repulsion",
     ]
-    assert [
-        type(term.component).__name__ for term in system.interaction_terms
-    ] == [
+    assert [type(c).__name__ for c in system.interactions] == [
         "ES2",
         "ES3",
     ]
@@ -182,15 +178,11 @@ def test_gfn2_public_vmap_preserves_aggregate_builtin_families() -> None:
     serial = [system.singlepoint(position) for position in positions]
 
     _assert_result_matches_serial(mapped, serial)
-    assert [
-        type(term.component).__name__ for term in system.classical_terms
-    ] == [
+    assert [type(c).__name__ for c in system.classicals] == [
         "DispersionD4",
         "Repulsion",
     ]
-    assert [
-        type(term.component).__name__ for term in system.interaction_terms
-    ] == [
+    assert [type(c).__name__ for c in system.interactions] == [
         "ES2",
         "AES2",
         "ES3",
@@ -374,14 +366,12 @@ def test_gfn1_alpb_public_vmap_matches_serial_and_position_gradients() -> None:
     serial = [system.singlepoint(position) for position in positions]
 
     _assert_result_matches_serial(mapped, serial)
-    assert [
-        type(term.component).__name__ for term in system.interaction_terms
-    ] == [
+    assert [type(c).__name__ for c in system.interactions] == [
         "ES2",
         "ES3",
         "GeneralizedBorn",
     ]
-    assert system.term(GeneralizedBorn).setup is not None
+    assert system.interaction_setup.get("GeneralizedBorn") is not None
     without_solvation, _ = _model()
     no_solvation_result = without_solvation.setup(numbers).singlepoint(
         positions[0]

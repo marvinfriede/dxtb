@@ -28,7 +28,7 @@ Currently developed as an independent top-level Python package (`src/tad_dftd/`)
      - Version: `0.8.0` (`https://github.com/dftd4/tad-dftd4`)
      - License: `Apache-2.0`
    - `tad-mctc`:
-     - Version: `0.11.3` (`https://github.com/tad-mctc/tad-mctc`)
+     - Version: latest `main`, unreleased (`https://github.com/tad-mctc/tad-mctc`); `0.11.3` lacks `tad_mctc.neighbor.triangles`
      - License: `Apache-2.0`
    - `tad-multicharge`:
      - Version: `0.8.0` (`https://github.com/tad-mctc/tad-multicharge`)

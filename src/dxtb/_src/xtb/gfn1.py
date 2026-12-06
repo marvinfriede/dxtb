@@ -39,13 +39,13 @@ from dxtb import IndexHelper
 from dxtb._src.param import ParamModule
 
 from .h0 import (
-    _UNSET,
     ANGULAR_LABELS,
     PAD,
+    UNSET,
     H0Setup,
-    _gather_common_h0,
-    _shell_pair_param,
-    _validate_h0_inputs,
+    gather_common_h0,
+    shell_pair_param,
+    validate_h0_inputs,
 )
 
 __all__ = [
@@ -111,7 +111,7 @@ def gather_gfn1_hscale(
             kii.append(kpol)
             continue
 
-        k = _shell_pair_param(shell, label, label, dd)
+        k = shell_pair_param(shell, label, label, dd)
         kii.append(torch.tensor(1.0, **dd) if k is None else k)
 
     # -----------------------------------
@@ -124,7 +124,7 @@ def gather_gfn1_hscale(
             # we will read from the parametrization
             value = None
             if valence[i] == 1 and valence[j] == 1:
-                value = _shell_pair_param(
+                value = shell_pair_param(
                     shell, angular_labels[i], angular_labels[j], dd
                 )
             if value is None:
@@ -143,7 +143,7 @@ def setup_gfn1_h0(
     *,
     device: torch.device | None = None,
     dtype: torch.dtype | None = None,
-    cn: Any = _UNSET,
+    cn: Any = UNSET,
 ) -> H0Setup:
     """
     Gather composition-dependent GFN1-xTB H0 data.
@@ -168,15 +168,15 @@ def setup_gfn1_h0(
     H0Setup
         Composition-dependent GFN1-xTB H0 container.
     """
-    dd = _validate_h0_inputs(
+    dd = validate_h0_inputs(
         "gfn1", numbers, par, ihelp, device=device, dtype=dtype
     )
     # Include valence-shell mask for GFN1's polarizing second H s-function
-    common = _gather_common_h0(numbers, par, dd=dd)
+    common = gather_common_h0(numbers, par, dd=dd)
     hscale = gather_gfn1_hscale(ihelp, common["valence"], par, dd)
 
     # coordination number function (D3 exponential counting function)
-    cn_fn = cn_d3 if cn is _UNSET else cn
+    cn_fn = cn_d3 if cn is UNSET else cn
     if isinstance(cn_fn, CNModel):
         cn_fn = cn_fn.to(**dd)
     return H0Setup(

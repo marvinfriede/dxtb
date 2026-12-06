@@ -110,8 +110,12 @@ Each potential hook must return the partial derivative
 so that the variational SCF fixed point and implicit differentiation
 (``differentiation="implicit"``) remain consistent with unrolled differentiation
 (``differentiation="unrolled"``). Monopole hooks may omit ``qdp`` and ``qqp``
-from their signatures when unused; overriding dipole or quadrupole hooks
-automatically promotes the integral level when ``auto_int_level=True``.
+from their signatures when unused. An interaction that uses atomic dipole or
+quadrupole moments declares the integrals it needs as a class attribute, e.g.
+``int_level: ClassVar[int] = dxtb.labels.INTLEVEL_DIPOLE``; overriding a dipole
+(quadrupole) hook with a lower ``int_level`` raises a ``TypeError`` when the
+class is defined. With ``auto_int_level=True`` (default), the integral level is
+raised to the highest ``int_level`` of all interactions.
 Unlike classical setups,
 :meth:`~dxtb.components.base.Interaction.get_cache` is geometry-dependent and is
 evaluated fresh on each singlepoint call.
@@ -220,7 +224,10 @@ Transforms, ``vmap``, and Differentiation
   define ``__init__`` (use ``_normalize`` to fill in derived fields, or a
   classmethod constructor), and convert with ``.to()`` and ``.type()``. All
   floating-point tensors of a component share one dtype, and all its tensors
-  one device.
+  one device. Extra components are not converted: they must have the
+  floating-point dtype and the device of the parametrization, otherwise the
+  :class:`~dxtb.Calculator` (or ``Model``) raises a ``DtypeError`` or
+  ``DeviceError``. Converting the Calculator or System converts them along.
 - **Immutability**: A component's fields cannot be reassigned. To change a
   parameter, create a new component with ``component.replace(...)`` and build
   a new Model, System or :class:`~dxtb.Calculator` from it; a System keeps
@@ -230,8 +237,9 @@ Transforms, ``vmap``, and Differentiation
 - **Setup data**: ``get_cache`` must return a ``Node`` (such as a
   ``ClassicalCache`` or ``InteractionCache``), a tensor, ``None``, or a list,
   tuple (including a ``NamedTuple``) or dict of them; anything else raises
-  :class:`TypeError` at setup. Its floating-point dtype may differ from the
-  component's.
+  :class:`TypeError` at setup. Its tensors must have the floating-point dtype
+  and the device of the parametrization (classicals, at setup) or of the
+  positions (interactions, for each geometry); they are not converted.
 - **Hook purity and ``vmap`` compatibility**: ``get_cache``, ``get_energy``,
   and interaction potential/energy hooks must be pure functions of their
   arguments and the component's fields. Single-system evaluation operates on

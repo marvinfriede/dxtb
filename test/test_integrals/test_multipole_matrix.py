@@ -24,11 +24,12 @@ from __future__ import annotations
 import pytest
 import torch
 from tad_mctc import Structure
+from tad_mctc.typing import DD, Tensor
 from torch.func import jacfwd, jacrev
 
 from dxtb import GFN1_XTB as par
 from dxtb import IndexHelper
-from dxtb._src.exlibs.available import has_libcint
+from dxtb._src.integral.driver.libcint.available import has_libcint
 from dxtb._src.integral.driver.pytorch import (
     PytorchIntegralSetup,
     build_dipole,
@@ -40,7 +41,6 @@ from dxtb._src.integral.driver.pytorch.impls.kernels import (
     get_kernel,
 )
 from dxtb._src.integral.driver.pytorch.setup import _build_group_primitives
-from dxtb._src.typing import DD, Tensor
 from dxtb.integrals.wrappers import dipint, overlap, quadint
 from dxtb.labels import INTDRIVER_LIBCINT
 

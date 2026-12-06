@@ -16,7 +16,7 @@
 # limitations under the License.
 """Molecular properties and vibrational spectra subpackage."""
 
-from dxtb._src.typing import TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from . import vibration as vibration

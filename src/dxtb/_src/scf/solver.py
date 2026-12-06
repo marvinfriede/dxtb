@@ -22,14 +22,14 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import torch
 from tad_mctc.tree import Node, child, context
+from tad_mctc.typing import Tensor
 from torch.utils import _pytree as pytree
 
 from dxtb._src.constants import defaults
-from dxtb._src.typing import Any, Tensor
 from dxtb._src.utils.tensors import disable_functorch, unwrap_functorch_tensor
 from dxtb._src.wavefunction.filling import FermiStatus
 

@@ -20,18 +20,19 @@ Test collection of list of components.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 import torch
 
 from dxtb._src.components.list import ComponentList, ComponentListCache
-from dxtb._src.typing import Any
 
 from ..conftest import DEVICE
 
 
 def test_cache() -> None:
     cache = ComponentListCache()
-    assert len(list(cache.keys())) == 0
+    assert len(cache.caches) == 0
     assert not hasattr(cache, "cull")
     assert not hasattr(cache, "restore")
 

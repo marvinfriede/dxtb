@@ -24,12 +24,10 @@ species.
 
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import TYPE_CHECKING, Any, List, Mapping, Optional
 
 from pydantic import BaseModel
 from tad_mctc.data import pse
-
-from dxtb._src.typing import TYPE_CHECKING, Any, Mapping
 
 if TYPE_CHECKING:
     from torch import nn

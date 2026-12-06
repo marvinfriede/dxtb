@@ -21,7 +21,7 @@
 # baseline report were produced with. Install with
 #
 #   pip install torch==2.14.0 -c constraints/baseline.txt
-#   pip install -e ".[tox,libcint,pyscf]" -c constraints/baseline.txt
+#   pip install -e ".[tox,libcint]" pyscf -c constraints/baseline.txt
 #
 # Python 3.11. The baseline was recorded on CPU with the PyPI wheel of torch
 # 2.14.0 (build 2.14.0+cu130, CUDA 13.0, cuDNN 9.24; no GPU present). CI

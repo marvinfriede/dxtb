@@ -25,12 +25,13 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import torch
+from tad_mctc.typing import Tensor
 
-from dxtb._src.typing import Literal, Tensor
-from dxtb._src.typing.exceptions import (
+from dxtb._src.exceptions import (
     CGTOAzimuthalQuantumNumberError,
     CGTOPrimitivesError,
     CGTOPrincipalQuantumNumberError,

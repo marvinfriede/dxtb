@@ -29,10 +29,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
+from tad_mctc.typing import DD
 
 from dxtb._src.basis.slater import slater_to_gauss
-from dxtb._src.exlibs.available import has_pyscf
-from dxtb._src.typing import DD
 
 from ..utils import overlap_1d
 
@@ -43,17 +42,10 @@ SHELLS = {0: (3, 1, 1.2), 1: (3, 2, 1.1), 2: (4, 3, 0.9), 3: (4, 4, 1.3)}
 PERM_BY_L = {1: [1, 2, 0]}
 
 
-@pytest.mark.skipif(has_pyscf is False, reason="PySCF not installed")
 @pytest.mark.parametrize("la", [0, 1, 2, 3])
 @pytest.mark.parametrize("lb", [0, 1, 2, 3])
-def test_shell_pair_matches_pyscf(
-    la: int, lb: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # pylint: disable=import-outside-toplevel
-    from pyscf import gto
-
-    # dxtb's PySCF interface disables this globally on import
-    monkeypatch.setattr(gto.mole, "NORMALIZE_GTO", True)
+def test_shell_pair_matches_pyscf(la: int, lb: int) -> None:
+    gto = pytest.importorskip("pyscf.gto")
 
     dd: DD = {"dtype": torch.double, "device": torch.device("cpu")}
     a = np.array([0.1, -0.2, 0.3])

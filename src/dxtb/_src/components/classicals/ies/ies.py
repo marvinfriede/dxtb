@@ -32,17 +32,18 @@ model for given positions and total charge.
 from __future__ import annotations
 
 from functools import partial
+from typing import Any
 
 from tad_mctc import Structure
 from tad_mctc.convert import any_to_tensor
 from tad_mctc.ncoord import CNModel, erf_count
 from tad_mctc.tree import Node, child, context
+from tad_mctc.typing import Tensor, override
 from tad_multicharge.model.base import SolveMode
 from tad_multicharge.model.eeq import EEQModel
 
 from dxtb import IndexHelper
 from dxtb._src.components.base import numbers_to_tensors
-from dxtb._src.typing import Any, Tensor, override
 from dxtb._src.utils.tensors import structure_charge
 
 from ..base import Classical

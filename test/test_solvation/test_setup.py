@@ -23,6 +23,7 @@ from dataclasses import FrozenInstanceError, fields, replace
 import pytest
 import torch
 from tad_mctc.tree import Node, stack
+from tad_mctc.typing import Tensor
 from torch.utils import _pytree
 
 from dxtb import GFN1_XTB, Calculator, ParamModule
@@ -38,7 +39,6 @@ from dxtb._src.components.interactions.solvation.alpb import (
     setup_generalized_born,
 )
 from dxtb._src.param import Param
-from dxtb._src.typing import Tensor
 
 from ..conftest import DEVICE
 from ..utils import system_interaction_caches
@@ -313,7 +313,7 @@ def test_system_setup_bypasses_cache_and_freezes_configuration(
         auto_int_level=False,
     )
     system = model.setup(numbers)
-    setup = system.term(GeneralizedBorn).setup
+    setup = system.interaction_setup["GeneralizedBorn"]
     assert setup is not None
 
     def fail_get_cache(*args, **kwargs):
@@ -331,7 +331,7 @@ def test_system_setup_bypasses_cache_and_freezes_configuration(
     torch.testing.assert_close(
         data[component.label].mat, same_system_data[component.label].mat
     )
-    assert system.term(GeneralizedBorn).setup is setup
+    assert system.interaction_setup["GeneralizedBorn"] is setup
     result = system.singlepoint(positions)
     assert torch.isfinite(result.energy).all()
     torch.testing.assert_close(result.energy, baseline_energy)
@@ -341,11 +341,11 @@ def test_system_setup_bypasses_cache_and_freezes_configuration(
         interaction=(component,),
         auto_int_level=model.auto_int_level,
     ).setup(numbers)
-    assert changed.term(GeneralizedBorn).setup is not None
-    assert changed.term(GeneralizedBorn).setup.kernel == "still"
+    assert changed.interaction_setup.get("GeneralizedBorn") is not None
+    assert changed.interaction_setup["GeneralizedBorn"].kernel == "still"
     assert not torch.allclose(
         build_generalized_born_cache(
-            changed.term(GeneralizedBorn).setup, positions
+            changed.interaction_setup["GeneralizedBorn"], positions
         ).mat,
         data[component.label].mat,
     )
@@ -491,13 +491,13 @@ def test_exact_mutation_rejected_and_duplicates_rejected() -> None:
     numbers, _ = _geometry()
     component = _component(numbers)
     with pytest.raises(ValueError, match="GeneralizedBorn"):
-        InteractionList(component, _component(numbers))
+        InteractionList(components=(component, _component(numbers)))
 
     calculator = Calculator(
         numbers, GFN1_XTB, interaction=[component], dtype=torch.double
     )
-    setup = calculator.system.term(GeneralizedBorn).setup
-    assert calculator.system.term(GeneralizedBorn).setup is setup
+    setup = calculator.system.interaction_setup["GeneralizedBorn"]
+    assert calculator.system.interaction_setup["GeneralizedBorn"] is setup
 
 
 def test_python_dielectric_uses_requested_dtype() -> None:
@@ -585,12 +585,9 @@ def test_setup_converts_parameters_and_keeps_static_context() -> None:
     core_spec = _pytree.tree_flatten(core)[1]
     assert core_spec != _pytree.tree_flatten(still_core)[1]
     assert core_spec != _pytree.tree_flatten(no_alpb_core)[1]
-    assert (
-        Model(par=ParamModule(GFN1_XTB, **DD))
-        .setup(numbers)
-        .term(GeneralizedBorn)
-        is None
-    )
+    default = Model(par=ParamModule(GFN1_XTB, **DD)).setup(numbers)
+    assert "GeneralizedBorn" not in default.interactions.labels
+    assert "GeneralizedBorn" not in default.interaction_setup
 
 
 @pytest.mark.parametrize("alpb", [True, False])

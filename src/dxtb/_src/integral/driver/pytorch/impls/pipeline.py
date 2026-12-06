@@ -37,9 +37,9 @@ from math import pi, sqrt
 from typing import Callable
 
 import torch
+from tad_mctc.typing import Tensor
 
-from dxtb._src.typing import Tensor
-from dxtb._src.typing.exceptions import IntegralTransformError
+from dxtb._src.exceptions import IntegralTransformError
 
 from .trafo import NLM_CART, TRAFO
 

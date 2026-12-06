@@ -26,9 +26,9 @@ import torch
 from tad_mctc.autograd import dgradcheck
 from tad_mctc.batch import pack
 from tad_mctc.data.radii import VDW_D3
+from tad_mctc.typing import DD, Tensor
 
 from dxtb._src.components.interactions.solvation import born
-from dxtb._src.typing import DD, Tensor
 
 from ..conftest import DEVICE
 from .samples import samples

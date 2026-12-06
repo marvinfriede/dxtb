@@ -69,11 +69,11 @@ def test_ies_setup_is_frozen_and_cache_compatibility_is_fresh() -> None:
     """IES setup has explicit values and no persistent component cache."""
     numbers, _ = _geometry()
     system = _model(_module()).setup(numbers)
-    setup = system.term(IES).setup
+    setup = system.classical_cache["IES"]
 
     assert isinstance(setup, Node)
     assert type(setup) is IESSetup
-    assert system.term(IES) is not None
+    assert "IES" in system.classicals.labels
     assert {field.name for field in fields(setup)} == {
         "numbers",
         "eeq",
@@ -109,14 +109,14 @@ def test_ies_setup_is_frozen_and_cache_compatibility_is_fresh() -> None:
     with pytest.raises(ValueError, match="different structure"):
         stack((setup, setup.replace(cutoff=setup.cutoff + 1.0)))
 
-    legacy1 = system.term(IES).component.get_cache(numbers)
-    legacy2 = system.term(IES).component.get_cache(numbers)
+    legacy1 = system.classicals.get_interaction("IES").get_cache(numbers)
+    legacy2 = system.classicals.get_interaction("IES").get_cache(numbers)
     assert type(legacy1) is IESSetup
     assert type(legacy2) is IESSetup
     assert legacy1 is not legacy2
     assert setup.eeq is not legacy1.eeq
-    assert not hasattr(system.term(IES).component, "cache")
-    assert not hasattr(system.term(IES).component, "_cachevars")
+    assert not hasattr(system.classicals.get_interaction("IES"), "cache")
+    assert not hasattr(system.classicals.get_interaction("IES"), "_cachevars")
     with pytest.raises(FrozenInstanceError):
         setup.cutoff = 1.0  # type: ignore[misc]
 
@@ -126,7 +126,7 @@ def test_upstream_eeq_optional_solve_modes_match_schur() -> None:
     numbers, positions = _geometry()
     positions = positions.clone().requires_grad_(True)
     system = _model(_module()).setup(numbers)
-    setup = system.term(IES).setup
+    setup = system.classical_cache["IES"]
     assert setup is not None
     charge = torch.tensor(0.23, **DD)
     structure = Structure(numbers=numbers, positions=positions, charge=charge)
@@ -167,8 +167,8 @@ def test_dxtb_and_tad_dftd_wrappers_thread_solve_mode() -> None:
 
     numbers, positions = _geometry()
     system = _model(_module()).setup(numbers)
-    setup = system.term(IES).setup
-    ies_comp = system.term(IES).component
+    setup = system.classical_cache["IES"]
+    ies_comp = system.classicals.get_interaction("IES")
     assert setup is not None and ies_comp is not None
     charge = torch.tensor(0.23, **DD)
 
@@ -195,7 +195,7 @@ def test_core_ies_does_not_call_legacy_get_cache(monkeypatch) -> None:
     """Single-system IES construction uses System setup directly."""
     numbers, positions = _geometry()
     system = _model(_module()).setup(numbers)
-    assert system.term(IES) is not None
+    assert "IES" in system.classicals.labels
 
     def fail(*args, **kwargs):
         raise AssertionError("core called IES.get_cache")
@@ -260,7 +260,7 @@ def test_ies_geometry_transforms_and_charge_are_consistent() -> None:
     from torch.func import jacfwd, jvp, vmap
 
     numbers, positions = _geometry()
-    setup = _model(_module()).setup(numbers).term(IES).setup
+    setup = _model(_module()).setup(numbers).classical_cache["IES"]
     assert setup is not None
 
     def energy(pos: torch.Tensor) -> torch.Tensor:
@@ -329,8 +329,8 @@ def test_ies_model_state_and_setup_survive_calls_and_reset() -> None:
     ]
     leaf.requires_grad_(True)
     system = _model(par).setup(numbers)
-    setup = system.term(IES).setup
-    assert setup is not None and system.term(IES) is not None
+    setup = system.classical_cache["IES"]
+    assert setup is not None and "IES" in system.classicals.labels
 
     before_model = tuple(
         getattr(setup.eeq, name).clone()
@@ -352,7 +352,7 @@ def test_ies_model_state_and_setup_survive_calls_and_reset() -> None:
 
     # Raw mutation of the legacy object cannot change existing System output.
     with torch.no_grad():
-        system.term(IES).component.eeq_kcn.fill_(9.0)
+        system.classicals.get_interaction("IES").eeq_kcn.fill_(9.0)
     torch.testing.assert_close(_energy(system, positions), before)
 
     calc = Calculator(
@@ -362,9 +362,9 @@ def test_ies_model_state_and_setup_survive_calls_and_reset() -> None:
         opts={"exclude": EXCLUDE, "verbosity": 0},
         auto_int_level=False,
     )
-    calc_setup = calc.system.term(IES).setup
+    calc_setup = calc.system.classical_cache["IES"]
     calc_before = _energy(calc.system, positions)
-    assert calc.system.term(IES).setup is calc_setup
+    assert calc.system.classical_cache["IES"] is calc_setup
     torch.testing.assert_close(
         _energy(calc.system, positions.clone()), calc_before
     )
@@ -393,10 +393,11 @@ def test_exact_custom_ies_replaces_excluded_builtin_and_mutation_is_rejected() -
         config=Config.create(exclude=("ies", *EXCLUDE)),
         classical=(custom,),
     ).setup(numbers)
-    assert system.term(IES).component is custom
-    assert type(system.term(IES).setup) is IESSetup
-    assert isinstance(system.term(IES).setup.cutoff, float)
-    assert system.term(IES).setup.cutoff == pytest.approx(float(custom.cutoff))
+    assert system.classicals.get_interaction("IES") is custom
+    setup = system.classical_cache["IES"]
+    assert type(setup) is IESSetup
+    assert isinstance(setup.cutoff, float)
+    assert setup.cutoff == pytest.approx(float(custom.cutoff))
     energy = _energy(system, positions)
     assert not torch.isclose(
         energy,

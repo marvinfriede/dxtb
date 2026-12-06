@@ -23,10 +23,10 @@ from __future__ import annotations
 import pytest
 import torch
 from tad_mctc.data import pse
+from tad_mctc.typing import Tensor, get_default_dtype
 
 from dxtb import GFN1_XTB
 from dxtb._src.param.element import Element
-from dxtb._src.typing import Tensor, get_default_dtype
 from dxtb._src.utils import is_int_list
 
 from ..utils import get_elem_param

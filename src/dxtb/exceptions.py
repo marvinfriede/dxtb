@@ -15,17 +15,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """
-Typing
-======
+Exceptions
+==========
 
-This module contains all type annotations for this project.
-
-Since typing still significantly changes across different Python versions,
-all the special cases are handled here as well.
+Exceptions and warnings that ``dxtb`` raises during a calculation.
 """
 
-from . import exceptions
-from .builtin import *
-from .compat import *
-from .project import *
-from .pytorch import *
+from dxtb._src.exceptions import ParameterWarning as ParameterWarning
+from dxtb._src.exceptions import SCFConvergenceError as SCFConvergenceError
+from dxtb._src.exceptions import SCFConvergenceWarning as SCFConvergenceWarning
+
+__all__ = [
+    "ParameterWarning",
+    "SCFConvergenceError",
+    "SCFConvergenceWarning",
+]

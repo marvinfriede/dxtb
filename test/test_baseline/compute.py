@@ -45,10 +45,10 @@ from typing import Any, Callable
 
 import numpy as np
 import torch
+from tad_mctc.typing import Tensor
 
 from dxtb import GFN1_XTB, GFN2_XTB, Calculator, labels
 from dxtb._src.components.interactions.container import Charges
-from dxtb._src.typing import Tensor
 
 from .molecules import System
 
@@ -109,6 +109,18 @@ def _args(system: System) -> tuple[Tensor, Tensor | None]:
     return system.charge, system.spin
 
 
+def _interaction_energies(
+    interactions: Any, charges: Charges, cache: Any, ihelp: Any
+) -> dict[str, Tensor]:
+    """Energy of each interaction, keyed by label (``"none"`` if empty)."""
+    if len(interactions) == 0:
+        return {"none": torch.zeros_like(charges.mono)}
+    return {
+        i.label: i.get_energy(cache.get(i.label), charges, ihelp)
+        for i in interactions
+    }
+
+
 def _energy(system: System, method: str, driver: str) -> dict[str, Tensor]:
     calc = _calculator(system, method, driver)
     pos = system.positions.clone()
@@ -127,8 +139,8 @@ def _energy(system: System, method: str, driver: str) -> dict[str, Tensor]:
         icache = calc.interactions.get_cache(
             numbers=calc.numbers, positions=pos, ihelp=calc.ihelp
         )
-        eint = calc.interactions.get_energy_as_dict(
-            result_charges, icache, calc.ihelp
+        eint = _interaction_energies(
+            calc.interactions, result_charges, icache, calc.ihelp
         )
         for label, e in eint.items():
             out[f"energy.{label}"] = e.sum(-1)
@@ -167,8 +179,8 @@ def _energy(system: System, method: str, driver: str) -> dict[str, Tensor]:
                     else result_charges.quadrupole[b, :nat_b]
                 ),
             )
-            eint_b = sys_b.interactions.get_energy_as_dict(
-                ch_b, icache_b, sys_b.ihelp
+            eint_b = _interaction_energies(
+                sys_b.interactions, ch_b, icache_b, sys_b.ihelp
             )
             for label, e in eint_b.items():
                 per_label.setdefault(label, []).append(e.sum(-1))

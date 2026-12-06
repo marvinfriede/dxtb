@@ -22,10 +22,9 @@ from __future__ import annotations
 
 import os
 import platform
+from typing import Any
 
 import torch
-
-from dxtb._src.typing import Any
 
 __all__ = [
     "get_mkl_num_threads",

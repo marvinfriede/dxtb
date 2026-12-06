@@ -16,9 +16,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import torch
+from tad_mctc.typing import DD
 
 import dxtb
-from dxtb._src.typing import DD
 
 NREPEATS = 100
 n = 6000

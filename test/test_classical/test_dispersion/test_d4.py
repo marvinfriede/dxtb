@@ -27,6 +27,7 @@ import pytest
 import torch
 from tad_mctc import Structure
 from tad_mctc.batch import pack
+from tad_mctc.typing import DD, Tensor
 
 from dxtb._src.components.classicals.dispersion import (
     DispersionD4,
@@ -34,7 +35,6 @@ from dxtb._src.components.classicals.dispersion import (
 )
 from dxtb._src.param.gfn2 import GFN2_XTB
 from dxtb._src.scf.guess import get_eeq_guess
-from dxtb._src.typing import DD, Tensor
 from tad_dftd import D4Model
 from tad_dftd.model.weights import weight_references_d4
 from tad_dftd.reference.d4 import load_d4

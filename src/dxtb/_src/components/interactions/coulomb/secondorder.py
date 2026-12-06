@@ -59,17 +59,18 @@ Example
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 from tad_mctc import storch
 from tad_mctc.batch import real_pairs
 from tad_mctc.exceptions import DeviceError
 from tad_mctc.tree import Node, child, context
+from tad_mctc.typing import DD, Tensor, override
 
 from dxtb import IndexHelper
 from dxtb._src.constants import xtb
 from dxtb._src.param import Param, ParamModule, as_param_module
-from dxtb._src.typing import DD, Any, Tensor, override
 from dxtb._src.utils.scattergather import wrap_gather
 from dxtb._src.utils.tensors import normalize_device
 

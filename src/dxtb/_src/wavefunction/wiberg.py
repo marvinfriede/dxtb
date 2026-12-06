@@ -25,9 +25,9 @@ elements of the matrix product of the density and the overlap matrix.
 from __future__ import annotations
 
 import torch
+from tad_mctc.typing import Tensor
 
 from dxtb import IndexHelper
-from dxtb._src.typing import Tensor
 
 __all__ = ["get_bond_order"]
 

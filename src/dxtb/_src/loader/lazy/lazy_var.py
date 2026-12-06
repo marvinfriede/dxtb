@@ -48,8 +48,9 @@ Multiple variables can be lazily loaded using `:func:attach_vars`.
 from __future__ import annotations
 
 import importlib
+from typing import Any, Mapping
 
-from dxtb._src.typing import Any, Callable, Mapping, Sequence
+from tad_mctc.typing import Callable, Sequence
 
 __all__ = ["attach_var", "attach_vars"]
 

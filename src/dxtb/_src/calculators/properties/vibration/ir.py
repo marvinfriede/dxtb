@@ -23,11 +23,11 @@ Calculate IR intensities from the geometric dipole derivative.
 
 from __future__ import annotations
 
-import torch
-from tad_mctc.math import einsum
-from tad_mctc.units import AU2KMMOL
+from typing import Any, Literal, NoReturn
 
-from dxtb._src.typing import Any, Literal, NoReturn, Tensor
+from tad_mctc.math import einsum
+from tad_mctc.typing import Tensor
+from tad_mctc.units import AU2KMMOL
 
 from .result import BaseResult
 
@@ -49,8 +49,6 @@ class IRResult(BaseResult):
         self,
         freqs: Tensor,
         ints: Tensor,
-        device: torch.device | None = None,
-        dtype: torch.dtype | None = None,
     ) -> None:
         """
         Initialize the IR result.
@@ -61,18 +59,8 @@ class IRResult(BaseResult):
             Vibrational frequencies in atomic units.
         ints : Tensor
             IR intensities in atomic units.
-        device : torch.device | None, optional
-            Device of the tensors. If ``None``, the device of ``freqs`` is used.
-            Defaults to ``None``.
-        dtype : torch.dtype | None, optional
-            Data type of the tensors. If ``None``, the data type of ``freqs`` is
-            used. Defaults to ``None``.
         """
-        super().__init__(
-            freqs=freqs,
-            device=freqs.device if device is None else device,
-            dtype=freqs.dtype if dtype is None else dtype,
-        )
+        super().__init__(freqs)
         self._ints = ints
         self._ints_unit = "a.u."
 

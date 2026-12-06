@@ -26,10 +26,10 @@ from math import sqrt
 import pytest
 import torch
 from tad_mctc.batch import pack
+from tad_mctc.typing import DD, Tensor
 
 from dxtb import GFN2_XTB, IndexHelper
 from dxtb._src.param import Param, as_param_module
-from dxtb._src.typing import DD, Tensor
 from dxtb._src.xtb.gfn2 import setup_gfn2_h0
 
 from ..conftest import DEVICE

@@ -28,13 +28,13 @@ import pytest
 import tomli as toml
 import torch
 from tad_mctc.convert import symbol_to_number
+from tad_mctc.typing import DD
 
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, Calculator
 from dxtb._src.param import Param
 from dxtb._src.param.eeq import PEEQ
 from dxtb._src.param.meta import Meta
 from dxtb._src.param.short_range import PShortRange, PShortRangeBond
-from dxtb._src.typing import DD
 
 try:
     import tomli_w as toml_w  # type: ignore

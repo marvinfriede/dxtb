@@ -36,12 +36,9 @@ from dxtb import (
 from dxtb._src.calculators.model import Model
 from dxtb._src.calculators.properties.functional import system_energy
 from dxtb._src.components.interactions.field.efield import ElectricField
+from dxtb._src.exceptions import SCFConvergenceError, SCFConvergenceWarning
 from dxtb._src.scf.data import InteractionEntry
 from dxtb._src.scf.iterator import solve
-from dxtb._src.typing.exceptions import (
-    SCFConvergenceError,
-    SCFConvergenceWarning,
-)
 from dxtb.config import Config, ConfigFermi, ConfigSCF
 
 from ..utils import scf_options

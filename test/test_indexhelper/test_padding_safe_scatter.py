@@ -25,7 +25,7 @@ from torch.func import jacfwd, jacrev, vmap
 
 from dxtb import GFN1_XTB, IndexHelper
 from dxtb._src.calculators.model import Model
-from dxtb._src.exlibs.available import has_libcint
+from dxtb._src.integral.driver.libcint.available import has_libcint
 from dxtb._src.param import ParamModule
 from dxtb._src.utils.scattergather import wrap_scatter_reduce
 from dxtb.config import Config

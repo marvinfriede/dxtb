@@ -133,7 +133,7 @@ jobs:
           TOXENV: ${{ env.TOXENV }}
 
       - name: Unittests with tox
-        run: EXTRAS=pyscf tox -e ${TOXENV}-libcint
+        run: TEST_DEPS=pyscf tox -e ${TOXENV}-libcint
         env:
           TOXENV: ${{ env.TOXENV }}
 

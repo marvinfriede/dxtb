@@ -27,11 +27,11 @@ import warnings
 
 import torch
 from tad_mctc.convert import any_to_tensor
+from tad_mctc.typing import DD, Tensor
 
 from dxtb._src.constants import xtb
+from dxtb._src.exceptions import ParameterWarning
 from dxtb._src.param import Param, ParamModule, as_param_module
-from dxtb._src.typing import DD, Tensor
-from dxtb._src.typing.exceptions import ParameterWarning
 
 from .rep import Repulsion
 

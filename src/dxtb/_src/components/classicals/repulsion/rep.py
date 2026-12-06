@@ -66,10 +66,10 @@ import torch
 from tad_mctc import storch
 from tad_mctc.batch import real_pairs
 from tad_mctc.tree import Node, child
+from tad_mctc.typing import Tensor, override
 
 from dxtb import IndexHelper
 from dxtb._src.constants import xtb
-from dxtb._src.typing import Tensor, override
 
 from ..base import Classical
 

@@ -54,9 +54,9 @@ from .h0 import (
     ANGULAR_LABELS,
     PAD,
     H0Setup,
-    _gather_common_h0,
-    _shell_pair_param,
-    _validate_h0_inputs,
+    gather_common_h0,
+    shell_pair_param,
+    validate_h0_inputs,
 )
 
 __all__ = [
@@ -313,7 +313,7 @@ def gather_gfn0_hscale(
     for i, label_i in enumerate(angular_labels):
         for j, label_j in enumerate(angular_labels):
             # Check both shell-pair orderings (e.g. "sp" and "ps")
-            value = _shell_pair_param(shell, label_i, label_j, dd)
+            value = shell_pair_param(shell, label_i, label_j, dd)
             if value is None and PAD in (label_i, label_j):
                 value = torch.tensor(1.0, **dd)  # dummy for padding
             elif value is None:
@@ -354,7 +354,7 @@ def setup_gfn0_h0(
     GFN0H0Setup
         Composition-dependent GFN0-xTB H0 container.
     """
-    dd = _validate_h0_inputs(
+    dd = validate_h0_inputs(
         "gfn0", numbers, par, ihelp, device=device, dtype=dtype
     )
     if par.is_none("eeq"):
@@ -362,7 +362,7 @@ def setup_gfn0_h0(
     if par.get("eeq.cn") != "erf":
         raise ValueError("GFN0 Hamiltonian only supports erf CN.")
 
-    common = _gather_common_h0(numbers, par, dd=dd, element_pad=0)
+    common = gather_common_h0(numbers, par, dd=dd, element_pad=0)
     unique = torch.unique(numbers)
     hscale = gather_gfn0_hscale(unique, ihelp, par, dd)
 

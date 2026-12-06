@@ -25,10 +25,10 @@ from math import sqrt
 import pytest
 import torch
 from tad_mctc.batch import pack
+from tad_mctc.typing import DD
 
 from dxtb import IndexHelper
 from dxtb._src.components.classicals import new_halogen
-from dxtb._src.typing import DD
 
 from ...conftest import DEVICE
 from ...utils import get_param_module

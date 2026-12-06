@@ -27,6 +27,7 @@ from pathlib import Path
 import torch
 from tad_mctc import read, units
 from tad_mctc.batch import pack
+from tad_mctc.typing import Tensor
 
 from dxtb import Calculator
 from dxtb._src import io
@@ -34,7 +35,6 @@ from dxtb._src.calculators.config import Config
 from dxtb._src.calculators.result import Result
 from dxtb._src.constants import labels
 from dxtb._src.timing import timer
-from dxtb._src.typing import Tensor
 
 __all__ = ["Driver"]
 

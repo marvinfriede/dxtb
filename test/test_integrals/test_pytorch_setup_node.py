@@ -18,9 +18,12 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 import torch
 from tad_mctc.tree import Node, stack
+from tad_mctc.typing import Tensor
 from torch.func import jacfwd, jacrev, jvp, vmap
 from torch.utils._pytree import tree_flatten, tree_unflatten
 
@@ -33,7 +36,6 @@ from dxtb._src.integral.driver.pytorch.impls.pairs import (
 )
 from dxtb._src.integral.driver.pytorch.setup import PytorchIntegralSetup
 from dxtb._src.param import ParamModule
-from dxtb._src.typing import Any, Tensor
 
 from ..utils import make_basis, pytorch_setup
 from .samples import samples
@@ -69,7 +71,7 @@ def test_system_owns_registered_pair_nodes_and_conversion_is_isolated(
         return original_prepare(ihelp, device, *args, **kwargs)
 
     monkeypatch.setattr(pytorch_setup_module, "prepare", count_prepare)
-    system = calc.model.setup(numbers, dd=calc.dd)
+    system = calc.model.setup(numbers).to(**calc.dd)
     assert len(prepare_calls) == 1
     assert system.integral_setup is not None
     setup = system.integral_setup.pytorch

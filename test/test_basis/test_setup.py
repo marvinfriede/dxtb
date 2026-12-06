@@ -23,15 +23,15 @@ from __future__ import annotations
 import pytest
 import torch
 from tad_mctc import Structure
+from tad_mctc.typing import DD
 
 from dxtb import IndexHelper
-from dxtb._src.exlibs import libcint
-from dxtb._src.exlibs.available import has_libcint
-from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
 from ..utils import get_param_module, libcint_setup, make_basis
 from .samples import samples
+
+libcint = pytest.importorskip("tad_libcint")
 
 sample_list = ["H2", "LiH", "Li2", "H2O", "S", "SiH4", "MB16_43_01"]
 
@@ -47,7 +47,6 @@ batch_pairs = [
 ]
 
 
-@pytest.mark.skipif(not has_libcint, reason="libcint not available")
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
 @pytest.mark.parametrize("name", sample_list)
 def test_single(dtype: torch.dtype, name: str):
@@ -78,7 +77,6 @@ def test_single(dtype: torch.dtype, name: str):
             assert [shell.angmom for shell in shells] == [0, 1, 2]
 
 
-@pytest.mark.skipif(not has_libcint, reason="libcint not available")
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
 @pytest.mark.parametrize("name1, name2", batch_pairs)
 def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:

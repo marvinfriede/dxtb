@@ -34,11 +34,10 @@ quantities must be carried out separately.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Any, Dict, Optional, Type
 
 from pydantic import BaseModel
-
-from dxtb._src.typing import Any, PathLike, Self, Type
+from tad_mctc.typing import PathLike, Self
 
 # prefix to avoid name clashes with class names of actual implementations
 from .charge import PSecondOrder

@@ -28,12 +28,14 @@ from __future__ import annotations
 from functools import wraps
 
 import torch
-
-from dxtb._src.typing import Gather, Tensor
+from tad_mctc.typing import Callable, Tensor
 
 from .tensors import t2int
 
 __all__ = ["scatter_reduce", "wrap_scatter_reduce", "wrap_gather"]
+
+Gather = Callable[[Tensor, int, Tensor], Tensor]
+"""Signature of :func:`torch.gather`: ``(input, dim, index) -> Tensor``."""
 
 
 def _gather_twice(

@@ -20,11 +20,11 @@ from __future__ import annotations
 
 import pytest
 import torch
+from tad_mctc.typing import DD
 
 from dxtb import GFN1_XTB, GFN2_XTB, IndexHelper, ParamModule
 from dxtb._src.calculators.model import Model
 from dxtb._src.components.classicals import new_repulsion
-from dxtb._src.typing import DD
 from dxtb.config import Config
 
 from ...conftest import DEVICE

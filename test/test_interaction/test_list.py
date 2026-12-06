@@ -35,7 +35,7 @@ from ..conftest import DEVICE
 def test_properties() -> None:
     numbers = torch.tensor([6, 1], device=DEVICE)
     es3 = new_es3(numbers, GFN1_XTB)
-    ilist = InteractionList(es3)
+    ilist = InteractionList(components=(es3,))
 
     assert len(ilist.components) == 1
     assert len(ilist) == 1
@@ -68,7 +68,7 @@ def test_reset() -> None:
     ef = new_efield(torch.ones((3,), device=DEVICE), device=DEVICE)
     efg = new_efield_grad(torch.ones((3, 3), device=DEVICE), device=DEVICE)
 
-    ilist = InteractionList(d4sc, es2, es3, ef, efg)
+    ilist = InteractionList(components=(d4sc, es2, es3, ef, efg))
     assert len(ilist.components) == 5
 
     call_data = ilist.get_cache(
@@ -108,7 +108,7 @@ def test_reset_all() -> None:
     ef = new_efield(torch.ones((3,), device=DEVICE), device=DEVICE)
     efg = new_efield_grad(torch.ones((3, 3), device=DEVICE), device=DEVICE)
 
-    ilist = InteractionList(d4sc, es2, es3, ef, efg)
+    ilist = InteractionList(components=(d4sc, es2, es3, ef, efg))
     assert len(ilist.components) == 5
 
     call_data = ilist.get_cache(
@@ -148,7 +148,7 @@ def test_update() -> None:
     ef = new_efield(torch.ones((3,), device=DEVICE), device=DEVICE)
     efg = new_efield_grad(torch.ones((3, 3), device=DEVICE), device=DEVICE)
 
-    ilist = InteractionList(d4sc, es2, es3, ef, efg)
+    ilist = InteractionList(components=(d4sc, es2, es3, ef, efg))
     assert len(ilist.components) == 5
 
     _ = ilist.get_cache(numbers=numbers, positions=positions, ihelp=ihelp)

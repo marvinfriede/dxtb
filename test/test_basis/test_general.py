@@ -30,7 +30,7 @@ from dxtb import GFN1_XTB, IndexHelper, ParamModule
 from dxtb._src.basis.bas import Basis, CGTOExpansion
 from dxtb._src.basis.slater import slater_to_gauss
 from dxtb._src.constants.defaults import DEFAULT_BASIS_INT
-from dxtb._src.typing.exceptions import (
+from dxtb._src.exceptions import (
     CGTOAzimuthalQuantumNumberError,
     CGTOPrimitivesError,
     CGTOPrincipalQuantumNumberError,
@@ -240,7 +240,7 @@ def test_non_valence_orthogonalization_is_metadata_independent() -> None:
 def test_basis_and_wrappers_honor_target_dtype_with_param_module() -> None:
     """Basis and integral wrappers cast existing ParamModule CGTOs to dtype."""
     from dxtb import GFN0_XTB, ParamModule, labels
-    from dxtb._src.exlibs.available import has_libcint
+    from dxtb._src.integral.driver.libcint.available import has_libcint
     from dxtb.integrals.wrappers import dipint, hcore, overlap, quadint
 
     numbers = torch.tensor([8, 1, 1])
@@ -528,15 +528,16 @@ def test_basis_and_setups_keep_parametrization_in_place() -> None:
     """
     import sys
 
+    from tad_mctc.exceptions import DeviceError
+
     import dxtb._src.calculators.types.base as base_calc_mod
     from dxtb import Calculator, labels
     from dxtb._src.components.classicals.dispersion import new_dispersion
-    from dxtb._src.exlibs.available import has_libcint
+    from dxtb._src.integral.driver.libcint.available import has_libcint
     from dxtb._src.integral.driver.pytorch import (
         build_overlap as build_overlap_pytorch,
     )
     from dxtb._src.integral.evaluation import setup_integral_evaluation
-    from dxtb._src.typing.exceptions import DeviceError
     from dxtb._src.xtb import setup_h0
 
     raw_numbers = torch.tensor([8, 1, 1])

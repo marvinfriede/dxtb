@@ -916,6 +916,8 @@ def test_batched_calculator_autograd_third_order_graph_and_terminal_modes() -> (
     torch.testing.assert_close(pold_lanes, pold_batch, atol=1e-11, rtol=1e-11)
 
 
+# Slow (over 20 s); runs nightly with the tests marked `slow`.
+@pytest.mark.slow
 def test_calculator_third_order_graph_composition_and_terminal_contract() -> (
     None
 ):

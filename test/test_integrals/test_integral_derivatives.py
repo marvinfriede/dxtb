@@ -21,14 +21,16 @@ from __future__ import annotations
 import copy
 import functools
 import unittest.mock
+from typing import Any
 
 import pytest
 import torch
+from tad_mctc.typing import DD, Callable, Tensor
 from torch.func import grad, jacfwd, jacrev, jvp, vmap
 
 from dxtb import GFN2_XTB, IndexHelper, ParamModule, labels
 from dxtb._src.basis.bas import Basis
-from dxtb._src.exlibs.available import has_libcint
+from dxtb._src.integral.driver.libcint.available import has_libcint
 from dxtb._src.integral.driver.pytorch import (
     PytorchIntegralSetup,
     evaluate_moments,
@@ -40,7 +42,6 @@ from dxtb._src.integral.evaluation import (
     evaluate_integrals,
     setup_integral_evaluation,
 )
-from dxtb._src.typing import DD, Any, Callable, Tensor
 
 from ..conftest import DEVICE
 from .samples import samples

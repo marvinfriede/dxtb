@@ -28,13 +28,14 @@ model into a hierarchical :class:`~torch.nn.Module` tree.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import torch
 from tad_mctc.data import pse
+from tad_mctc.typing import DD, Tensor
 from torch import nn
 
 from dxtb._src.constants.defaults import DEFAULT_BASIS_INT
-from dxtb._src.typing import DD, Any, Tensor
 from dxtb._src.utils import is_int_list
 
 from ..element import get_elem_angular, shell_angular
@@ -101,14 +102,17 @@ class ParamGetterMixin:
                     raise TypeError("Keys for ModuleDict must be of type str")
                 node = node[k]
                 continue
+
             if isinstance(node, nn.ModuleList):
                 if not isinstance(k, int):
                     raise TypeError("Keys for ModuleList must be of type int")
                 node = node[k]
                 continue
+
             if isinstance(node, NonNumericValue):
                 node = node.value
                 continue
+
             raise KeyError(f"Key '{k}' not found in parameter tree.")
 
         # Unwrap if the final node is still wrapped
@@ -164,6 +168,7 @@ class ParamGetterMixin:
             raise TypeError(
                 "Cannot set a nonnumeric value to be differentiable."
             )
+
         self._set_differentiable_recursive(
             node,
             ignore_non_numeric=ignore_non_numeric,
@@ -480,23 +485,29 @@ class ParamElementsPairsMixin(ParamShortcutMixin):
                 if key1 in par_pair:
                     p = par_pair[key1]
                     assert isinstance(p, ParameterModule)
+
                     param_val = p.param
                     if (
                         param_val.is_inference()
                         and not torch.is_inference_mode_enabled()
                     ):
                         param_val = param_val.detach().clone()
+
                     value = param_val.view(-1)[0]
+
                 elif key2 in par_pair:
                     p = par_pair[key2]
                     assert isinstance(p, ParameterModule)
+
                     param_val = p.param
                     if (
                         param_val.is_inference()
                         and not torch.is_inference_mode_enabled()
                     ):
                         param_val = param_val.detach().clone()
+
                     value = param_val.view(-1)[0]
+
                 else:
                     value = torch.tensor(1.0, **self.dd)
 
@@ -545,8 +556,10 @@ class ParamElementsPairsMixin(ParamShortcutMixin):
             else:
                 # Sort so duplicate values appear together
                 y, idxs = torch.sort(r, stable=True)
+
                 # Mark unique values (duplicates become False)
                 tmp[1:] = (y[1:] - y[:-1]) != 0
+
                 # Recover the original ordering
                 _, idxs = torch.sort(idxs)
                 vals = torch.gather(tmp, 0, idxs)

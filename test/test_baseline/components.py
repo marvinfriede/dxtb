@@ -48,9 +48,9 @@ from functools import lru_cache
 from typing import Any, Callable, Tuple
 
 import torch
+from tad_mctc.typing import Tensor
 
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, IndexHelper, ParamModule
-from dxtb._src.typing import Tensor
 
 from ..molecules import mols
 from ..utils import make_basis, pytorch_setup

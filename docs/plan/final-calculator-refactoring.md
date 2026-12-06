@@ -1,5 +1,13 @@
 # Final Calculator Refactoring, Analytical-Layer Removal, and Branch Consolidation
 
+> **Status: historical batch routing.** The batched `Calculator` routing
+> described below (`packed_result`, `evaluate_calculator_packed_singlepoint`,
+> `evaluate_packed_systems`, lane grouping, grouped `vmap`) was removed in
+> `0a7e07bc`. Batched `Calculator` calls now run through the `PaddedBatch`
+> runner (`dxtb._src.calculators.batch`): one 1D `System` per batch entry,
+> shared by identical compositions, evaluated in a loop, with right-padded
+> outputs. The single-System functional contract is unaffected.
+
 ## 1. Executive Summary
 
 This package completes the public `Calculator` migration to the functional `Model` / `System` / `Result` architecture, deletes `AnalyticalCalculator` and all `*_analytical` derivative methods, activates packed functional routing (`E6broute`) on public batched `Calculator.singlepoint()`, and consolidates the repository branches on `claude/tender-dijkstra-cda42s`:

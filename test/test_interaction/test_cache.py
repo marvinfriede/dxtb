@@ -20,11 +20,13 @@ Test caches.
 
 from __future__ import annotations
 
+from typing import Protocol
+
 import pytest
 import torch
+from tad_mctc.typing import Tensor
 
 from dxtb import GFN1_XTB, GFN2_XTB, IndexHelper, Param
-from dxtb._src.typing import Protocol, Tensor
 from dxtb.components.base import Interaction, InteractionCache
 from dxtb.components.coulomb import new_es2, new_es3
 from dxtb.components.dispersion import new_d4sc

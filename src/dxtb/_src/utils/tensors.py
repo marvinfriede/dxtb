@@ -35,7 +35,7 @@ try:
 except ImportError:  # pragma: no cover
     _get_current_dispatch_mode = None  # type: ignore[assignment]
 
-from dxtb._src.typing import Tensor
+from tad_mctc.typing import Tensor
 
 __all__ = [
     "disable_functorch",

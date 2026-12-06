@@ -58,12 +58,16 @@ __all__ = [
     "ANGULAR_LABELS",
     "H0Setup",
     "PAD",
+    "UNSET",
+    "gather_common_h0",
     "get_method",
     "setup_refocc",
+    "shell_pair_param",
+    "validate_h0_inputs",
 ]
 
 PAD = -1
-_UNSET = object()
+UNSET = object()
 """Marker for an omitted coordination-number argument (``None`` disables it)."""
 
 ANGULAR_LABELS: dict[int, str] = {0: "s", 1: "p", 2: "d", 3: "f", 4: "g"}
@@ -314,11 +318,13 @@ def setup_refocc(
             "The parametrization must be a ParamModule instance, got "
             f"{type(par).__name__}."
         )
+
     target_device = (
         numbers.device if device is None else normalize_device(device)
     )
     if numbers.device != target_device:
         raise ValueError("All input tensors must be on the same device")
+
     dd: DD = {
         "device": target_device,
         "dtype": par.dtype if dtype is None else dtype,
@@ -353,16 +359,19 @@ def get_method(par: ParamModule) -> str:
             "The parametrization must be a ParamModule instance, got "
             f"{type(par).__name__}."
         )
+
     if par.is_none("meta.name"):
         raise ValueError("The parametrization must specify a method name.")
+
     assert par.meta is not None and par.meta.name is not None
     name = par.meta.name.casefold().removesuffix("-xtb")
     if name not in ("gfn0", "gfn1", "gfn2"):
         raise ValueError(f"Unsupported Hamiltonian type: {par.meta.name}")
+
     return name
 
 
-def _validate_h0_inputs(
+def validate_h0_inputs(
     method: str,
     numbers: Tensor,
     par: ParamModule,
@@ -371,7 +380,37 @@ def _validate_h0_inputs(
     device: torch.device | None = None,
     dtype: torch.dtype | None = None,
 ) -> DD:
-    """Validate the H0 setup inputs of ``method`` and resolve the target dd."""
+    """
+    Validate the H0 setup inputs of ``method`` and resolve the target dd.
+
+    Parameters
+    ----------
+    method : str
+        Expected method name (``"gfn0"``, ``"gfn1"``, or ``"gfn2"``).
+    numbers : Tensor
+        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+    par : ParamModule
+        Parametrization module, which must belong to ``method``.
+    ihelp : IndexHelper
+        Helper class for indexing, which must live on the target device.
+    device : torch.device | None, optional
+        Target device. Defaults to ``numbers.device``.
+    dtype : torch.dtype | None, optional
+        Target floating-point dtype. Defaults to ``par.dtype``.
+
+    Returns
+    -------
+    DD
+        Target device and dtype.
+
+    Raises
+    ------
+    ValueError
+        If the inputs are on different devices or ``par`` belongs to another
+        method.
+    RuntimeError
+        If the parametrization does not specify a Hamiltonian.
+    """
     target_device = (
         numbers.device if device is None else normalize_device(device)
     )
@@ -391,12 +430,31 @@ def _validate_h0_inputs(
     }
 
 
-def _shell_pair_param(
+def shell_pair_param(
     shell: dict, label_i: str, label_j: str, dd: DD
 ) -> Tensor | None:
     """
     Look up a shell-pair scaling parameter in either order ("sp" or "ps"), as
     the parametrization stores each pair only once.
+
+    Parameters
+    ----------
+    shell : dict
+        Shell-pair parameters of the parametrization
+        (``hamiltonian.xtb.shell``), keyed by pair labels such as ``"sp"``.
+    label_i : str
+        Angular-momentum label of the first shell (see
+        :data:`ANGULAR_LABELS`).
+    label_j : str
+        Angular-momentum label of the second shell.
+    dd : DD
+        Target device and dtype.
+
+    Returns
+    -------
+    Tensor | None
+        Scalar scaling parameter (shape: ``()``), or ``None`` if the
+        parametrization does not contain the pair.
     """
     for key in (f"{label_i}{label_j}", f"{label_j}{label_i}"):
         if key in shell:
@@ -405,14 +463,37 @@ def _shell_pair_param(
     return None
 
 
-def _gather_common_h0(
+def gather_common_h0(
     numbers: Tensor,
     par: ParamModule,
     *,
     dd: DD,
     element_pad: int = PAD,
 ) -> dict[str, Tensor]:
-    """Gather element and pair H0 tables shared across GFN0/GFN1/GFN2."""
+    """
+    Gather element and pair H0 tables shared across GFN0/GFN1/GFN2.
+
+    Parameters
+    ----------
+    numbers : Tensor
+        Atomic numbers for all atoms in the system (shape: ``(..., nat)``).
+    par : ParamModule
+        Parametrization module.
+    dd : DD
+        Target device and dtype.
+    element_pad : int, optional
+        Padding value for the shell-resolved ``kcn`` and self-energy tables.
+        Defaults to :data:`PAD`.
+
+    Returns
+    -------
+    dict[str, Tensor]
+        Keyword arguments for :class:`H0Setup`: ``numbers`` (shape:
+        ``(..., nat)``), ``rad`` and ``en`` (shape: ``(nunique,)``), the
+        scalar ``enscale``, ``valence``, ``kcn``, ``selfenergy``, and
+        ``shpoly`` (shape: ``(nushell,)``), and ``kpair`` (shape:
+        ``(nunique, nunique)``). Energies are converted from eV to Hartree.
+    """
     unique = torch.unique(numbers)
 
     # Initialize Hamiltonian parameters

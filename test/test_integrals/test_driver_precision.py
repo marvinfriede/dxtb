@@ -31,15 +31,15 @@ import numpy as np
 import pytest
 import torch
 from tad_mctc import Structure
+from tad_mctc.typing import DD
 
 from dxtb import GFN1_XTB as par
 from dxtb._src.constants.labels import (
     INTDRIVER_LIBCINT,
     INTDRIVER_PYTORCH,
 )
-from dxtb._src.exlibs.available import has_libcint
+from dxtb._src.integral.driver.libcint.available import has_libcint
 from dxtb._src.integral.driver.pytorch.impls.trafo import TRAFO
-from dxtb._src.typing import DD
 from dxtb.integrals.wrappers import overlap
 
 from ..conftest import DEVICE

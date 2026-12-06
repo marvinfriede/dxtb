@@ -39,9 +39,10 @@ import torch
 from tad_mctc import Structure
 from tad_mctc.exceptions import DeviceError
 from tad_mctc.tree import Node, child
-from tad_mctc.typing import DD, Tensor, get_default_dtype, override
+from tad_mctc.typing import DD, Tensor, override
 
 from dxtb import IndexHelper
+from dxtb._src.constants.defaults import TORCH_DTYPE
 from dxtb._src.param import Param, ParamModule, as_param_module
 from dxtb._src.utils.tensors import disable_functorch, normalize_device
 from tad_dftd import D4Model, Environment
@@ -217,7 +218,7 @@ def setup_d4sc(
     model = component.model
     dtype = next(
         (value.dtype for value in component.param.values()),
-        get_default_dtype(),
+        TORCH_DTYPE,
     )
     like = torch.empty(0, device=numbers.device, dtype=dtype)
 
@@ -666,7 +667,7 @@ def new_d4sc(
             f"Passed device ({device}) and device of `numbers` tensor "
             f"({numbers.device}) do not match."
         )
-    resolved_dtype = dtype or par.dtype or get_default_dtype()
+    resolved_dtype = dtype or par.dtype
     assert target_device is not None
     dd: DD = {"device": target_device, "dtype": resolved_dtype}
 

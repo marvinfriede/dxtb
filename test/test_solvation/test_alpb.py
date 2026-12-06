@@ -25,12 +25,12 @@ from math import sqrt
 import pytest
 import torch
 from tad_mctc.data import VDW_D3
+from tad_mctc.typing import DD
 from tad_mctc.units import AA2AU
 
 from dxtb import GFN1_XTB, GFN2_XTB, Calculator, Param, ParamModule
 from dxtb._src.components.interactions.solvation import alpb, born
 from dxtb._src.constants import labels
-from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
 from ..tblite import Structure, get_tblite_energy, tblite_singlepoint

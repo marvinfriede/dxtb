@@ -43,7 +43,7 @@ from ..damping import (
     as_damping_param,
     damping_from_name,
 )
-from ..pairs import DensePairs, Pairs, SparsePairs, TermPairs, TripleList
+from ..pairs import DensePairs, Pairs, SparsePairs, TermPairs, Triangles
 from ..threebody import (
     dispersion_atm,
     dispersion_atm_periodic,
@@ -215,7 +215,7 @@ def _eval_dispersion3(
     else:
         cut = cutoff
         width = 0.0
-    if isinstance(pairs, (NeighborList, TripleList)):
+    if isinstance(pairs, (NeighborList, Triangles)):
         return dispersion_atm_sparse(
             structure,
             c6,
@@ -370,9 +370,7 @@ class DispersionModel(Node):
         if damping is None:
             if param.damping is not None:
                 validate_model_damping(self._model_id, param.damping)
-            damping = default_damping(
-                param, model=self._model_id.name.lower()
-            )
+            damping = default_damping(param, model=self._model_id.name.lower())
         three_body = damping.three is not None
 
         if pairs is None:
@@ -388,7 +386,6 @@ class DispersionModel(Node):
                     structure,
                     self.cutoff,
                     three_body=three_body,
-                    chunk_size=self.max_triples,
                 )
         if isinstance(pairs, DensePairs):
             pairs = pairs.fill(structure, self.cutoff, three_body=three_body)

@@ -15,15 +15,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """
-Exceptions: Integral
-====================
+Exceptions
+==========
 
-Exceptions for the integral calculation.
+Custom exceptions and warnings for dxtb.
+
+Device and dtype mismatches raise :class:`tad_mctc.exceptions.DeviceError`
+and :class:`tad_mctc.exceptions.DtypeError`.
 """
 
 from __future__ import annotations
 
-from ..pytorch import Tensor
+from tad_mctc.typing import Tensor
 
 __all__ = [
     "CGTOAzimuthalQuantumNumberError",
@@ -32,10 +35,26 @@ __all__ = [
     "CGTOQuantumNumberError",
     "CGTOSlaterExponentsError",
     "IntegralTransformError",
+    "ParameterWarning",
+    "SCFConvergenceError",
+    "SCFConvergenceWarning",
 ]
 
 
+# Basis and integrals
+
+
 class CGTOAzimuthalQuantumNumberError(ValueError):
+    """
+    Error for an azimuthal quantum number above the supported maximum in the
+    Slater-to-Gaussian expansion.
+
+    Parameters
+    ----------
+    l : int | Tensor
+        Maximum supported azimuthal quantum number.
+    """
+
     def __init__(self, l: int | Tensor) -> None:
         s = ["s", "p", "d", "f", "g", "h"][l]
         self.message = f"Maximum azimuthal QN supported is {l} ({s}-orbitals)."
@@ -43,18 +62,38 @@ class CGTOAzimuthalQuantumNumberError(ValueError):
 
 
 class CGTOPrimitivesError(ValueError):
+    """
+    Error for a number of Gaussian primitives outside of 1 to 6 in the
+    Slater-to-Gaussian expansion.
+    """
+
     def __init__(self) -> None:
         self.message = "Number of primitives must be between 1 and 6."
         super().__init__(self.message)
 
 
 class CGTOPrincipalQuantumNumberError(ValueError):
+    """
+    Error for a principal quantum number above the supported maximum in the
+    Slater-to-Gaussian expansion.
+
+    Parameters
+    ----------
+    n : int
+        Maximum supported principal quantum number.
+    """
+
     def __init__(self, n: int) -> None:
         self.message = f"Maximum principal QN supported is {n}."
         super().__init__(self.message)
 
 
 class CGTOQuantumNumberError(ValueError):
+    """
+    Error for an azimuthal quantum number that is not smaller than the
+    principal quantum number (``l ∊ [n-1, n-2, ..., 1, 0]``).
+    """
+
     def __init__(self) -> None:
         self.message = (
             "Azimuthal QN 'l' and principal QN 'n' must adhere to "
@@ -64,12 +103,52 @@ class CGTOQuantumNumberError(ValueError):
 
 
 class CGTOSlaterExponentsError(ValueError):
+    """Error for a non-positive Slater exponent."""
+
     def __init__(self) -> None:
         self.message = "Negative Slater exponents not allowed."
         super().__init__(self.message)
 
 
 class IntegralTransformError(ValueError):
+    """
+    Error for an angular momentum without a Cartesian-to-spherical
+    transformation (moments higher than f).
+    """
+
     def __init__(self) -> None:
         self.message = "[Fatal] Moments higher than f are not supported"
         super().__init__(self.message)
+
+
+# Parametrization
+
+
+class ParameterWarning(UserWarning):
+    """
+    Warning for when a parameter is not set.
+    """
+
+
+# SCF
+
+
+class SCFConvergenceError(RuntimeError):
+    """
+    Error for an SCF that does not converge.
+
+    Parameters
+    ----------
+    msg : str
+        Description of the failure.
+    """
+
+    def __init__(self, msg: str) -> None:
+        self.message = msg
+        super().__init__(self.message)
+
+
+class SCFConvergenceWarning(RuntimeWarning):
+    """
+    Warning for failed SCF convergence.
+    """

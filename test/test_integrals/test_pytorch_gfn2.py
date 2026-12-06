@@ -26,11 +26,11 @@ import pytest
 import torch
 from tad_mctc import Structure
 from tad_mctc.batch import pack
+from tad_mctc.typing import DD, Tensor
 
 from dxtb import GFN2_XTB, Calculator
-from dxtb._src.exlibs.available import has_libcint
+from dxtb._src.integral.driver.libcint.available import has_libcint
 from dxtb._src.integral.driver.pytorch.impls.kernels import ALGORITHMS
-from dxtb._src.typing import DD, Tensor
 from dxtb.integrals.wrappers import dipint, quadint
 from dxtb.labels import INTDRIVER_LIBCINT, INTDRIVER_PYTORCH
 

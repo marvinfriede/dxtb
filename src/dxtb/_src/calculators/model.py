@@ -19,36 +19,35 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from functools import cached_property
 from typing import TYPE_CHECKING, Any, Callable
 
 import torch
 from tad_mctc.exceptions import StructureError
 from tad_mctc.tree import Node, child, context
+from tad_mctc.typing import DD, Self, Tensor
 
 from dxtb import IndexHelper, OutputHandler, labels
 from dxtb._src import xtb as _xtb
-from dxtb._src.components import classicals as _cls
-from dxtb._src.components.base import validate_custom_cache
-from dxtb._src.components.classicals import Classical, ClassicalList
+from dxtb._src.components.base import check_dd
+from dxtb._src.components.classicals import (
+    Classical,
+    ClassicalList,
+    ClassicalListCache,
+)
 from dxtb._src.components.interactions import (
     Interaction,
     InteractionList,
+    InteractionListSetup,
 )
-from dxtb._src.components.interactions import coulomb as _coul
-from dxtb._src.components.interactions.dispersion import DispersionD4SC
 from dxtb._src.components.interactions.field import efield
 from dxtb._src.components.interactions.field import efieldgrad as efield_grad
-from dxtb._src.components.interactions.solvation.alpb import GeneralizedBorn
 from dxtb._src.constants import defaults
 from dxtb._src.integral.evaluation import (
     IntegralSetup,
     setup_integral_evaluation,
 )
 from dxtb._src.param import ParamModule
-from dxtb._src.timing import timer
-from dxtb._src.typing import DD, Self, Tensor
-from dxtb._src.utils.tensors import normalize_device, unwrap_functorch_tensor
+from dxtb._src.utils.tensors import unwrap_functorch_tensor
 from dxtb._src.xtb import assemble_xtb_components
 from dxtb._src.xtb.h0 import H0Setup
 from dxtb.config import Config
@@ -56,86 +55,31 @@ from dxtb.config import Config
 if TYPE_CHECKING:
     from dxtb._src.calculators.result import Result
 
-__all__ = ["Model", "System", "Term"]
-
-# Default integral level of each method. Interactions can raise it (see
-# `_required_int_level`); GFN2 keeps the multipole integrals also without AES2.
-_METHOD_INT_LEVEL = {
-    "gfn0": labels.INTLEVEL_HCORE,
-    "gfn1": labels.INTLEVEL_HCORE,
-    "gfn2": labels.INTLEVEL_QUADRUPOLE,
-}
-
-# Built-in components, matched by exact type: a subclass is a custom component.
-_BUILTIN_INTERACTIONS = (
-    _coul.ES2,
-    _coul.ES3,
-    _coul.AES2,
-    DispersionD4SC,
-    GeneralizedBorn,
-)
-_BUILTIN_CLASSICALS = (
-    _cls.DispersionD3,
-    _cls.Repulsion,
-    _cls.ShortRangeBond,
-    _cls.DispersionD4,
-    _cls.IES,
-    _cls.Halogen,
-)
-
-
-def _required_int_level(inter: Interaction) -> int:
-    """
-    Integral level an interaction needs: quadrupole or dipole integrals if it
-    overrides the corresponding atom-resolved energy or potential of
-    :class:`Interaction`, else 0.
-    """
-    cls = type(inter)
-    if (
-        cls.get_quadrupole_atom_potential
-        is not Interaction.get_quadrupole_atom_potential
-        or cls.get_quadrupole_atom_energy
-        is not Interaction.get_quadrupole_atom_energy
-    ):
-        return labels.INTLEVEL_QUADRUPOLE
-    if (
-        cls.get_dipole_atom_potential
-        is not Interaction.get_dipole_atom_potential
-        or cls.get_dipole_atom_energy is not Interaction.get_dipole_atom_energy
-    ):
-        return labels.INTLEVEL_DIPOLE
-    return 0
-
-
-class Term(Node):
-    """
-    Component of a :class:`System` with its setup.
-
-    The setup is converted like its component. It is ``None`` for a custom
-    interaction, which builds its cache for each geometry with ``get_cache``.
-    """
-
-    component: Classical | Interaction = child()
-    """Classical or interaction component."""
-
-    setup: Any = child(default=None, keep_dtype=True)
-    """Setup of the component for the System's atomic numbers."""
-
-    label: str = context()
-    """Label of the component."""
-
-    def _convert_child(
-        self,
-        name: str,
-        value: Any,
-        device: torch.device | str | None,
-        dtype: torch.dtype | None,
-    ) -> Any:
-        key = "component" if name == "setup" else name
-        return super()._convert_child(key, value, device, dtype)
+__all__ = ["Model", "System"]
 
 
 def _func_method(fn_name: str, doc: str) -> Callable[..., Any]:
+    """
+    Create a :class:`System` method that calls the functional property
+    evaluator ``fn_name`` with the System as its first argument.
+
+    The evaluator is imported at call time because its module imports
+    :class:`System`.
+
+    Parameters
+    ----------
+    fn_name : str
+        Name of the evaluator in
+        :mod:`dxtb._src.calculators.properties.functional`.
+    doc : str
+        One-line summary of the method.
+
+    Returns
+    -------
+    Callable[..., Any]
+        The method.
+    """
+
     def method(
         self: System, positions: Tensor, *args: Any, **kwargs: Any
     ) -> Any:
@@ -144,22 +88,59 @@ def _func_method(fn_name: str, doc: str) -> Callable[..., Any]:
         return getattr(functional, fn_name)(self, positions, *args, **kwargs)
 
     method.__name__ = fn_name.removeprefix("system_")
-    method.__doc__ = doc
+    method.__doc__ = (
+        f"{doc}\n\nSee "
+        f":func:`~dxtb._src.calculators.properties.functional.{fn_name}` "
+        "for the parameters and the returned shapes."
+    )
     return method
 
 
 class System(Node):
-    """Immutable PyTree setup of a single 1D molecule."""
+    """
+    Immutable PyTree setup of a single 1D molecule.
+
+    Holds everything that depends only on the atomic numbers; the geometry
+    is passed to each evaluation.
+    """
 
     numbers: Tensor = child(keep_dtype=True)
+    """Atomic numbers of the molecule (shape: ``(nat,)``)."""
+
     ihelp: IndexHelper = child(keep_dtype=True)
+    """Index mapping for the basis set."""
+
     config: Config = context()
+    """Configuration, with the integral level raised to what is needed."""
+
     _dtype: torch.dtype = context(default=torch.float64)
+    """Floating-point dtype, for a System that holds no float tensor."""
+
     integral_setup: IntegralSetup | None = child(default=None)
+    """Setup of the integral evaluation (``None`` without integrals)."""
+
     h0_setup: H0Setup | None = child(default=None)
+    """Setup of the core Hamiltonian (``None`` without integrals)."""
+
     refocc: Tensor | None = child(default=None)
-    classical_terms: tuple[Term, ...] = child(default=())
-    interaction_terms: tuple[Term, ...] = child(default=())
+    """Reference shell occupations (``None`` without integrals)."""
+
+    classicals: ClassicalList = child(default_factory=ClassicalList)
+    """Classical contributions in evaluation order."""
+
+    classical_cache: ClassicalListCache = child(
+        default_factory=ClassicalListCache
+    )
+    """Restart data of the classical contributions."""
+
+    interactions: InteractionList = child(default_factory=InteractionList)
+    """Self-consistent interactions in evaluation order."""
+
+    interaction_setup: InteractionListSetup = child(
+        default_factory=InteractionListSetup
+    )
+    """Setup of the built-in interactions; their cache is built from it for
+    each geometry."""
 
     def _validate(self) -> None:
         super()._validate()
@@ -198,66 +179,6 @@ class System(Node):
             iset = res.integral_setup.replace(logical_device=res.numbers.device)
             res = res.replace(integral_setup=iset)
         return res
-
-    @cached_property
-    def classicals(self) -> ClassicalList:
-        return ClassicalList(*(t.component for t in self.classical_terms))
-
-    @cached_property
-    def interactions(self) -> InteractionList:
-        return InteractionList(*(t.component for t in self.interaction_terms))
-
-    def terms(self, cls: type) -> tuple[Term, ...]:
-        """
-        Get all terms whose component has exactly the type ``cls``.
-
-        A subclass of a built-in component is a custom component and is not
-        matched by the built-in class.
-
-        Parameters
-        ----------
-        cls : type
-            Component class, e.g.,
-            :class:`~dxtb.components.repulsion.Repulsion`.
-
-        Returns
-        -------
-        tuple[Term, ...]
-            Matching classical and interaction terms in evaluation order.
-        """
-        return tuple(
-            t
-            for t in (*self.classical_terms, *self.interaction_terms)
-            if type(t.component) is cls
-        )
-
-    def term(self, cls: type) -> Term | None:
-        """
-        Get the term whose component has exactly the type ``cls``.
-
-        Parameters
-        ----------
-        cls : type
-            Component class, e.g.,
-            :class:`~dxtb.components.repulsion.Repulsion`.
-
-        Returns
-        -------
-        Term | None
-            Matching term (component and setup), or ``None``.
-
-        Raises
-        ------
-        ValueError
-            Several terms match (e.g., two D3 dispersions); use :meth:`terms`.
-        """
-        found = self.terms(cls)
-        if len(found) > 1:
-            raise ValueError(
-                f"System has {len(found)} terms of type {cls.__name__}; use "
-                "System.terms."
-            )
-        return found[0] if found else None
 
     def singlepoint(
         self,
@@ -344,48 +265,44 @@ def _check_numbers(numbers: Tensor, max_element: int) -> None:
 
 
 def _integral_level(
-    par: ParamModule, interactions: list[Interaction], auto: bool
+    interactions: InteractionList, exclude: tuple[str, ...]
 ) -> int:
     """
-    Integral level the method and the interactions need.
-
-    With ``auto``, this is the method default (see ``_METHOD_INT_LEVEL``) or
-    the level an interaction needs (see ``_required_int_level``), whichever is
-    higher. A custom interaction labelled as a field takes the field's place
-    in the SCF and needs its integrals, also without ``auto``.
+    Integral level the calculation needs: the core Hamiltonian for the SCF
+    (unless excluded) and the highest ``int_level`` of the interactions.
     """
-    req = 0
-    if auto:
-        try:
-            req = _METHOD_INT_LEVEL[_xtb.get_method(par)]
-        except ValueError:
-            pass  # no or unknown method name: no method default
-        req = max((req, *(_required_int_level(i) for i in interactions)))
-
-    names = {i.label for i in interactions}
-    if efield.LABEL_EFIELD in names:
-        req = max(req, labels.INTLEVEL_DIPOLE)
-    if efield_grad.LABEL_EFIELD_GRAD in names:
-        req = max(req, labels.INTLEVEL_QUADRUPOLE)
-    return req
+    scf = labels.INTLEVEL_HCORE if not {"all", "scf"} & set(exclude) else 0
+    return max((scf, *(i.int_level for i in interactions)))
 
 
-def _classical_term(
-    comp: Classical, numbers: Tensor, ihelp: IndexHelper, dd: DD
-) -> Term:
-    """Build the setup of a classical component."""
-    timer.start(comp.label, parent_uid="Classicals")
-    setup = comp.get_cache(numbers, ihelp)
-    custom = type(comp) not in _BUILTIN_CLASSICALS
-    if custom:
-        validate_custom_cache(comp, setup)
-    term = Term(component=comp, setup=setup, label=comp.label)
-    if custom:
-        # The setup of a custom classical may hold tensors of another
-        # dtype or device; convert them like the component.
-        term = term.to(**dd)
-    timer.stop(comp.label)
-    return term
+def _check_extra_components(
+    classical: tuple[Classical, ...], interaction: tuple[Interaction, ...]
+) -> None:
+    """
+    Check the extra components when the :class:`Model` is created, not at its
+    first :meth:`Model.setup`.
+
+    Building the component lists validates them; the lists themselves are
+    built again in :meth:`Model.setup` together with the built-in components,
+    which also catches labels shared with a built-in component.
+
+    Parameters
+    ----------
+    classical : tuple[Classical, ...]
+        Extra classical contributions.
+    interaction : tuple[Interaction, ...]
+        Extra interactions.
+
+    Raises
+    ------
+    TypeError
+        A component does not inherit from :class:`Classical` or
+        :class:`Interaction`, respectively.
+    ValueError
+        Distinct extra components of one kind share a label.
+    """
+    ClassicalList(components=classical)
+    InteractionList(components=interaction)
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -393,10 +310,19 @@ class Model:
     """Molecule-independent parametrization, configuration, and extra components."""
 
     par: ParamModule
+    """Parametrization; selects the built-in components."""
+
     config: Config = field(default_factory=Config)
+    """Configuration of the setup and the evaluation."""
+
     classical: tuple[Classical, ...] = ()
+    """Extra classical contributions, added after the built-in ones."""
+
     interaction: tuple[Interaction, ...] = ()
+    """Extra interactions, added after the built-in ones."""
+
     auto_int_level: bool = True
+    """Raise the integral level to what the SCF and the interactions need."""
 
     def __post_init__(self) -> None:
         if not isinstance(self.par, ParamModule):
@@ -409,9 +335,13 @@ class Model:
             raise TypeError("The additional interactions must be a tuple.")
         if None in self.classical or None in self.interaction:
             raise TypeError("Additional components must not be None.")
-        # The lists check the types and labels of the extra components.
-        ClassicalList(*self.classical)
-        InteractionList(*self.interaction)
+
+        # The extra components are used as given: they must match the
+        # parameters (not converted).
+        for c in (*self.classical, *self.interaction):
+            name = getattr(c, "label", type(c).__name__)
+            check_dd(f"The extra component '{name}'", c, self.par.dd)
+        _check_extra_components(self.classical, self.interaction)
         if any(
             type(i) in (efield.ElectricField, efield_grad.ElectricFieldGrad)
             for i in self.interaction
@@ -420,35 +350,18 @@ class Model:
                 "Pass field= or field_grad= instead of storing field interactions on Model."
             )
 
-    def setup(
-        self,
-        numbers: Tensor,
-        *,
-        dd: DD | None = None,
-    ) -> System:
+    def setup(self, numbers: Tensor) -> System:
         """
         Set up an immutable 1D single-molecule :class:`System` for ``numbers``.
 
-        The setup is built on ``self.par.device`` at the higher precision of
-        the parameters and ``dd["dtype"]``, then converted to ``dd`` via
-        :meth:`System.to`. If the parameters are at least as precise as
-        ``dd["dtype"]`` (e.g., float64 parameters), building with ``dd``
-        therefore produces the same :class:`System` as building natively and
-        calling ``system.to(**dd)``. Lower-precision parameters are promoted
-        to ``dd["dtype"]`` before the setup, which differs from converting a
-        lower-precision :class:`System` afterwards.
-
-        ``numbers`` on another device are copied to ``self.par.device`` for
-        the setup; the returned :class:`System` lives on ``dd["device"]``.
+        The setup is built on the device and with the dtype of the
+        parameters; ``numbers`` on another device are copied there. Use
+        :meth:`System.to` for another device or dtype.
 
         Parameters
         ----------
         numbers : Tensor
             Atomic numbers of a single molecule (shape: ``(nat,)``).
-        dd : DD | None, optional
-            Device and floating-point dtype of the returned :class:`System`.
-            Missing entries default to the device and dtype of the
-            parameters. Defaults to ``None``.
 
         Returns
         -------
@@ -467,67 +380,31 @@ class Model:
         """
         par, config = self.par, self.config
         _check_numbers(numbers, config.max_element)
-
-        dd = dd or {}
-        raw_dev = dd.get("device")
-        rdd: DD = {
-            "device": (
-                par.device if raw_dev is None else normalize_device(raw_dev)
-            ),
-            "dtype": dd.get("dtype") or par.dtype,
-        }
-        # Build on par.device at the higher precision first (e.g. float64
-        # H0/CGTO setups on CPU for a float32 CUDA/meta System), then convert.
-        bdd: DD = {
-            "device": par.device,
-            "dtype": torch.promote_types(par.dtype, rdd["dtype"]),
-        }
+        pdd = par.dd
 
         numbers = numbers.to(par.device, copy=True)
         ihelp = IndexHelper.from_numbers(numbers, par, batch_mode=0)
 
         OutputHandler.write_stdout_nf(" - Interactions      ... ", v=4)
         builtin_cls, builtin_int = assemble_xtb_components(
-            numbers, par, exclude=set(config.exclude), dd=bdd
+            numbers, par, exclude=set(config.exclude), dd=pdd
         )
-        # A component passed twice is kept once; remove repeats before the
-        # conversion creates distinct objects.
         interactions = InteractionList(
-            *builtin_int,
-            *(c.to(**bdd) for c in dict.fromkeys(self.interaction)),
-        ).components
+            components=(*builtin_int, *self.interaction)
+        )
 
-        # The integral level is raised (never lowered) to what the method and
-        # the interactions need.
-        level = _integral_level(par, interactions, self.auto_int_level)
-        if level > config.ints.level:
+        # The integral level is raised (never lowered) to what the SCF and the
+        # interactions need.
+        level = _integral_level(interactions, config.exclude)
+        if self.auto_int_level and level > config.ints.level:
             config = replace(config, ints=replace(config.ints, level=level))
 
-        # Built-in interactions (exact type) build their setup once here; a
-        # custom interaction, including a subclass of a built-in, builds its
-        # cache for each geometry with its own `get_cache`.
-        int_terms = tuple(
-            Term(
-                component=i,
-                setup=(
-                    i.get_setup(numbers, ihelp)
-                    if type(i) in _BUILTIN_INTERACTIONS
-                    else None
-                ),
-                label=i.label,
-            )
-            for i in interactions
-        )
+        interaction_setup = interactions.get_setup(numbers, ihelp)
         OutputHandler.write_stdout("done", v=4)
 
         OutputHandler.write_stdout_nf(" - Classicals        ... ", v=4)
-        classicals = ClassicalList(
-            *builtin_cls,
-            *(c.to(**bdd) for c in dict.fromkeys(self.classical)),
-        ).components
-        cls_terms = tuple(
-            _classical_term(c, numbers, ihelp, bdd) for c in classicals
-        )
+        classicals = ClassicalList(components=(*builtin_cls, *self.classical))
+        classical_cache = classicals.get_cache(numbers, ihelp, dd=pdd)
         OutputHandler.write_stdout("done", v=4)
 
         OutputHandler.write_stdout_nf(" - Integrals         ... ", v=4)
@@ -535,28 +412,30 @@ class Model:
         int_s: IntegralSetup | None = None
         refocc: Tensor | None = None
         if config.ints.level >= labels.INTLEVEL_OVERLAP:
-            h0_s = _xtb.setup_h0(numbers, par, ihelp, **bdd)
-            refocc = _xtb.setup_refocc(numbers, par, **bdd)
-            ikw = {
-                "driver_type": config.ints.driver,
-                "intlevel": config.ints.level,
-                "algorithm": config.ints.algorithm,
-                **bdd,
-            }
-            int_s = setup_integral_evaluation(numbers, par, ihelp, **ikw)
+            h0_s = _xtb.setup_h0(numbers, par, ihelp, **pdd)
+            refocc = _xtb.setup_refocc(numbers, par, **pdd)
+            int_s = setup_integral_evaluation(
+                numbers,
+                par,
+                ihelp,
+                driver_type=config.ints.driver,
+                intlevel=config.ints.level,
+                algorithm=config.ints.algorithm,
+                **pdd,
+            )
         OutputHandler.write_stdout("done\n", v=4)
 
         system = System(
             numbers=numbers,
             ihelp=ihelp,
             config=config,
-            _dtype=bdd["dtype"],
+            _dtype=par.dtype,
             integral_setup=int_s,
             h0_setup=h0_s,
             refocc=refocc,
-            classical_terms=cls_terms,
-            interaction_terms=int_terms,
+            classicals=classicals,
+            classical_cache=classical_cache,
+            interactions=interactions,
+            interaction_setup=interaction_setup,
         )
-        if bdd == rdd:
-            return system
-        return system.to(**rdd)
+        return system

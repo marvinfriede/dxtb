@@ -30,18 +30,15 @@ from torch import Tensor
 
 from dxtb import GFN1_XTB, GFN2_XTB, Calculator, OutputHandler, ParamModule
 from dxtb._src.calculators.model import Model, System
-from dxtb._src.components.classicals import (
-    ClassicalList,
-    DispersionD3,
-    Repulsion,
-)
+from dxtb._src.components.classicals import DispersionD3, Repulsion
 from dxtb._src.components.classicals.base import Classical
 from dxtb._src.components.classicals.dispersion.factory import new_dispersion
 from dxtb._src.components.classicals.repulsion.factory import new_repulsion
+from dxtb._src.components.interactions.base import Interaction
 from dxtb._src.components.interactions.coulomb.secondorder import ES2
 from dxtb._src.components.interactions.coulomb.thirdorder import ES3, ES3Cache
 from dxtb._src.constants import labels
-from dxtb._src.exlibs.available import has_libcint
+from dxtb._src.integral.driver.libcint.available import has_libcint
 from dxtb.components.coulomb import new_es2, new_es3
 from dxtb.config import Config
 
@@ -63,8 +60,8 @@ def test_setup() -> None:
     # the integral level follows the parametrization
     assert system.config.ints.level == labels.INTLEVEL_QUADRUPOLE
     assert model.config.ints.level != labels.INTLEVEL_QUADRUPOLE
-    # the data of the classical terms is part of the system
-    assert [t.label for t in system.classical_terms] == [
+    # the data of the classical contributions is part of the system
+    assert list(system.classical_cache.caches) == [
         c.label for c in system.classicals.components
     ]
 
@@ -75,35 +72,86 @@ def test_setup() -> None:
         model.setup(torch.tensor([[3, 1], [1, 1]], device=DEVICE))
 
 
-def test_single_system_setup_does_not_use_generic_classical_cache(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Build exact family setups without calling the generic list builder."""
+def test_single_system_setup_builds_exact_family_setups() -> None:
+    """The classical cache of the built-ins holds their family setups."""
     numbers = torch.tensor([3, 1], device=DEVICE)
-
-    def fail_get_cache(*args, **kwargs):
-        raise AssertionError("ClassicalList.get_cache must not run")
-
-    monkeypatch.setattr(ClassicalList, "get_cache", fail_get_cache)
     system = Model(par=ParamModule(GFN1_XTB, **DD)).setup(numbers)
 
-    assert type(system.term(Repulsion).setup).__name__ == "RepulsionSetup"
-    assert len(system.terms(DispersionD3)) == 1
-    d3 = system.term(DispersionD3)
-    assert type(d3.setup).__name__ == "DispersionD3Setup"
+    rep_setup = system.classical_cache["Repulsion"]
+    assert type(rep_setup).__name__ == "RepulsionSetup"
+    d3 = [c for c in system.classicals if type(c) is DispersionD3]
+    assert len(d3) == 1
+    d3_setup = system.classical_cache[d3[0].label]
+    assert type(d3_setup).__name__ == "DispersionD3Setup"
     assert not hasattr(system, "_packed_classical_cache")
 
 
-def test_unknown_method_name_has_no_default_integral_level() -> None:
-    """A parametrization of unknown method keeps the configured level."""
-    custom = GFN1_XTB.model_copy(deep=True)
-    assert custom.meta is not None
-    custom.meta.name = "custom"
+def test_integral_level_without_scf_is_kept() -> None:
+    """Without the SCF, the configured integral level is kept."""
     config = Config.create(int_level=0, exclude=("all",))
-    system = Model(par=ParamModule(custom, **DD), config=config).setup(
+    system = Model(par=ParamModule(GFN1_XTB, **DD), config=config).setup(
         torch.tensor([1, 1], device=DEVICE)
     )
     assert system.config.ints.level == 0
+
+
+def test_scf_raises_integral_level_to_core_hamiltonian() -> None:
+    """The SCF needs the core Hamiltonian; a lower level is raised."""
+    config = Config.create(int_level=labels.INTLEVEL_OVERLAP)
+    numbers = torch.tensor([1, 1], device=DEVICE)
+    par = ParamModule(GFN1_XTB, **DD)
+
+    system = Model(par=par, config=config).setup(numbers)
+    assert system.config.ints.level == labels.INTLEVEL_HCORE
+
+    explicit = Model(par=par, config=config, auto_int_level=False)
+    assert explicit.setup(numbers).config.ints.level == labels.INTLEVEL_OVERLAP
+
+
+def test_gfn2_without_aes2_needs_no_multipole_integrals() -> None:
+    """The quadrupole integrals of GFN2 come from AES2, not from the method."""
+    numbers = torch.tensor([8, 1, 1], device=DEVICE)
+    par = ParamModule(GFN2_XTB, **DD)
+
+    system = Model(par=par).setup(numbers)
+    assert system.config.ints.level == labels.INTLEVEL_QUADRUPOLE
+
+    config = Config.create(exclude=("aes2",))
+    system = Model(par=par, config=config).setup(numbers)
+    assert system.config.ints.level == labels.INTLEVEL_HCORE
+
+
+def test_multipole_hook_requires_int_level() -> None:
+    """An interaction overriding a multipole hook must declare its level."""
+
+    def hook(
+        self: Interaction, cache: object, qat: Tensor, **_: Tensor
+    ) -> Tensor:
+        return qat
+
+    with pytest.raises(TypeError, match="get_dipole_atom_energy"):
+        type("NoLevel", (Interaction,), {"get_dipole_atom_energy": hook})
+
+    with pytest.raises(TypeError, match="get_quadrupole_atom_potential"):
+        type(
+            "DipoleLevel",
+            (Interaction,),
+            {
+                "int_level": labels.INTLEVEL_DIPOLE,
+                "get_quadrupole_atom_potential": hook,
+            },
+        )
+
+    ok = type(
+        "QuadrupoleLevel",
+        (Interaction,),
+        {
+            "int_level": labels.INTLEVEL_QUADRUPOLE,
+            "get_dipole_atom_energy": hook,
+            "get_quadrupole_atom_potential": hook,
+        },
+    )
+    assert ok.int_level == labels.INTLEVEL_QUADRUPOLE
 
 
 def test_builtin_multipole_interaction_raises_integral_level() -> None:
@@ -138,8 +186,8 @@ def test_builtin_multipole_interaction_raises_integral_level() -> None:
     )
 
 
-def test_empty_single_system_has_no_classical_terms() -> None:
-    """A System has no classical terms when every classical is excluded."""
+def test_empty_single_system_has_no_classicals() -> None:
+    """A System has no classicals when every classical is excluded."""
     numbers = torch.tensor([3, 1], device=DEVICE)
     positions = torch.zeros((2, 3), **DD)
     system = Model(
@@ -147,8 +195,9 @@ def test_empty_single_system_has_no_classical_terms() -> None:
         config=Config.create(exclude="all"),
     ).setup(numbers)
 
-    assert system.classicals.components == []
-    assert system.classical_terms == ()
+    assert system.classicals.components == ()
+    assert len(system.classicals) == 0
+    assert len(system.classical_cache.caches) == 0
     result = system.singlepoint(positions)
     assert result.classical == ()
     torch.testing.assert_close(result.energy, torch.zeros_like(result.energy))
@@ -179,9 +228,11 @@ def test_custom_classical_setup_is_part_of_the_system() -> None:
         classical=(extension,),
     ).setup(numbers)
 
-    term = system.classical_terms[-1]
-    assert term.component is extension
-    torch.testing.assert_close(term.setup, extension.scale)
+    component = system.classicals.components[-1]
+    assert component is extension
+    torch.testing.assert_close(
+        system.classical_cache[component.label], extension.scale
+    )
 
     charge = torch.tensor(0.0, **DD)
     compatibility = system.classicals.get_energy(
@@ -396,10 +447,12 @@ def test_single_system_d3_labels_preserve_order_and_identity() -> None:
         if type(component) is DispersionD3
     ]
     assert selected_d3 == [first, second]
-    first_term, second_term = system.terms(DispersionD3)
-    assert first_term.component is first and first_term.label == "D3:first"
-    assert second_term.component is second
-    assert second_term.label == "D3:second"
+    first_d3, second_d3 = selected_d3
+    assert first_d3 is first and first_d3.label == "D3:first"
+    assert second_d3 is second
+    assert second_d3.label == "D3:second"
+    assert system.classical_cache.get("D3:first") is not None
+    assert system.classical_cache.get("D3:second") is not None
 
 
 def test_two_terms_of_one_type_need_distinct_labels() -> None:
@@ -417,31 +470,29 @@ def test_two_terms_of_one_type_need_distinct_labels() -> None:
         config=Config.create(exclude="all"),
         classical=(first, second),
     ).setup(numbers)
-    assert [t.label for t in system.terms(Repulsion)] == [
+    assert [c.label for c in system.classicals if type(c) is Repulsion] == [
         "Repulsion:first",
         "Repulsion:second",
     ]
-    with pytest.raises(ValueError, match="use System.terms"):
-        system.term(Repulsion)
+    assert "Repulsion:first" in system.classical_cache
+    assert "Repulsion:second" in system.classical_cache
 
     with pytest.raises(ValueError, match="share the label 'Repulsion'"):
         builtin_twin = new_repulsion(numbers.unique(), par, **DD)
         Model(par=par, classical=(builtin_twin,)).setup(numbers)
 
 
-def test_repeated_component_is_kept_once_after_conversion() -> None:
-    """A component passed twice is one term, also if setup converts it."""
+def test_repeated_component_is_kept_once() -> None:
+    """A component passed twice is one term."""
     numbers = torch.tensor([3, 1], device=DEVICE)
     par = ParamModule(GFN1_XTB, **DD)
-    rep = new_repulsion(
-        numbers.unique(), par, device=DEVICE, dtype=torch.float32
-    )
+    rep = new_repulsion(numbers.unique(), par, **DD)
     assert rep is not None
     system = Model(
         par=par, config=Config.create(exclude="all"), classical=(rep, rep)
     ).setup(numbers)
-    assert len(system.terms(Repulsion)) == 1
-    assert system.term(Repulsion).component.dtype == torch.float64
+    reps = [c for c in system.classicals if type(c) is Repulsion]
+    assert reps == [rep]
 
 
 def test_none_component_is_rejected() -> None:
@@ -477,8 +528,10 @@ def test_custom_ordinary_es2_replaces_excluded_builtin() -> None:
     )
     system = model.setup(numbers)
 
-    assert system.term(ES2).component is custom
-    torch.testing.assert_close(system.term(ES2).setup.gexp, custom.gexp)
+    assert system.interactions.get_interaction("ES2") is custom
+    torch.testing.assert_close(
+        system.interaction_setup["ES2"].gexp, custom.gexp
+    )
     assert torch.isfinite(system.singlepoint(positions).energy).all()
 
 
@@ -501,9 +554,11 @@ def test_es3_custom_exact_replaces_excluded_builtin() -> None:
         interaction=(custom,),
     ).setup(numbers)
 
-    assert system.term(ES3).component is custom
+    assert system.interactions.get_interaction("ES3") is custom
     expected = system.ihelp.spread_uspecies_to_atom(custom.hubbard_derivs)
-    torch.testing.assert_close(system.term(ES3).setup.hubbard_derivs, expected)
+    torch.testing.assert_close(
+        system.interaction_setup["ES3"].hubbard_derivs, expected
+    )
     result = system.singlepoint(positions)
     assert torch.isfinite(result.energy).all()
     assert not torch.isclose(result.energy.sum(), reference_result.energy.sum())
@@ -544,7 +599,8 @@ def test_es2_subclass_evaluates_via_custom_interaction_path() -> None:
         interaction=(custom,),
     ).setup(numbers)
 
-    assert system.term(ES2) is None
+    assert not [i for i in system.interactions if type(i) is ES2]
+    assert "ES2" not in system.interaction_setup
     result = system.singlepoint(positions)
     assert len(cache_calls) == 1
     torch.testing.assert_close(
@@ -563,16 +619,18 @@ def test_es2_setup_does_not_alias_legacy_gexp() -> None:
         [[0.0, 0.0, 0.0], [1.4, 0.0, 0.0], [-1.4, 0.0, 0.0]], **DD
     )
     system = Model(par=ParamModule(GFN1_XTB, **DD)).setup(numbers)
-    assert system.term(ES2).setup is not None
-    setup_gexp = system.term(ES2).setup.gexp.clone()
-    matrix = build_es2_coulomb(system.term(ES2).setup, positions)
+    es2_setup = system.interaction_setup.get("ES2")
+    assert es2_setup is not None
+    setup_gexp = es2_setup.gexp.clone()
+    matrix = build_es2_coulomb(es2_setup, positions)
 
     with torch.no_grad():
-        system.term(ES2).component.gexp.add_(0.5)
+        system.interactions.get_interaction("ES2").gexp.add_(0.5)
 
-    torch.testing.assert_close(system.term(ES2).setup.gexp, setup_gexp)
+    torch.testing.assert_close(system.interaction_setup["ES2"].gexp, setup_gexp)
     torch.testing.assert_close(
-        build_es2_coulomb(system.term(ES2).setup, positions.clone()), matrix
+        build_es2_coulomb(system.interaction_setup["ES2"], positions.clone()),
+        matrix,
     )
 
 
@@ -606,8 +664,8 @@ def test_calculator_reset_preserves_es2_es3_setup() -> None:
     gam.requires_grad_(True)
     gam3.requires_grad_(True)
     calc = Calculator(numbers, par, dtype=torch.double, opts={"verbosity": 0})
-    es2_setup = calc.system.term(ES2).setup
-    es3_setup = calc.system.term(ES3).setup
+    es2_setup = calc.system.interaction_setup.get("ES2")
+    es3_setup = calc.system.interaction_setup.get("ES3")
     assert es2_setup is not None and es3_setup is not None
 
     first = calc.singlepoint(positions)
@@ -615,8 +673,8 @@ def test_calculator_reset_preserves_es2_es3_setup() -> None:
     es3_parameters = es3_setup.hubbard_derivs
     second = calc.singlepoint(positions.clone())
 
-    assert calc.system.term(ES2).setup is es2_setup
-    assert calc.system.term(ES3).setup is es3_setup
+    assert calc.system.interaction_setup["ES2"] is es2_setup
+    assert calc.system.interaction_setup["ES3"] is es3_setup
     assert es2_setup.hubbard is es2_parameters[0]
     assert es2_setup.gexp is es2_parameters[1]
     assert es3_setup.hubbard_derivs is es3_parameters
@@ -639,13 +697,15 @@ def test_calculator_type_converts_es2_es3_setup() -> None:
     calc = Calculator(
         numbers, GFN1_XTB, dtype=torch.double, opts={"verbosity": 0}
     )
-    assert calc.system.term(ES2).setup is not None
-    assert calc.system.term(ES3).setup is not None
+    setup = calc.system.interaction_setup
+    assert setup.get("ES2") is not None
+    assert setup.get("ES3") is not None
 
     calc.type(torch.float32)
 
-    assert calc.system.term(ES2).setup.gexp.dtype == torch.float32
-    assert calc.system.term(ES3).setup.hubbard_derivs.dtype == torch.float32
+    setup = calc.system.interaction_setup
+    assert setup["ES2"].gexp.dtype == torch.float32
+    assert setup["ES3"].hubbard_derivs.dtype == torch.float32
 
 
 def test_system_does_not_retain_mutable_integral_layer() -> None:
@@ -716,7 +776,8 @@ def test_setup_is_differentiable() -> None:
     arep.requires_grad_(True)
 
     system = Model(par=par).setup(numbers)
-    (grad,) = torch.autograd.grad(system.term(Repulsion).setup.arep.sum(), arep)
+    rep_setup = system.classical_cache["Repulsion"]
+    (grad,) = torch.autograd.grad(rep_setup.arep.sum(), arep)
     assert grad.abs().sum() > 0
 
 
@@ -829,7 +890,7 @@ def test_batched_calculator_captures_classical_cache_once_per_composition(
     expected_count = 2 if batch_mode == 1 else 1
     assert len(cache_calls) == expected_count
     sys0 = calc.systems[0]
-    assert [t.label for t in sys0.classical_terms] == [
+    assert list(sys0.classical_cache.caches) == [
         component.label for component in sys0.classicals.components
     ]
     assert len(cache_calls) == expected_count
@@ -995,9 +1056,14 @@ def test_internal_numerical_setups_reject_raw_param_and_models_wrap_once(
         ih = IndexHelper.from_numbers(numbers, pm64)
         h0_32 = setup_fn(numbers, pm64, ih, device=DEVICE, dtype=torch.float32)
         assert h0_32.dtype == torch.float32
-        sys32 = Model(
-            par=pm64, config=Config.create(int_driver=labels.INTDRIVER_PYTORCH)
-        ).setup(numbers, dd={"device": DEVICE, "dtype": torch.float32})
+        sys32 = (
+            Model(
+                par=pm64,
+                config=Config.create(int_driver=labels.INTDRIVER_PYTORCH),
+            )
+            .setup(numbers)
+            .to(device=DEVICE, dtype=torch.float32)
+        )
         res32 = sys32.singlepoint(pos32)
         assert res32.energy.dtype == torch.float32
         assert torch.isfinite(res32.energy).all()

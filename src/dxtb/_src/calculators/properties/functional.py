@@ -56,10 +56,12 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from functools import partial
+from typing import Any
 
 import torch
 import torch.nn.functional as F
 from tad_mctc.tools.compile import is_compiling
+from tad_mctc.typing import Tensor
 from torch.utils import _pytree as pytree
 
 from dxtb import IndexHelper, labels
@@ -110,7 +112,6 @@ from dxtb._src.scf.map import (
 )
 from dxtb._src.scf.problem import SCFDifferentiation
 from dxtb._src.scf.spectral import stop_gradient, stop_gradient_tree
-from dxtb._src.typing import Any, Tensor
 from dxtb._src.utils.tensors import inputs_track_derivatives
 from dxtb._src.wavefunction.wiberg import get_bond_order
 
@@ -500,14 +501,11 @@ def _exact_grad_el_pos(
 
 
 def _classical_energy(sys: System, pos: Tensor, chrg: Tensor) -> Tensor:
-    """Return scalar classical energy summed across ``sys.classical_terms``."""
-    if not sys.classical_terms:
+    """Return scalar classical energy summed across ``sys.classicals``."""
+    if not sys.classicals:
         return pos.new_zeros(())
-    terms = [
-        term.component.get_energy(pos, term.setup, charge=chrg)
-        for term in sys.classical_terms
-    ]
-    return torch.stack(terms).sum()
+    energies = sys.classicals.get_energy(pos, sys.classical_cache, charge=chrg)
+    return torch.stack(list(energies.values())).sum()
 
 
 # Differentiate classical energy w.r.t. positions (argnums=1).
@@ -527,7 +525,7 @@ def _exact_grad_pos(
 ) -> Tensor:
     """Return total nuclear gradient ``dE/dR`` via fixed-``P_tilde`` VJP."""
     g_el = _exact_grad_el_pos(sys, pos, chrg, spin, field, fgrad, attach=attach)
-    if sys.classical_terms:
+    if sys.classicals:
         return _GRAD_CLS_POS(sys, pos, chrg) + g_el
     return g_el
 
@@ -657,7 +655,34 @@ def system_energy(
     *,
     include_free_energy: bool = True,
 ) -> Tensor:
-    """Return the scalar total energy of ``system`` at ``positions``."""
+    """
+    Calculate the total energy :math:`E` of ``system`` at ``positions``.
+
+    Parameters
+    ----------
+    system : System
+        Setup of the molecule.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(nat, 3)``).
+    chrg : Tensor | float | int, optional
+        Total charge. Defaults to 0.
+    spin : Tensor | float | int | None, optional
+        Number of unpaired electrons. Defaults to ``None``.
+    field : Tensor | None, optional
+        External homogeneous electric field (shape: ``(3,)``). Defaults to
+        ``None``.
+    field_grad : Tensor | None, optional
+        External electric field gradient (shape: ``(3, 3)``). Defaults to
+        ``None``.
+    include_free_energy : bool, optional
+        Include the electronic free-energy contribution of a finite electronic
+        temperature. Defaults to ``True``.
+
+    Returns
+    -------
+    Tensor
+        Total energy (shape: ``()``).
+    """
     norm = _validate_inputs(system, positions, chrg, spin, field, field_grad)
     return _energy_core(
         system, positions, *norm, include_free_energy=include_free_energy
@@ -695,7 +720,35 @@ def system_forces(
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Tensor:
-    """Return nuclear forces ``-dE/dR`` of shape ``(nat, 3)`` via ``torch.func``."""
+    r"""
+    Calculate the nuclear forces :math:`f` via ``torch.func``.
+
+    .. math::
+
+        f = -\dfrac{\partial E}{\partial R}
+
+    Parameters
+    ----------
+    system : System
+        Setup of the molecule.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(nat, 3)``).
+    chrg : Tensor | float | int, optional
+        Total charge. Defaults to 0.
+    spin : Tensor | float | int | None, optional
+        Number of unpaired electrons. Defaults to ``None``.
+    field : Tensor | None, optional
+        External homogeneous electric field (shape: ``(3,)``). Defaults to
+        ``None``.
+    field_grad : Tensor | None, optional
+        External electric field gradient (shape: ``(3, 3)``). Defaults to
+        ``None``.
+
+    Returns
+    -------
+    Tensor
+        Atomic forces (shape: ``(nat, 3)``).
+    """
     c, s, ft, fgt = _validate_inputs(
         system, positions, chrg, spin, field, field_grad
     )
@@ -717,7 +770,40 @@ def system_hessian(
     *,
     matrix: bool = False,
 ) -> Tensor:
-    """Return nuclear Hessian ``d^2E/dR^2`` via ``torch.func``."""
+    r"""
+    Calculate the nuclear Hessian :math:`H` via ``torch.func``.
+
+    .. math::
+
+        H = \dfrac{\partial^2 E}{\partial R^2}
+          = -\dfrac{\partial f}{\partial R}
+
+    Parameters
+    ----------
+    system : System
+        Setup of the molecule.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(nat, 3)``).
+    chrg : Tensor | float | int, optional
+        Total charge. Defaults to 0.
+    spin : Tensor | float | int | None, optional
+        Number of unpaired electrons. Defaults to ``None``.
+    field : Tensor | None, optional
+        External homogeneous electric field (shape: ``(3,)``). Defaults to
+        ``None``.
+    field_grad : Tensor | None, optional
+        External electric field gradient (shape: ``(3, 3)``). Defaults to
+        ``None``.
+    matrix : bool, optional
+        Reshape the Hessian to a matrix of shape ``(nat*3, nat*3)``. Defaults
+        to ``False``.
+
+    Returns
+    -------
+    Tensor
+        Nuclear Hessian (shape: ``(nat, 3, nat, 3)``, or
+        ``(nat*3, nat*3)`` with ``matrix=True``).
+    """
     c, s, ft, fgt = _validate_inputs(
         system, positions, chrg, spin, field, field_grad
     )
@@ -725,7 +811,7 @@ def system_hessian(
         h_el = _HESS_EL_POS(system, positions, c, s, ft, fgt)
         hess = (
             (_HESS_CLS_POS(system, positions, c) + h_el).contiguous()
-            if system.classical_terms
+            if system.classicals
             else h_el.contiguous()
         )
     else:
@@ -744,7 +830,35 @@ def system_dipole(
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Tensor:
-    """Return electric dipole moment ``-dE/dF`` of shape ``(3,)``."""
+    r"""
+    Calculate the electric dipole moment :math:`\mu` via ``torch.func``.
+
+    .. math::
+
+        \mu = -\dfrac{\partial E}{\partial F}
+
+    Parameters
+    ----------
+    system : System
+        Setup of the molecule.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(nat, 3)``).
+    chrg : Tensor | float | int, optional
+        Total charge. Defaults to 0.
+    spin : Tensor | float | int | None, optional
+        Number of unpaired electrons. Defaults to ``None``.
+    field : Tensor | None, optional
+        External homogeneous electric field (shape: ``(3,)``). Defaults to
+        ``None``, which evaluates the derivative at zero field.
+    field_grad : Tensor | None, optional
+        External electric field gradient (shape: ``(3, 3)``). Defaults to
+        ``None``.
+
+    Returns
+    -------
+    Tensor
+        Electric dipole moment (shape: ``(3,)``).
+    """
     c, s, ft, fgt = _validate_inputs(
         system, positions, chrg, spin, field, field_grad, default_field=True
     )
@@ -765,7 +879,46 @@ def system_quadrupole(
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Tensor:
-    """Return packed electric quadrupole ``-3 dE/dG`` of shape ``(6,)``."""
+    r"""
+    Calculate the traceless electric quadrupole moment :math:`\Theta` via
+    ``torch.func``.
+
+    .. math::
+
+        \Theta_{ij} = -3 \, \dfrac{\partial E}{\partial G_{ij}}
+
+    where :math:`G` is the electric field gradient. The result is packed in
+    lower-triangular order ``xx, yx, yy, zx, zy, zz``.
+
+    .. note::
+
+        This is the derivative of a rotation-covariant energy. It agrees with
+        the analytical quadrupole moment for the diagonal elements, whereas
+        the off-diagonal elements of the analytical result double the
+        contribution of the point charges and dipoles (following ``tblite``).
+
+    Parameters
+    ----------
+    system : System
+        Setup of the molecule.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(nat, 3)``).
+    chrg : Tensor | float | int, optional
+        Total charge. Defaults to 0.
+    spin : Tensor | float | int | None, optional
+        Number of unpaired electrons. Defaults to ``None``.
+    field : Tensor | None, optional
+        External homogeneous electric field (shape: ``(3,)``). Defaults to
+        ``None``.
+    field_grad : Tensor | None, optional
+        External electric field gradient (shape: ``(3, 3)``). Defaults to
+        ``None``, which evaluates the derivative at zero field gradient.
+
+    Returns
+    -------
+    Tensor
+        Traceless quadrupole moment (shape: ``(6,)``).
+    """
     c, s, ft, fgt = _validate_inputs(
         system, positions, chrg, spin, field, field_grad, default_fgrad=True
     )
@@ -789,7 +942,37 @@ def system_polarizability(
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Tensor:
-    """Return static polarizability ``-d^2E/dF^2`` of shape ``(3, 3)``."""
+    r"""
+    Calculate the static polarizability tensor :math:`\alpha` via
+    ``torch.func``.
+
+    .. math::
+
+        \alpha = \dfrac{\partial \mu}{\partial F}
+               = -\dfrac{\partial^2 E}{\partial F^2}
+
+    Parameters
+    ----------
+    system : System
+        Setup of the molecule.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(nat, 3)``).
+    chrg : Tensor | float | int, optional
+        Total charge. Defaults to 0.
+    spin : Tensor | float | int | None, optional
+        Number of unpaired electrons. Defaults to ``None``.
+    field : Tensor | None, optional
+        External homogeneous electric field (shape: ``(3,)``). Defaults to
+        ``None``, which evaluates the derivative at zero field.
+    field_grad : Tensor | None, optional
+        External electric field gradient (shape: ``(3, 3)``). Defaults to
+        ``None``.
+
+    Returns
+    -------
+    Tensor
+        Polarizability tensor (shape: ``(3, 3)``).
+    """
     c, s, ft, fgt = _validate_inputs(
         system, positions, chrg, spin, field, field_grad, default_field=True
     )
@@ -807,7 +990,37 @@ def system_dipole_deriv(
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Tensor:
-    """Return Cartesian dipole derivative ``d(mu)/dR`` of shape ``(3, nat, 3)``."""
+    r"""
+    Calculate the Cartesian dipole derivative :math:`\mu'` via
+    ``torch.func``.
+
+    .. math::
+
+        \mu' = \dfrac{\partial \mu}{\partial R}
+             = -\dfrac{\partial^2 E}{\partial F \partial R}
+
+    Parameters
+    ----------
+    system : System
+        Setup of the molecule.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(nat, 3)``).
+    chrg : Tensor | float | int, optional
+        Total charge. Defaults to 0.
+    spin : Tensor | float | int | None, optional
+        Number of unpaired electrons. Defaults to ``None``.
+    field : Tensor | None, optional
+        External homogeneous electric field (shape: ``(3,)``). Defaults to
+        ``None``, which evaluates the derivative at zero field.
+    field_grad : Tensor | None, optional
+        External electric field gradient (shape: ``(3, 3)``). Defaults to
+        ``None``.
+
+    Returns
+    -------
+    Tensor
+        Cartesian dipole derivative (shape: ``(3, nat, 3)``).
+    """
     c, s, ft, fgt = _validate_inputs(
         system, positions, chrg, spin, field, field_grad, default_field=True
     )
@@ -831,7 +1044,38 @@ def system_pol_deriv(
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Tensor:
-    """Return Cartesian polarizability derivative ``d(alpha)/dR`` of shape ``(3, 3, nat, 3)``."""
+    r"""
+    Calculate the Cartesian polarizability derivative :math:`\chi` via
+    ``torch.func``.
+
+    .. math::
+
+        \chi = \alpha'
+             = \dfrac{\partial \alpha}{\partial R}
+             = -\dfrac{\partial^3 E}{\partial F^2 \partial R}
+
+    Parameters
+    ----------
+    system : System
+        Setup of the molecule.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(nat, 3)``).
+    chrg : Tensor | float | int, optional
+        Total charge. Defaults to 0.
+    spin : Tensor | float | int | None, optional
+        Number of unpaired electrons. Defaults to ``None``.
+    field : Tensor | None, optional
+        External homogeneous electric field (shape: ``(3,)``). Defaults to
+        ``None``, which evaluates the derivative at zero field.
+    field_grad : Tensor | None, optional
+        External electric field gradient (shape: ``(3, 3)``). Defaults to
+        ``None``.
+
+    Returns
+    -------
+    Tensor
+        Cartesian polarizability derivative (shape: ``(3, 3, nat, 3)``).
+    """
     c, s, ft, fgt = _validate_inputs(
         system, positions, chrg, spin, field, field_grad, default_field=True
     )
@@ -854,7 +1098,38 @@ def system_hyperpolarizability(
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Tensor:
-    """Return static first hyperpolarizability ``-d^3E/dF^3`` of shape ``(3, 3, 3)``."""
+    r"""
+    Calculate the static first hyperpolarizability tensor :math:`\beta`
+    via ``torch.func``.
+
+    .. math::
+
+        \beta = \dfrac{\partial \alpha}{\partial F}
+              = \dfrac{\partial^2 \mu}{\partial F^2}
+              = -\dfrac{\partial^3 E}{\partial F^3}
+
+    Parameters
+    ----------
+    system : System
+        Setup of the molecule.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(nat, 3)``).
+    chrg : Tensor | float | int, optional
+        Total charge. Defaults to 0.
+    spin : Tensor | float | int | None, optional
+        Number of unpaired electrons. Defaults to ``None``.
+    field : Tensor | None, optional
+        External homogeneous electric field (shape: ``(3,)``). Defaults to
+        ``None``, which evaluates the derivative at zero field.
+    field_grad : Tensor | None, optional
+        External electric field gradient (shape: ``(3, 3)``). Defaults to
+        ``None``.
+
+    Returns
+    -------
+    Tensor
+        Hyperpolarizability tensor (shape: ``(3, 3, 3)``).
+    """
     c, s, ft, fgt = _validate_inputs(
         system, positions, chrg, spin, field, field_grad, default_field=True
     )
@@ -904,7 +1179,43 @@ def system_third_order_directional(
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Tensor:
-    """Return the third directional energy derivative along ``(v1, v2, v3)``."""
+    r"""
+    Calculate the third directional derivative of the energy with respect
+    to the positions via nested forward-mode products.
+
+    .. math::
+
+        \sum_{ijk} \dfrac{\partial^3 E}{\partial R_i \partial R_j \partial R_k}
+        v_{1,i} \, v_{2,j} \, v_{3,k}
+
+    Parameters
+    ----------
+    system : System
+        Setup of the molecule.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(nat, 3)``).
+    v1 : Tensor
+        First direction (shape: ``(nat, 3)``).
+    v2 : Tensor | None, optional
+        Second direction (shape: ``(nat, 3)``). Defaults to ``v1``.
+    v3 : Tensor | None, optional
+        Third direction (shape: ``(nat, 3)``). Defaults to ``v1``.
+    chrg : Tensor | float | int, optional
+        Total charge. Defaults to 0.
+    spin : Tensor | float | int | None, optional
+        Number of unpaired electrons. Defaults to ``None``.
+    field : Tensor | None, optional
+        External homogeneous electric field (shape: ``(3,)``). Defaults to
+        ``None``.
+    field_grad : Tensor | None, optional
+        External electric field gradient (shape: ``(3, 3)``). Defaults to
+        ``None``.
+
+    Returns
+    -------
+    Tensor
+        Third directional derivative (shape: ``()``).
+    """
     c, s, ft, fgt = _validate_inputs(
         system, positions, chrg, spin, field, field_grad
     )
@@ -930,7 +1241,31 @@ def system_bond_orders(
     field: Tensor | None = None,
     field_grad: Tensor | None = None,
 ) -> Tensor:
-    """Return the Wiberg bond order matrix ``(nat, nat)``."""
+    """
+    Calculate the Wiberg bond orders from the SCF density and the overlap.
+
+    Parameters
+    ----------
+    system : System
+        Setup of the molecule.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(nat, 3)``).
+    chrg : Tensor | float | int, optional
+        Total charge. Defaults to 0.
+    spin : Tensor | float | int | None, optional
+        Number of unpaired electrons. Defaults to ``None``.
+    field : Tensor | None, optional
+        External homogeneous electric field (shape: ``(3,)``). Defaults to
+        ``None``.
+    field_grad : Tensor | None, optional
+        External electric field gradient (shape: ``(3, 3)``). Defaults to
+        ``None``.
+
+    Returns
+    -------
+    Tensor
+        Wiberg bond order matrix (shape: ``(nat, nat)``).
+    """
     res = system.singlepoint(positions, chrg, spin, field, field_grad)
     if res.overlap is None or res.density is None:
         raise RuntimeError("Bond orders require overlap and density matrices.")
@@ -948,7 +1283,38 @@ def system_vibration(
     project_translational: bool = True,
     project_rotational: bool = True,
 ) -> VibResult:
-    """Perform vibrational analysis purely via ``System`` transforms."""
+    """
+    Perform vibrational analysis: calculate the nuclear Hessian and
+    diagonalize the mass-weighted Hessian to obtain the vibrational
+    frequencies and normal modes.
+
+    Parameters
+    ----------
+    system : System
+        Setup of the molecule.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(nat, 3)``).
+    chrg : Tensor | float | int, optional
+        Total charge. Defaults to 0.
+    spin : Tensor | float | int | None, optional
+        Number of unpaired electrons. Defaults to ``None``.
+    field : Tensor | None, optional
+        External homogeneous electric field (shape: ``(3,)``). Defaults to
+        ``None``.
+    field_grad : Tensor | None, optional
+        External electric field gradient (shape: ``(3, 3)``). Defaults to
+        ``None``.
+    project_translational : bool, optional
+        Project out translational modes. Defaults to ``True``.
+    project_rotational : bool, optional
+        Project out rotational modes. Defaults to ``True``.
+
+    Returns
+    -------
+    VibResult
+        Vibrational frequencies (shape: ``(nfreqs,)``) and normal modes
+        (shape: ``(nat*3, nfreqs)``).
+    """
     hess = system_hessian(system, positions, chrg, spin, field, field_grad)
     return vib_analysis(
         system.numbers,
@@ -970,7 +1336,37 @@ def system_ir(
     project_translational: bool = True,
     project_rotational: bool = True,
 ) -> IRResult:
-    """Calculate IR frequencies and intensities purely via ``System`` transforms."""
+    """
+    Calculate the frequencies and intensities of the IR spectrum from the
+    vibrational analysis and the Cartesian dipole derivative.
+
+    Parameters
+    ----------
+    system : System
+        Setup of the molecule.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(nat, 3)``).
+    chrg : Tensor | float | int, optional
+        Total charge. Defaults to 0.
+    spin : Tensor | float | int | None, optional
+        Number of unpaired electrons. Defaults to ``None``.
+    field : Tensor | None, optional
+        External homogeneous electric field (shape: ``(3,)``). Defaults to
+        ``None``.
+    field_grad : Tensor | None, optional
+        External electric field gradient (shape: ``(3, 3)``). Defaults to
+        ``None``.
+    project_translational : bool, optional
+        Project out translational modes. Defaults to ``True``.
+    project_rotational : bool, optional
+        Project out rotational modes. Defaults to ``True``.
+
+    Returns
+    -------
+    IRResult
+        Frequencies (shape: ``(nfreqs,)``) and intensities
+        (shape: ``(nfreqs,)``) of the IR spectrum.
+    """
     vr = system_vibration(
         system,
         positions,
@@ -996,7 +1392,40 @@ def system_raman(
     project_translational: bool = True,
     project_rotational: bool = True,
 ) -> RamanResult:
-    """Calculate Raman frequencies, intensities, and depolarization ratios."""
+    """
+    Calculate the frequencies, static intensities, and depolarization
+    ratios of the Raman spectrum from the vibrational analysis and the
+    Cartesian polarizability derivative.
+
+    Formula taken from `here <https://doi.org/10.1080/00268970701516412>`__.
+
+    Parameters
+    ----------
+    system : System
+        Setup of the molecule.
+    positions : Tensor
+        Cartesian coordinates of all atoms (shape: ``(nat, 3)``).
+    chrg : Tensor | float | int, optional
+        Total charge. Defaults to 0.
+    spin : Tensor | float | int | None, optional
+        Number of unpaired electrons. Defaults to ``None``.
+    field : Tensor | None, optional
+        External homogeneous electric field (shape: ``(3,)``). Defaults to
+        ``None``.
+    field_grad : Tensor | None, optional
+        External electric field gradient (shape: ``(3, 3)``). Defaults to
+        ``None``.
+    project_translational : bool, optional
+        Project out translational modes. Defaults to ``True``.
+    project_rotational : bool, optional
+        Project out rotational modes. Defaults to ``True``.
+
+    Returns
+    -------
+    RamanResult
+        Frequencies, intensities, and depolarization ratios (each of shape
+        ``(nfreqs,)``) of the Raman spectrum.
+    """
     vr = system_vibration(
         system,
         positions,

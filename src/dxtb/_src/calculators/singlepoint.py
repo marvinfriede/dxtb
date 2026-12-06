@@ -18,14 +18,16 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import torch
 from tad_mctc.exceptions import DeviceError, DtypeError
+from tad_mctc.typing import Tensor
 
 from dxtb import labels
 from dxtb._src import scf
 from dxtb._src.calculators.model import System
 from dxtb._src.calculators.result import Result
-from dxtb._src.components.base import validate_custom_cache
 from dxtb._src.components.interactions.field.efield import (
     LABEL_EFIELD,
     ElectricField,
@@ -40,8 +42,6 @@ from dxtb._src.constants import defaults
 from dxtb._src.integral.container import IntegralMatrices
 from dxtb._src.integral.evaluation import IntegralSetup, evaluate_integrals
 from dxtb._src.scf.data import InteractionEntry
-from dxtb._src.timing import timer
-from dxtb._src.typing import Any, Tensor
 from dxtb._src.xtb.h0 import H0Setup
 
 __all__ = [
@@ -53,26 +53,23 @@ __all__ = [
 Scalar = Tensor | float | int
 
 
-def _custom_cache(sys: System, comp: Any, pos: Tensor) -> Any:
-    cache = comp.get_cache(numbers=sys.numbers, positions=pos, ihelp=sys.ihelp)
-    validate_custom_cache(comp, cache)
-    return cache
-
-
 def _build_entries(
     sys: System,
     pos: Tensor,
     field: Tensor | None,
     fgrad: Tensor | None,
 ) -> tuple[InteractionEntry, ...]:
-    out: list[InteractionEntry] = []
-    for t in sys.interaction_terms:
-        c = (
-            t.component.build_cache(t.setup, pos)
-            if t.setup is not None
-            else _custom_cache(sys, t.component, pos)
-        )
-        out.append(InteractionEntry(component=t.component, cache=c))
+    """
+    Pair each interaction of ``sys`` and the external fields with its cache
+    for the geometry ``pos``.
+    """
+    cache = sys.interactions.get_cache(
+        sys.numbers, pos, sys.ihelp, setup=sys.interaction_setup
+    )
+    out = [
+        InteractionEntry(component=i, cache=cache.get(i.label))
+        for i in sys.interactions
+    ]
     if field is not None:
         ef = ElectricField(field=field)
         out.append(
@@ -213,7 +210,7 @@ def _validate_inputs(
     if ft is not None:
         if sys.config.ints.level < labels.INTLEVEL_DIPOLE:
             raise RuntimeError("An electric field requires dipole integrals.")
-        if any(t.label == LABEL_EFIELD for t in sys.interaction_terms):
+        if LABEL_EFIELD in sys.interactions.labels:
             raise ValueError(
                 f"Explicit field= conflicts with '{LABEL_EFIELD}'."
             )
@@ -222,7 +219,7 @@ def _validate_inputs(
             raise RuntimeError(
                 "An electric field gradient requires quadrupole integrals."
             )
-        if any(t.label == LABEL_EFIELD_GRAD for t in sys.interaction_terms):
+        if LABEL_EFIELD_GRAD in sys.interactions.labels:
             raise ValueError(
                 f"Explicit field_grad= conflicts with '{LABEL_EFIELD_GRAD}'."
             )
@@ -241,19 +238,13 @@ def _singlepoint_core(
 ) -> Result:
     """Evaluate a pre-validated 1D ``System`` without redundant boundary checks."""
     cfg = sys.config
-    cls_pairs: list[tuple[str, Tensor]] = []
-    for term in sys.classical_terms:
-        timer.start(term.label, parent_uid="Classicals")
-        cls_pairs.append(
-            (
-                term.label,
-                term.component.get_energy(pos, term.setup, charge=chrg),
-            )
-        )
-        timer.stop(term.label)
+    cls_energies = sys.classicals.get_energy(
+        pos, sys.classical_cache, charge=chrg
+    )
+    cls_pairs = tuple(cls_energies.items())
     e_cls = (
-        torch.stack([v for _, v in cls_pairs]).sum(0)
-        if cls_pairs
+        torch.stack(list(cls_energies.values())).sum(0)
+        if cls_energies
         else pos.new_zeros(pos.shape[:-1])
     )
 
@@ -264,7 +255,7 @@ def _singlepoint_core(
         return Result.snapshot(
             energy=e_cls,
             scf=z,
-            classical=tuple(cls_pairs),
+            classical=cls_pairs,
             fenergy=z,
             iterations=it0,
         )
@@ -297,7 +288,7 @@ def _singlepoint_core(
     return Result.snapshot(
         energy=e_cls + sr.energy + sr.fenergy,
         scf=sr.energy,
-        classical=tuple(cls_pairs),
+        classical=cls_pairs,
         fenergy=sr.fenergy,
         charges=sr.charges,
         density=sr.density,

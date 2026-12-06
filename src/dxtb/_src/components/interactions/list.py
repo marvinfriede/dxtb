@@ -15,37 +15,53 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """
+Components: Interaction List
+============================
+
 Container for interactions.
 """
 
 from __future__ import annotations
 
+from typing import Any, Literal, overload
+
 import torch
+from tad_mctc.typing import Tensor, override
 
 from dxtb import IndexHelper
-from dxtb._src.typing import (
-    Literal,
-    Tensor,
-    overload,
-    override,
-)
 
+from ..base import validate_custom_cache
 from ..list import ComponentList, ComponentListCache
 from .base import Interaction
 from .container import Charges, Potential
+from .coulomb.multipole import AES2
 from .coulomb.secondorder import ES2
 from .coulomb.thirdorder import ES3
 from .dispersion.d4sc import DispersionD4SC
 from .field.efield import ElectricField
 from .field.efieldgrad import ElectricFieldGrad
+from .solvation.alpb import GeneralizedBorn
 
-__all__ = ["InteractionList", "InteractionListCache"]
+__all__ = ["InteractionList", "InteractionListCache", "InteractionListSetup"]
+
+
+BUILTIN_INTERACTIONS = (ES2, ES3, AES2, DispersionD4SC, GeneralizedBorn)
+"""
+Built-in interactions, matched by exact type: a subclass of a built-in is a
+custom component.
+"""
+
+
+class InteractionListSetup(ComponentListCache):
+    """
+    Setup of the built-in interactions, i.e., the data that depends only on
+    the atomic numbers (see :meth:`Interaction.get_setup`).
+    """
 
 
 class InteractionListCache(ComponentListCache):
     """
-    Restart data for individual interactions, extended by subclasses as
-    needed.
+    Restart data for individual interactions for one geometry.
     """
 
 
@@ -56,7 +72,6 @@ class InteractionList(ComponentList[Interaction]):
 
     component_type = Interaction
 
-    @override
     def get_energy(
         self,
         charges: Charges | Tensor,
@@ -71,10 +86,10 @@ class InteractionList(ComponentList[Interaction]):
         charges : Charges | Tensor
             Collection of charges. Monopolar partial charges are
             orbital-resolved.
-        ihelp : IndexHelper
-            Index mapping for the basis set.
         cache : InteractionListCache
             Restart data for the interaction.
+        ihelp : IndexHelper
+            Index mapping for the basis set.
 
         Returns
         -------
@@ -89,48 +104,59 @@ class InteractionList(ComponentList[Interaction]):
 
         return torch.stack(
             [
-                interaction.get_energy(cache[interaction.label], charges, ihelp)
+                interaction.get_energy(
+                    cache.get(interaction.label), charges, ihelp
+                )
                 for interaction in self.components
             ]
         ).sum(dim=0)
 
-    def get_energy_as_dict(
-        self, charges: Charges, cache: InteractionListCache, ihelp: IndexHelper
-    ) -> dict[str, Tensor]:
+    def get_setup(
+        self, numbers: Tensor, ihelp: IndexHelper
+    ) -> InteractionListSetup:
         """
-        Compute the energy for a list of interactions.
+        Build the setup of the built-in interactions.
+
+        Built-in interactions (exact type) build their setup once here; a
+        custom interaction, including a subclass of a built-in, builds its
+        cache for each geometry with its own ``get_cache``.
 
         Parameters
         ----------
-        charges : Charges
-            Collection of charges. Monopolar partial charges are
-            orbital-resolved.
-        ihelp : IndexHelper
+        numbers : Tensor
+            Atomic numbers for all atoms in the Structure (shape: ``(..., nat)``).
+        ihelp: IndexHelper
             Index mapping for the basis set.
-        cache : InteractionListCache
-            Restart data for the interaction.
 
         Returns
         -------
-        dict[str, Tensor]
-            Atom-resolved energy vectors keyed by interaction label.
+        InteractionListSetup
+            Setups of the built-in interactions, keyed by label.
         """
-        if len(self.components) <= 0:
-            return {"none": torch.zeros_like(charges.mono)}
+        setups: dict[str, Any] = {}
+        for interaction in self.components:
+            if type(interaction) not in BUILTIN_INTERACTIONS:
+                continue
+            setup = interaction.get_setup(numbers, ihelp)
+            if setup is not None:
+                setups[interaction.label] = setup
 
-        return {
-            interaction.label: interaction.get_energy(
-                cache[interaction.label], charges, ihelp
-            )
-            for interaction in self.components
-        }
+        return InteractionListSetup(caches=setups)
 
-    @override
     def get_cache(
-        self, numbers: Tensor, positions: Tensor, ihelp: IndexHelper
+        self,
+        numbers: Tensor,
+        positions: Tensor,
+        ihelp: IndexHelper,
+        *,
+        setup: InteractionListSetup | None = None,
     ) -> InteractionListCache:
         """
-        Create restart data for individual interactions.
+        Create restart data for individual interactions for one geometry.
+
+        An interaction with a setup builds its cache from it
+        (:meth:`Interaction.build_cache`); any other interaction builds it
+        with :meth:`Interaction.get_cache`.
 
         Parameters
         ----------
@@ -140,22 +166,37 @@ class InteractionList(ComponentList[Interaction]):
             Cartesian coordinates of all atoms (shape: ``(..., nat, 3)``).
         ihelp: IndexHelper
             Index mapping for the basis set.
+        setup : InteractionListSetup | None, optional
+            Setup from :meth:`get_setup`, e.g., built once for a
+            :class:`~dxtb.calculators.System`. Defaults to ``None``, which
+            builds the setup here.
 
         Returns
         -------
         InteractionListCache
             Restart data for the interactions.
         """
-        cache = InteractionListCache()
-        cache.update(
-            **{
-                interaction.label: interaction.get_cache(
+        if setup is None:
+            setup = self.get_setup(numbers, ihelp)
+
+        caches: dict[str, Any] = {}
+        for interaction in self.components:
+            label = interaction.label
+            if label in setup:
+                cache = interaction.build_cache(setup[label], positions)
+            else:
+                cache = interaction.get_cache(
                     numbers=numbers, positions=positions, ihelp=ihelp
                 )
-                for interaction in self.components
-            }
-        )
-        return cache
+                validate_custom_cache(
+                    interaction,
+                    cache,
+                    {"device": positions.device, "dtype": positions.dtype},
+                )
+            if cache is not None:
+                caches[label] = cache
+
+        return InteractionListCache(caches=caches)
 
     def get_potential(
         self, cache: InteractionListCache, charges: Charges, ihelp: IndexHelper
@@ -189,7 +230,7 @@ class InteractionList(ComponentList[Interaction]):
         # add up potentials from all interactions out of place
         for interaction in self.components:
             p = interaction.get_potential(
-                cache[interaction.label], charges, ihelp
+                cache.get(interaction.label), charges, ihelp
             )
             pot = pot + p
 

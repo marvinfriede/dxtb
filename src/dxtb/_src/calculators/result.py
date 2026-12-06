@@ -20,16 +20,17 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, fields
+from typing import Any
 
 import torch
 import torch.nn.functional as F
 from tad_mctc.tree import Node, child
+from tad_mctc.typing import Tensor
 from torch.utils import _pytree
 
 from dxtb import OutputHandler
 from dxtb._src.components.interactions import Charges, Potential
 from dxtb._src.integral.container import IntegralMatrices
-from dxtb._src.typing import Any, Tensor
 
 __all__ = ["Charges", "Multipoles", "Potential", "Result"]
 

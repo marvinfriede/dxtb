@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import torch
 from tad_mctc.tree import Node, child, context
+from tad_mctc.typing import Tensor
 
 from dxtb import IndexHelper, labels
 from dxtb._src.basis.bas import Basis
@@ -38,7 +39,6 @@ from dxtb._src.integral.driver.pytorch import (
 )
 from dxtb._src.integral.driver.pytorch import setup_integrals
 from dxtb._src.param import ParamModule
-from dxtb._src.typing import Tensor
 from dxtb._src.utils.tensors import normalize_device
 
 __all__ = [

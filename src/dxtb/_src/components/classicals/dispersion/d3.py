@@ -27,14 +27,16 @@ energy for given positions with the D3 functions of :mod:`tad_dftd`.
 
 from __future__ import annotations
 
+from typing import Any
+
 import torch
 from tad_mctc.data import radii
 from tad_mctc.ncoord import exp_count
 from tad_mctc.tree import Node, child, context
+from tad_mctc.typing import CountingFunction, Tensor, override
 
 import tad_dftd as d3
 from dxtb import IndexHelper
-from dxtb._src.typing import Any, CountingFunction, Tensor, override
 
 from .base import Dispersion
 

@@ -24,6 +24,7 @@ from typing import Any, Literal
 
 import pytest
 import torch
+from tad_mctc.typing import Tensor
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from dxtb import labels
@@ -41,7 +42,6 @@ from dxtb._src.scf.solver import (
     _can_stop_fixed_trip_early,
     _solve_map,
 )
-from dxtb._src.typing import Tensor
 from dxtb._src.utils import tensors as tensors_mod
 from dxtb._src.utils.tensors import disable_functorch, unwrap_functorch_tensor
 from dxtb.config import Config
@@ -287,7 +287,7 @@ def _build_system(
     config = Config.create(**opts)
     model = Model(par=par, config=config, auto_int_level=False)
     return (
-        model.setup(numbers, dd={"device": device, "dtype": dtype}),
+        model.setup(numbers).to(device=device, dtype=dtype),
         positions,
     )
 
@@ -388,7 +388,12 @@ _SLOW = pytest.mark.slow
             id="h2o-gfn2-cdiis",
         ),
         pytest.param(
-            "H2O", labels.GFN2_XTB, "default", "default", id="h2o-gfn2-default"
+            "H2O",
+            labels.GFN2_XTB,
+            "default",
+            "default",
+            marks=_SLOW,
+            id="h2o-gfn2-default",
         ),
     ],
 )
@@ -502,7 +507,7 @@ def test_float32_single_system_early_stopping_matches_static(
     "sample_name,method",
     [
         pytest.param("LiH", labels.GFN1_XTB, marks=_SLOW, id="lih-gfn1"),
-        pytest.param("H2O", labels.GFN2_XTB, id="h2o-gfn2"),
+        pytest.param("H2O", labels.GFN2_XTB, marks=_SLOW, id="h2o-gfn2"),
     ],
 )
 def test_system_public_property_methods_stop_early_and_match_static(

@@ -30,9 +30,9 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 import torch
+from tad_mctc.typing import Tensor
 
 from dxtb import GFN1_XTB, GFN2_XTB, Calculator, labels
-from dxtb._src.typing import Tensor
 
 from ..tblite import (
     Structure,

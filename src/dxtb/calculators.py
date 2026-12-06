@@ -113,9 +113,9 @@ from one evaluation, retain the :class:`~dxtb.Result` returned by
 
 """
 
-from dxtb._src.calculators.gfn0 import GFN0Calculator as GFN0Calculator
-from dxtb._src.calculators.gfn1 import GFN1Calculator as GFN1Calculator
-from dxtb._src.calculators.gfn2 import GFN2Calculator as GFN2Calculator
+from dxtb._src.calculators.gfn import GFN0Calculator as GFN0Calculator
+from dxtb._src.calculators.gfn import GFN1Calculator as GFN1Calculator
+from dxtb._src.calculators.gfn import GFN2Calculator as GFN2Calculator
 from dxtb._src.calculators.model import Model as Model
 from dxtb._src.calculators.model import System as System
 from dxtb._src.calculators.result import Charges as Charges

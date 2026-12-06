@@ -73,7 +73,9 @@ class ConfigIntegrals:
         if isinstance(driver, str):
             low = driver.casefold()
             if low in labels.INTDRIVER_LIBCINT_STRS:
-                from dxtb._src.exlibs.available import has_libcint
+                from dxtb._src.integral.driver.libcint.available import (
+                    has_libcint,
+                )
 
                 if has_libcint is False:
                     raise ValueError(
@@ -91,7 +93,9 @@ class ConfigIntegrals:
             ):
                 raise ValueError(f"Unknown integral driver '{driver}'.")
             if driver == labels.INTDRIVER_LIBCINT:
-                from dxtb._src.exlibs.available import has_libcint
+                from dxtb._src.integral.driver.libcint.available import (
+                    has_libcint,
+                )
 
                 if has_libcint is False:
                     from dxtb import OutputHandler

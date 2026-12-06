@@ -144,7 +144,7 @@ def _prepare_case(
         dtype=dtype,
         opts=opts,
     )
-    system = calc.model.setup(numbers, dd=calc.dd)
+    system = calc.model.setup(numbers).to(**calc.dd)
     if isinstance(charge, torch.Tensor):
         charge_tensor = charge.reshape(1).to(
             device=positions.device, dtype=positions.dtype
@@ -167,7 +167,10 @@ def _prepare_case(
     interactions = system.interactions
     if field is not None:
         interactions = InteractionList(
-            *system.interactions.components, ElectricField(field=field)
+            components=(
+                *system.interactions.components,
+                ElectricField(field=field),
+            )
         )
     entries = _build_entries(system, positions, field, None)
     guess = get_guess(
@@ -1366,7 +1369,7 @@ def test_b6a_functional_interaction_boundary_is_history_independent() -> None:
         ElectricFieldGrad(field_grad=torch.zeros((3, 3), dtype=torch.float64)),
     )
     interactions = InteractionList(
-        *system.interactions.components, *call_fields
+        components=(*system.interactions.components, *call_fields)
     )
     assert {type(item) for item in interactions.components} == expected_types
 
@@ -1376,15 +1379,15 @@ def test_b6a_functional_interaction_boundary_is_history_independent() -> None:
                 current_system.ihelp,
                 current_system.interactions,
                 current_system.classicals,
-                current_system.term(ES2).setup,
-                current_system.term(ES3).setup,
-                current_system.term(AES2).setup,
-                current_system.term(DispersionD4SC).setup,
-                current_system.term(GeneralizedBorn).setup,
+                current_system.interaction_setup["ES2"],
+                current_system.interaction_setup["ES3"],
+                current_system.interaction_setup["AES2"],
+                current_system.interaction_setup["DispersionD4SC"],
+                current_system.interaction_setup["GeneralizedBorn"],
                 current_system.integral_setup,
                 current_system.h0_setup,
-                current_system.classical_terms,
-                current_system.interaction_terms,
+                current_system.classical_cache,
+                current_system.interaction_setup,
             )
         )
 
@@ -1519,7 +1522,7 @@ def test_interaction_aggregates_match_legacy() -> None:
         field_grad=torch.full((3, 3), 0.0001, dtype=torch.float64)
     )
     all_interactions = InteractionList(
-        *system.interactions.components, field, field_grad
+        components=(*system.interactions.components, field, field_grad)
     )
     integrals = build_integral_matrices(
         system.integral_setup,
@@ -1548,9 +1551,9 @@ def test_interaction_aggregates_match_legacy() -> None:
         entries = interaction_entries(
             interactions, numbers, case.positions, system.ihelp
         )
-        data = InteractionListCache()
-        for entry in entries:
-            data[entry.component.label] = entry.cache
+        data = InteractionListCache(
+            caches={entry.component.label: entry.cache for entry in entries}
+        )
         inputs = setup_scf_inputs(
             numbers,
             integrals,
@@ -1582,7 +1585,7 @@ def test_interaction_aggregates_match_legacy() -> None:
     # The singleton rows make each migrated formula independently visible;
     # the aggregate row also protects composition and optional multipoles.
     for interaction in all_interactions.components:
-        compare(InteractionList(interaction))
+        compare(InteractionList(components=(interaction,)))
     compare(all_interactions)
 
 

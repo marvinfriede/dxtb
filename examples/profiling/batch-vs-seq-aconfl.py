@@ -19,9 +19,9 @@ from pathlib import Path
 
 import torch
 from tad_mctc import read
+from tad_mctc.typing import DD
 
 import dxtb
-from dxtb._src.typing import DD
 
 print("ACONF20 subset of ACONFL benchmark set")
 

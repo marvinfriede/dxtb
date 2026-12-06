@@ -24,6 +24,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 from tad_mctc import storch
+from tad_mctc.typing import Tensor
 from torch.func import jacrev, jvp
 
 from dxtb import GFN1_XTB, GFN2_XTB, Calculator, ParamModule, labels
@@ -31,6 +32,7 @@ from dxtb._src.calculators.singlepoint import (
     _build_entries,
     build_integral_matrices,
 )
+from dxtb._src.exceptions import SCFConvergenceError
 from dxtb._src.scf import (
     BroydenConverger,
     BroydenConvergerSettings,
@@ -54,8 +56,6 @@ from dxtb._src.scf import solver as solver_module
 from dxtb._src.scf.guess import get_guess
 from dxtb._src.scf.iterator import get_refocc
 from dxtb._src.scf.solver import _solve_map
-from dxtb._src.typing import Tensor
-from dxtb._src.typing.exceptions import SCFConvergenceError
 from dxtb.scf import (
     AndersonConverger,
     AndersonConvergerSettings,
@@ -194,7 +194,7 @@ def _case(
         dtype=dtype,
         opts=options,
     )
-    system = calculator.model.setup(numbers, dd=calculator.dd)
+    system = calculator.model.setup(numbers).to(**calculator.dd)
     assert system.refocc is not None
     refocc = system.refocc
     integrals = build_integral_matrices(

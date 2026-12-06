@@ -21,13 +21,13 @@ from __future__ import annotations
 import pytest
 import torch
 from tad_mctc.tree import child, context
+from tad_mctc.typing import Tensor
 from torch.func import grad, jacrev, vmap
 
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, Calculator, ParamModule, labels
 from dxtb._src.calculators.model import Model, System
 from dxtb._src.components.classicals import new_dispersion, new_repulsion
 from dxtb._src.components.interactions.coulomb import new_es2
-from dxtb._src.typing import Tensor
 from dxtb.config import Config
 
 from ..conftest import DEVICE
@@ -91,8 +91,8 @@ def test_three_batching_interfaces_coexist_and_agree(
     num_lih, pos_lih = _lih_geometry(0.0)
 
     # (A) Single System evaluations
-    sys_w = model.setup(num_w, dd=DD)
-    sys_lih = model.setup(num_lih, dd=DD)
+    sys_w = model.setup(num_w).to(**DD)
+    sys_lih = model.setup(num_lih).to(**DD)
     res_w1 = sys_w.singlepoint(pos_w1)
     res_w2 = sys_w.singlepoint(pos_w2)
     res_lih = sys_lih.singlepoint(pos_lih)
@@ -359,7 +359,7 @@ def test_all_13_setup_lifecycle_and_grad_mode_transitions() -> None:
         sys = Model(
             par=current_par,
             config=Config.create(method="gfn1-xtb", **cfg_opts),
-        ).setup(num_w, dd=DD)
+        ).setup(num_w).to(**DD)
         p = pos_1d.detach().clone().requires_grad_(True)
         e = sys.energy(p)
         f_neg, g_par = torch.autograd.grad(
@@ -949,6 +949,8 @@ def test_inference_mode_param_module_ownership_and_identity() -> None:
     assert par_mixed.get("element.O.gam") is new_o_gam
 
 
+# Slow (over 20 s); runs nightly with the tests marked `slow`.
+@pytest.mark.slow
 def test_all_implemented_properties_dispatch_1d_and_batched() -> None:
     """Every entry in implemented_properties dispatches cleanly across 1D and 2D batches."""
     from dxtb._src.calculators.types.autograd import AutogradCalculator

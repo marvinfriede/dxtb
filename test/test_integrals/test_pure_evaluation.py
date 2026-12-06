@@ -12,11 +12,12 @@ from pathlib import Path
 
 import pytest
 import torch
+from tad_mctc.typing import Tensor
 from torch.func import jacfwd, jvp, vmap
 
 from dxtb import GFN0_XTB, GFN1_XTB, GFN2_XTB, Calculator, labels
 from dxtb._src.calculators.singlepoint import build_integral_matrices
-from dxtb._src.exlibs.available import has_libcint
+from dxtb._src.integral.driver.libcint.available import has_libcint
 from dxtb._src.integral.driver.pytorch import (
     build_overlap as build_overlap_pytorch,
 )
@@ -25,7 +26,6 @@ from dxtb._src.integral.driver.pytorch.impls import pairs as pair_builder
 from dxtb._src.integral.driver.pytorch.impls.pairs import PairPlan
 from dxtb._src.integral.driver.pytorch.setup import PytorchIntegralSetup
 from dxtb._src.integral.evaluation import IntegralSetup
-from dxtb._src.typing import Tensor
 
 from .samples import samples
 
@@ -217,7 +217,7 @@ def test_system_reuses_setup_pair_plan_across_geometries(
             "int_level": labels.INTLEVEL_QUADRUPOLE,
         },
     )
-    system = calc.model.setup(numbers, dd=calc.dd)
+    system = calc.model.setup(numbers).to(**calc.dd)
     assert system.integral_setup is not None
     setup = system.integral_setup.pytorch
     assert setup is not None
@@ -463,7 +463,7 @@ def test_fresh_system_rebuild_preserves_basis_parameter_gradients(
 
     gradients = []
     for _ in range(2):
-        system = calc.model.setup(numbers, dd=calc.dd)
+        system = calc.model.setup(numbers).to(**calc.dd)
         assert system.integral_setup is not None
         assert system.h0_setup is not None
         matrices = build_integral_matrices(

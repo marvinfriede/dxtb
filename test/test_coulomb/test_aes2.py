@@ -24,10 +24,10 @@ from math import sqrt
 
 import pytest
 import torch
+from tad_mctc.typing import DD
 
 from dxtb import GFN2_XTB, IndexHelper
 from dxtb._src.components.interactions.coulomb import new_aes2
-from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
 

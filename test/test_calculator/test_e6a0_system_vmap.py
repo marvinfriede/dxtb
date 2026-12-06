@@ -224,7 +224,7 @@ def test_system_fixed_trip_and_calculator_eager_force_policy() -> None:
         },
         dtype=positions.dtype,
     )
-    from dxtb._src.typing.exceptions import SCFConvergenceError
+    from dxtb._src.exceptions import SCFConvergenceError
 
     with pytest.raises(SCFConvergenceError):
         calculator.singlepoint(positions)

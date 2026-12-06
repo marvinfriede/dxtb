@@ -22,8 +22,9 @@ from __future__ import annotations
 
 import time
 from functools import wraps
+from typing import Any, TypeVar, cast
 
-from dxtb._src.typing import Any, Callable, TypeVar, cast
+from tad_mctc.typing import Callable
 
 from .timer import timer
 

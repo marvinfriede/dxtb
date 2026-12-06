@@ -23,11 +23,12 @@ import sys
 from argparse import Namespace
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import torch
+from tad_mctc.typing import PathLike, Self
 
 from dxtb._src.constants import defaults, labels
-from dxtb._src.typing import Any, PathLike, Self
 
 from .integral import ConfigIntegrals
 from .scf import ConfigSCF

@@ -22,6 +22,7 @@ from dataclasses import fields
 
 import pytest
 import torch
+from tad_mctc.typing import Tensor
 from torch.func import jacfwd, jacrev, jvp, vmap
 
 from dxtb import GFN1_XTB, GFN2_XTB, IndexHelper, ParamModule
@@ -38,7 +39,6 @@ from dxtb._src.components.interactions.coulomb.secondorder import (
 )
 from dxtb._src.components.interactions.list import InteractionList
 from dxtb._src.param import Param
-from dxtb._src.typing import Tensor
 
 from ..molecules import mols
 
@@ -317,7 +317,7 @@ def test_setup_has_only_gathered_values_and_core_bypasses_es2_cache(
     system = Model(par=ParamModule(GFN1_XTB, dtype=positions.dtype)).setup(
         numbers
     )
-    assert system.term(ES2).setup is not None
+    assert system.interaction_setup.get("ES2") is not None
 
     def fail_cache(*_: object, **__: object) -> ES2Cache:
         raise AssertionError("single-system core called ES2.get_cache")

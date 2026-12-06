@@ -25,14 +25,14 @@ from the parametrization. The basis set can also be printed in various formats.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import torch
 from tad_mctc.data import pse
+from tad_mctc.typing import Tensor
 
 from dxtb._src.constants.defaults import DEFAULT_BASIS_INT
 from dxtb._src.param import ParamModule
-from dxtb._src.typing import Any, Literal, Tensor
 
 from .indexhelper import IndexHelper
 from .ortho import orthogonalize

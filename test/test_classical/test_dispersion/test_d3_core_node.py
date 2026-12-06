@@ -145,13 +145,13 @@ def test_duplicate_canonical_d3_labels_are_rejected() -> None:
     built_in = _component(numbers)
     replacement = _component(numbers)
     with pytest.raises(ValueError, match="share the label"):
-        ClassicalList(built_in, replacement)
+        ClassicalList(components=(built_in, replacement))
 
     from dxtb.config import Config
 
     with pytest.raises(ValueError, match="share the label"):
         Model(
-            par=ParamModule(GFN1_XTB),
+            par=ParamModule(GFN1_XTB, dtype=torch.double),
             config=Config.create(exclude=("scf",)),
             classical=(replacement,),
         ).setup(numbers)
@@ -161,20 +161,20 @@ def test_duplicate_canonical_d3_labels_are_rejected() -> None:
     first.param["s6"] = torch.tensor(0.1, dtype=torch.double)
     second.param["s6"] = torch.tensor(0.9, dtype=torch.double)
     with pytest.raises(ValueError, match="share the label"):
-        ClassicalList(first, second)
+        ClassicalList(components=(first, second))
 
     first = first.replace(label="D3:custom")
     second = second.replace(label="D3:custom")
     with pytest.raises(ValueError, match="D3:custom"):
-        ClassicalList(first, second)
+        ClassicalList(components=(first, second))
 
-    repeated = ClassicalList(first, first)
-    assert repeated.components == [first]
+    repeated = ClassicalList(components=(first, first))
+    assert repeated.components == (first,)
 
     first = first.replace(label="D3:first")
     second = second.replace(label="D3:second")
-    distinct_labels = ClassicalList(first, second)
-    assert distinct_labels.components == [first, second]
+    distinct_labels = ClassicalList(components=(first, second))
+    assert distinct_labels.components == (first, second)
 
 
 def test_setup_schema_and_pytree_roundtrip() -> None:
@@ -354,12 +354,14 @@ def test_model_setup_owns_core_and_singlepoint_uses_it() -> None:
     assert len(d3_components) == 1
     component = d3_components[0]
     setups = [
-        t.setup for t in system.terms(DispersionD3) if t.component is component
+        system.classical_cache[c.label]
+        for c in system.classicals
+        if type(c) is DispersionD3 and c is component
     ]
     assert len(setups) == 1
     setup = setups[0]
     assert type(setup) is DispersionD3Setup
-    assert system.term(DispersionD3).setup is setup
+    assert system.classical_cache["DispersionD3"] is setup
     result = system.singlepoint(positions)
     contributions = dict(result.classical)
     assert component.label in contributions
@@ -377,8 +379,10 @@ def test_system_d3_setup_preserves_parameter_graph_and_snapshot() -> None:
     par = ParamModule(GFN1_XTB, dtype=torch.double)
     par.set_differentiable("dispersion", "d3", "s6")
     system = Model(par=par, config=Config.create(exclude="scf")).setup(numbers)
-    d3 = system.terms(DispersionD3)[0]
-    component, setup = d3.component, d3.setup
+    component = next(
+        c for c in system.classicals if type(c) is DispersionD3
+    )
+    setup = system.classical_cache[component.label]
     assert type(component) is DispersionD3
     before = dispersion_d3_energy(setup, positions).sum()
     leaf = par.get("dispersion.d3.s6")
@@ -405,7 +409,7 @@ def test_system_d3_geometry_history_is_independent() -> None:
         par=ParamModule(GFN1_XTB, dtype=torch.double),
         config=Config.create(exclude="scf"),
     ).setup(numbers)
-    setup = system.term(DispersionD3).setup
+    setup = system.classical_cache["DispersionD3"]
     assert setup is not None
     position_a_first = positions_a.clone().requires_grad_(True)
     first = dict(system.singlepoint(position_a_first).classical)["DispersionD3"]
@@ -416,7 +420,7 @@ def test_system_d3_geometry_history_is_independent() -> None:
     position_a_last = positions_a.clone().requires_grad_(True)
     last = dict(system.singlepoint(position_a_last).classical)["DispersionD3"]
     last_gradient = torch.autograd.grad(last.sum(), position_a_last)[0]
-    assert system.term(DispersionD3).setup is setup
+    assert system.classical_cache["DispersionD3"] is setup
     torch.testing.assert_close(first, last)
     torch.testing.assert_close(first_gradient, last_gradient)
 
@@ -438,7 +442,7 @@ def test_classical_list_evaluates_system_owned_d3_core() -> None:
         for component in system.classicals.components
         if type(component) is DispersionD3
     )
-    core = system.term(DispersionD3).setup
+    core = system.classical_cache["DispersionD3"]
     assert type(core) is DispersionD3Setup
 
     charge = torch.tensor(0.0, dtype=torch.double)
@@ -493,7 +497,7 @@ def test_d3_label_collisions_are_rejected_across_types() -> None:
         (exact, repulsion),
     ):
         with pytest.raises(ValueError, match="share the label 'D3:shared'"):
-            ClassicalList(*pair)
+            ClassicalList(components=tuple(pair))
 
 
 def test_legacy_cache_api_and_distinct_custom_labels() -> None:
@@ -502,7 +506,7 @@ def test_legacy_cache_api_and_distinct_custom_labels() -> None:
     second = _component(numbers)
     first = first.replace(label="D3:first")
     second = second.replace(label="D3:second")
-    classicals = ClassicalList(first, second)
+    classicals = ClassicalList(components=(first, second))
     caches = classicals.get_cache(numbers, None)  # type: ignore[arg-type]
     assert isinstance(caches[first.label], DispersionD3Setup)
     assert isinstance(caches[second.label], DispersionD3Setup)
@@ -523,9 +527,10 @@ def test_exact_custom_d3_replacement_is_captured() -> None:
         classical=(replacement,),
     )
     system = model.setup(numbers)
-    assert len(system.terms(DispersionD3)) == 1
-    d3 = system.terms(DispersionD3)[0]
-    selected, setup = d3.component, d3.setup
+    d3s = [c for c in system.classicals if type(c) is DispersionD3]
+    assert len(d3s) == 1
+    selected = d3s[0]
+    setup = system.classical_cache[selected.label]
     assert selected is replacement
     assert setup.param["s6"].item() == pytest.approx(0.3)
     result = system.singlepoint(positions)
@@ -556,12 +561,13 @@ def test_multiple_distinct_custom_d3_labels_keep_order_and_setups() -> None:
         if c is first or c is second
     )
     assert selected == (first.label, second.label)
-    assert len(system.terms(DispersionD3)) == 2
+    d3s = [c for c in system.classicals if type(c) is DispersionD3]
+    assert len(d3s) == 2
     contributions = dict(system.singlepoint(positions).classical)
-    for d3 in system.terms(DispersionD3):
+    for d3 in d3s:
         torch.testing.assert_close(
-            contributions[d3.component.label],
-            dispersion_d3_energy(d3.setup, positions),
+            contributions[d3.label],
+            dispersion_d3_energy(system.classical_cache[d3.label], positions),
         )
 
 
@@ -575,7 +581,7 @@ def test_normal_singlepoint_uses_captured_d3_core() -> None:
         par=ParamModule(GFN1_XTB, dtype=torch.double),
         config=Config.create(exclude=("rep", "hal", "ies", "srb")),
     ).setup(numbers)
-    setup = system.term(DispersionD3).setup
+    setup = system.classical_cache["DispersionD3"]
     assert setup is not None
     result = system.singlepoint(positions)
     assert result.scf is not None
@@ -608,7 +614,9 @@ def test_d3_subclass_evaluates_via_custom_classical_path() -> None:
         config=Config.create(exclude=("disp", "scf")),
         classical=(extension,),
     ).setup(numbers)
-    assert system.terms(DispersionD3) == ()
-    assert isinstance(system.classical_terms[-1].setup, DispersionD3Setup)
+    assert not [c for c in system.classicals if type(c) is DispersionD3]
+    last = system.classicals.components[-1]
+    assert last is extension
+    assert isinstance(system.classical_cache[last.label], DispersionD3Setup)
     system.singlepoint(positions)
     assert len(energy_calls) == 1

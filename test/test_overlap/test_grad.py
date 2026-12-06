@@ -25,13 +25,13 @@ from math import sqrt
 import pytest
 import torch
 from tad_mctc.convert import symmetrize, tensor_to_numpy
+from tad_mctc.typing import DD, Callable, Tensor
 from torch.func import jacrev
 
 from dxtb import GFN1_XTB, IndexHelper
 from dxtb._src.basis.slater import slater_to_gauss
 from dxtb._src.integral.driver.pytorch import build_overlap
 from dxtb._src.integral.driver.pytorch.impls.kernels import ALGORITHMS
-from dxtb._src.typing import DD, Callable, Tensor
 from dxtb._src.utils import t2int
 
 from ..conftest import DEVICE

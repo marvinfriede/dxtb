@@ -24,10 +24,10 @@ import pytest
 import torch
 from tad_mctc.batch import pack
 from tad_mctc.convert import tensor_to_numpy
+from tad_mctc.typing import DD
 from tad_mctc.units.spectroscopy import AU2RCM
 
 from dxtb import GFN1_XTB, Calculator
-from dxtb._src.typing import DD
 
 from ..conftest import DEVICE
 from ..utils import scf_options

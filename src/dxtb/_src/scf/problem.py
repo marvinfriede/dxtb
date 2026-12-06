@@ -22,9 +22,9 @@ from dataclasses import dataclass
 from enum import Enum
 
 import torch
+from tad_mctc.typing import Tensor
 
 from dxtb._src.components.interactions import MultipoleLayout, Potential
-from dxtb._src.typing import Tensor
 
 from .data import (
     SCFInputs,

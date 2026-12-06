@@ -27,6 +27,7 @@ from dataclasses import fields, replace
 import pytest
 import torch
 from tad_mctc.tree import stack
+from tad_mctc.typing import Tensor
 from torch.func import jacfwd, jacrev, jvp, vmap
 
 import dxtb._src.scf as scf_pkg
@@ -44,7 +45,6 @@ from dxtb._src.param import ParamModule
 from dxtb._src.scf.data import InteractionEntry, SCFInputs, setup_scf_inputs
 from dxtb._src.scf.iterator import get_refocc, solve
 from dxtb._src.scf.map import scf_map
-from dxtb._src.typing import Tensor
 from dxtb.config import Config, ConfigSCF
 
 from ..utils import interaction_entries, make_basis, pytorch_setup
@@ -327,7 +327,9 @@ def test_scf_without_system_object() -> None:
     mats1 = IntegralMatrices(hcore=hcore1, overlap=ovlp1)
     es2_1 = new_es2(nums, par1, shell_resolved=True, dtype=torch.float64)
     assert es2_1 is not None
-    entries1 = interaction_entries(InteractionList(es2_1), nums, pos, ihelp1)
+    entries1 = interaction_entries(
+        InteractionList(components=(es2_1,)), nums, pos, ihelp1
+    )
     scf_cfg1 = ConfigSCF.create(method=labels.GFN1_XTB, maxiter=40)
 
     n0_1, occ_1, nel_1 = get_refocc(refocc1, chrg, None, ihelp1)

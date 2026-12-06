@@ -30,16 +30,17 @@ The numbers-dependent data is gathered once into a
 from __future__ import annotations
 
 from functools import partial
+from typing import Any
 
 import torch
 from tad_mctc import Structure, storch
 from tad_mctc.data import en as element_en
 from tad_mctc.ncoord import CNModel
 from tad_mctc.tree import Node, child, context
+from tad_mctc.typing import CountingFunction, Tensor, override
 
 from dxtb import IndexHelper
 from dxtb._src.components.base import numbers_to_tensors
-from dxtb._src.typing import Any, CountingFunction, Tensor, override
 
 from ..base import Classical
 

@@ -24,9 +24,10 @@ parametrization using PyTorch.
 
 from __future__ import annotations
 
-from torch import nn
+from typing import Any
 
-from dxtb._src.typing import Any, Tensor
+from tad_mctc.typing import Tensor
+from torch import nn
 
 __all__ = ["NonNumericValue", "ParameterModule"]
 

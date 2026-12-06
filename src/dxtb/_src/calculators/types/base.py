@@ -29,10 +29,11 @@ from __future__ import annotations
 import contextlib
 from abc import abstractmethod
 from collections.abc import Sequence
+from typing import Any
 
 import torch
 from tad_mctc.exceptions import DtypeError
-from tad_mctc.typing import TensorLike
+from tad_mctc.typing import DD, Self, Tensor
 
 from dxtb import IndexHelper, OutputHandler, labels
 from dxtb._src.calculators.batch import BatchRunner, make_runner
@@ -48,7 +49,6 @@ from dxtb._src.components.interactions import Interaction, InteractionList
 from dxtb._src.constants import defaults
 from dxtb._src.param import Param, ParamModule, as_param_module
 from dxtb._src.timing import timer
-from dxtb._src.typing import Any, Self, Tensor, override
 from dxtb._src.utils.tensors import normalize_device
 from dxtb.config import Config
 
@@ -97,8 +97,15 @@ def _normalize_components(
     return tuple(cls_list), tuple(int_list)
 
 
-class BaseCalculator(GetPropertiesMixin, TensorLike):
+class BaseCalculator(GetPropertiesMixin):
     """Base calculator for the extended tight-binding (xTB) models."""
+
+    allowed_dtypes: tuple[torch.dtype, ...] = (
+        torch.float16,
+        torch.float32,
+        torch.float64,
+    )
+    """Floating-point dtypes the calculator can take."""
 
     numbers: Tensor
     """Atomic numbers of the atoms in the system or right-padded batch."""
@@ -112,15 +119,6 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
     _runner: BatchRunner
     _runner_sig: tuple[Any, ...]
     _ncalcs: int
-
-    __slots__ = [
-        "numbers",
-        "opts",
-        "model",
-        "_runner",
-        "_runner_sig",
-        "_ncalcs",
-    ]
 
     def __init__(
         self,
@@ -162,13 +160,13 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
             Device to store setup tensors on. If ``None`` (default), the device
             of ``numbers`` is used.
         dtype : torch.dtype | None, optional
-            Floating-point data type. If ``None`` (default), inferred from
-            ``par``.
+            Floating-point data type. If ``None`` (default), the dtype of
+            ``par``: ``float64`` for a plain :class:`~dxtb.Param`.
         **kwargs : Any
             Additional keyword arguments:
 
             - ``auto_int_level``: Automatically promote the integral level to
-              satisfy the parametrization and interactions. Defaults to ``True``.
+              satisfy the SCF and the interactions. Defaults to ``True``.
             - ``batch_mode``: Batching mode (``0`` for 1D, ``1`` for padded 2D,
               ``2`` for conformers).
             - ``timer``: Enable global timing instrumentation. Defaults to
@@ -211,7 +209,7 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
                 numbers = numbers.clone()
             dev = numbers.device if device is None else normalize_device(device)
             par_mod = as_param_module(par, device=dev, dtype=dtype)
-            super().__init__(dev, dtype or par_mod.dtype)
+            dd: DD = {"device": dev, "dtype": dtype or par_mod.dtype}
 
             if isinstance(opts, dict):
                 if (
@@ -233,13 +231,28 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
                 auto_int_level=auto_int_level,
             )
             self.numbers, self._runner = make_runner(
-                numbers, self.model, batch_mode=batch_mode, dd=self.dd
+                numbers, self.model, batch_mode=batch_mode, dd=dd
             )
             self._runner_sig = self._param_sig()
             self.opts = self._runner.systems[0].config
 
         self._ncalcs = 0
         timer.stop("Calculator")
+
+    @property
+    def device(self) -> torch.device:
+        """Device of the Systems."""
+        return self._runner.systems[0].device
+
+    @property
+    def dtype(self) -> torch.dtype:
+        """Floating-point dtype of the Systems."""
+        return self._runner.systems[0].dtype
+
+    @property
+    def dd(self) -> DD:
+        """Device and floating-point dtype of the Systems."""
+        return {"device": self.device, "dtype": self.dtype}
 
     def _param_sig(self) -> tuple[Any, ...]:
         return (id(self.model), self.model.par.state_signature())
@@ -370,7 +383,6 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
         res = values[name]
         return res.clone() if return_clone and isinstance(res, Tensor) else res
 
-    @override
     def type(self, dtype: torch.dtype) -> Self:
         """Convert the calculator and its systems in place to ``dtype``."""
         if self.dtype == dtype:
@@ -389,10 +401,8 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
             sig = self._param_sig()
         self._runner = runner
         self._runner_sig = sig
-        self.override_dtype(dtype)
         return self
 
-    @override
     def to(
         self,
         device: torch.device | None = None,
@@ -420,8 +430,6 @@ class BaseCalculator(GetPropertiesMixin, TensorLike):
             sig = self._param_sig()
 
         obj = self.__class__.__new__(self.__class__)
-        obj.override_device(dev)
-        obj.override_dtype(dt)
         obj.model = self.model
         obj._runner = runner
         obj._runner_sig = sig

@@ -24,8 +24,7 @@ Immutable Node container for the integral matrices of one evaluation.
 from __future__ import annotations
 
 from tad_mctc.tree import Node, child
-
-from dxtb._src.typing import Tensor
+from tad_mctc.typing import Tensor
 
 __all__ = ["IntegralMatrices"]
 

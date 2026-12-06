@@ -27,7 +27,9 @@ Collection of miscellaneous utility functions containing:
 
 from __future__ import annotations
 
-from dxtb._src.typing import Any, TypeGuard
+from typing import Any
+
+from tad_mctc.typing import TypeGuard
 
 __all__ = [
     "get_all_slots",
@@ -41,8 +43,8 @@ __all__ = [
 
 
 def get_all_slots(cls):
-    # cls.__class__.__mro__ = (<class 'object'>, <class 'TensorLike'>,
-    # <class 'BaseResult'>, <class 'VibResult'>)
+    # cls.__class__.__mro__ = (<class 'VibResult'>, <class 'BaseResult'>,
+    # <class 'object'>)
 
     # skip the "object" parent and the current class itself
     parents = [

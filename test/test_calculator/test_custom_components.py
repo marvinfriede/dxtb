@@ -25,6 +25,7 @@ from typing import Any, ClassVar, NamedTuple
 
 import pytest
 import torch
+from tad_mctc.exceptions import DtypeError
 from tad_mctc.tree import Node, child, context
 from tad_mctc.tree import stack as tree_stack
 from torch.func import grad as func_grad
@@ -168,6 +169,8 @@ class MultipolePenaltyCache(InteractionCache):
 class FullMultipolePenalty(Interaction):
     """Self-consistent penalty exercising shell monopole and atom multipole hooks."""
 
+    int_level: ClassVar[int] = labels.INTLEVEL_QUADRUPOLE
+
     shell_k: Tensor = child()
     mono_k: Tensor = child()
     dip_k: Tensor = child()
@@ -277,6 +280,8 @@ class FullMultipolePenalty(Interaction):
 
 class QuadrupoleOnlyInteraction(Interaction):
     """Custom Interaction defining quadrupole hooks without dipole hooks."""
+
+    int_level: ClassVar[int] = labels.INTLEVEL_QUADRUPOLE
 
     quad_k: Tensor = child()
 
@@ -743,6 +748,8 @@ def test_monopole_multipole_cross_hooks_potential_and_energy_consistency() -> (
     """Monopole-dipole coupling reading qdp in get_monopole_atom_energy preserves variational forces."""
 
     class MonopoleDipoleCoupling(Interaction):
+        int_level: ClassVar[int] = labels.INTLEVEL_DIPOLE
+
         coupling: Tensor = child()
 
         @override
@@ -860,9 +867,9 @@ def test_system_node_tree_stack_and_classical_label_uniqueness() -> None:
         classical=(SliceTaggedHarmonic(k=torch.tensor(0.12, **DD64)),),
     ).setup(numbers)
     stacked_sys = tree_stack((sys_1, sys_2))
-    stacked_custom = stacked_sys.classical_terms[-1]
-    assert stacked_custom.component.k.shape[0] == 2
-    assert stacked_custom.setup.shape[0] == 2
+    stacked_custom = stacked_sys.classicals.components[-1]
+    assert stacked_custom.k.shape[0] == 2
+    assert stacked_sys.classical_cache[stacked_custom.label].shape[0] == 2
 
     class SharedLabelClassical(Classical):
         factor: float = context()
@@ -1011,6 +1018,8 @@ def test_nonlinear_multipole_interaction_variational_and_second_derivatives() ->
 
     class NonlinearMultipolarInteraction(Interaction):
         """Anharmonic charge + saturating dipole/quadrupole polarization + cross-multipole couplings."""
+
+        int_level: ClassVar[int] = labels.INTLEVEL_QUADRUPOLE
 
         c_sh3: Tensor = child()
         u_at4: Tensor = child()
@@ -1189,11 +1198,14 @@ def test_nonlinear_multipole_interaction_variational_and_second_derivatives() ->
         .reshape(nat, 6)
         .requires_grad_(True)
     )
-    idata = InteractionListCache()
-    idata[base_inter.label] = base_inter.get_cache(
-        numbers=numbers, positions=pos_a, ihelp=ihelp
+    idata = InteractionListCache(
+        caches={
+            base_inter.label: base_inter.get_cache(
+                numbers=numbers, positions=pos_a, ihelp=ihelp
+            )
+        }
     )
-    ilist = InteractionList(base_inter)
+    ilist = InteractionList(components=(base_inter,))
     charges = Charges(mono=q_mono, dipole=q_dip, quadrupole=q_quad)
     pot = ilist.get_potential(idata, charges, ihelp)
     e_int = ilist.get_energy(charges, idata, ihelp).sum()
@@ -1372,7 +1384,7 @@ def test_duplicate_custom_classical_labels_rejected_and_unique_labels_preserved(
         **DD64,
     )
     assert len(calc_bm2.systems) == 1
-    assert len(calc_bm2.system.classical_terms) == 2
+    assert len(calc_bm2.system.classicals) == 2
 
     res_bm2 = calc_bm2.singlepoint(pos_bm2)
     assert set(seen_labels) == {"LabelA", "LabelB"}
@@ -1519,12 +1531,9 @@ class _PlainData:
     weights: Tensor
 
 
-@pytest.mark.parametrize("kind", ["node", "namedtuple", "dtype"])
+@pytest.mark.parametrize("kind", ["node", "namedtuple"])
 def test_custom_setup_data_kinds_and_dtype_conversion(kind: str) -> None:
-    """
-    Node, NamedTuple and differently typed setup data evaluate and survive
-    ``Calculator.type``.
-    """
+    """Node and NamedTuple setup data evaluate and survive ``Calculator.type``."""
     numbers, pos = _lih_inputs()
     k = torch.tensor(0.05, **DD64)
     expected = (0.5 * k * pos.square().sum(dim=-1)).sum()
@@ -1544,6 +1553,18 @@ def test_custom_setup_data_kinds_and_dtype_conversion(kind: str) -> None:
     torch.testing.assert_close(energy32, expected.to(torch.float32))
 
 
+def test_custom_setup_data_of_another_dtype_is_rejected() -> None:
+    """Setup data are not converted: another float dtype raises at setup."""
+    numbers, _ = _lih_inputs()
+    component = _SetupDataClassical(
+        k=torch.tensor(0.05, **DD64), kind="dtype", label="F32"
+    )
+    with pytest.raises(DtypeError, match="The cache of 'F32'"):
+        Model(par=ParamModule(GFN1_XTB, **DD64), classical=(component,)).setup(
+            numbers
+        )
+
+
 def test_custom_setup_data_of_unsupported_type_is_rejected() -> None:
     """Setup data that hides its tensors from transforms raises at setup."""
     numbers, _ = _lih_inputs()
@@ -1558,3 +1579,113 @@ def test_custom_setup_data_of_unsupported_type_is_rejected() -> None:
             opts={"verbosity": 0, "exclude": ["all"]},
             **DD64,
         )
+
+
+class _ScaledRestraint(Classical):
+    """Restraint without setup data, for dtype tests of extra components."""
+
+    k: Tensor = child()
+
+    def get_cache(
+        self, numbers: Tensor, ihelp: IndexHelper | None = None
+    ) -> None:
+        return None
+
+    def get_energy(
+        self, positions: Tensor, cache: None, **kwargs: Any
+    ) -> Tensor:
+        return self.k * positions.square().sum(-1)
+
+
+def test_extra_component_of_another_dtype_is_rejected() -> None:
+    """Extra components are not converted: they must match the parameters."""
+    a = _ScaledRestraint(k=torch.tensor(0.1, dtype=torch.float32), label="A")
+    b = _ScaledRestraint(k=torch.tensor(0.1, **DD64), label="B")
+    numbers = torch.tensor([1, 1], device=DEVICE)
+    par = ParamModule(GFN1_XTB, **DD64)
+
+    with pytest.raises(DtypeError, match="extra component 'A'"):
+        Model(par=par, classical=(a, b))
+    with pytest.raises(DtypeError, match="extra component 'A'"):
+        Calculator(numbers, GFN1_XTB, classical=[a, b], **DD64)
+
+    system = Model(par=par, classical=(b,)).setup(numbers)
+    assert system.classicals.get_interaction("B") is b
+
+    # Converting the System converts the extra components with it.
+    system32 = (
+        Model(par=par, classical=(b,)).setup(numbers).to(dtype=torch.float32)
+    )
+    assert system32.classicals.get_interaction("B").k.dtype == torch.float32
+
+
+class _Float64ShiftCache(InteractionCache):
+    """Per-geometry cache that is always float64."""
+
+    shift: Tensor = child()
+
+
+class _Float64Shift(Interaction):
+    """Interaction whose per-geometry cache ignores the System dtype."""
+
+    k: Tensor = child()
+
+    @override
+    def get_cache(
+        self,
+        *,
+        numbers: Tensor | None = None,
+        positions: Tensor | None = None,
+        ihelp: IndexHelper | None = None,
+    ) -> _Float64ShiftCache:
+        assert positions is not None
+        return _Float64ShiftCache(
+            shift=torch.zeros(positions.shape[0], dtype=torch.float64)
+        )
+
+    def get_monopole_atom_potential(
+        self, cache: _Float64ShiftCache, qat: Tensor
+    ) -> Tensor:
+        return self.k * qat + cache.shift.to(qat.dtype)
+
+    def get_monopole_atom_energy(
+        self, cache: _Float64ShiftCache, qat: Tensor
+    ) -> Tensor:
+        return 0.5 * self.k * qat * qat
+
+
+def test_custom_interaction_cache_of_another_dtype_is_rejected() -> None:
+    """A per-geometry custom cache must have the dtype of the positions."""
+    dd32: DD = {"device": DEVICE, "dtype": torch.float32}
+    numbers, positions = _lih_inputs()
+    inter = _Float64Shift(k=torch.tensor(0.1, **dd32))
+    system = Model(
+        par=ParamModule(GFN1_XTB, **dd32), interaction=(inter,)
+    ).setup(numbers)
+
+    with pytest.raises(DtypeError, match="The cache of '_Float64Shift'"):
+        system.singlepoint(positions.to(**dd32))
+
+
+def test_custom_cache_with_nested_none_is_rejected() -> None:
+    """``None`` is allowed only as the whole cache, not inside a container."""
+
+    class _TupleNone(_Float64Shift):
+        @override
+        def get_cache(
+            self,
+            *,
+            numbers: Tensor | None = None,
+            positions: Tensor | None = None,
+            ihelp: IndexHelper | None = None,
+        ) -> Any:
+            assert positions is not None
+            return (positions.new_zeros(positions.shape[0]), None)
+
+    numbers, positions = _lih_inputs()
+    inter = _TupleNone(k=torch.tensor(0.1, **DD64), label="T")
+    system = Model(
+        par=ParamModule(GFN1_XTB, **DD64), interaction=(inter,)
+    ).setup(numbers)
+    with pytest.raises(TypeError, match="Nodes and tensors"):
+        system.singlepoint(positions)

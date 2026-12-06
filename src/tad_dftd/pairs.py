@@ -32,7 +32,7 @@ import torch
 from tad_mctc.io.structure import Structure
 from tad_mctc.neighbor.images import PeriodicShifts, build_periodic_shifts
 from tad_mctc.neighbor.list import NeighborList, StageHook, build_neighborlists
-from tad_mctc.neighbor.triples import TripleList
+from tad_mctc.neighbor.triangles import Triangles
 from tad_mctc.tools import is_compiling
 from tad_mctc.tree import Node, child
 from tad_mctc.typing import Tensor
@@ -44,11 +44,11 @@ __all__ = [
     "Pairs",
     "SparsePairs",
     "TermPairs",
-    "TripleList",
+    "Triangles",
 ]
 
 
-TermPairs: TypeAlias = PeriodicShifts | NeighborList | TripleList | None
+TermPairs: TypeAlias = PeriodicShifts | NeighborList | Triangles | None
 """The pairs of one term: all pairs of a molecule (``None``), the shift table
 of a cell, a neighbour list or, for the three-body term, the triangles of a
 list."""
@@ -161,14 +161,14 @@ class DensePairs(Node):
 
 class SparsePairs(Node):
     """
-    A neighbour list per term, and for the three-body term the triangles of
-    its list (see :class:`~tad_mctc.neighbor.triples.TripleList`), which
-    take memory linear in the number of atoms.
+    A neighbour list per term, and for the three-body term the index of the
+    triangles of its list (see :class:`~tad_mctc.neighbor.triangles.Triangles`),
+    which take memory linear in the number of atoms.
     """
 
     cn: NeighborList = child()
     disp2: NeighborList = child()
-    disp3: TripleList | None = child(default=None)
+    disp3: Triangles | None = child(default=None)
     cn_eeq: NeighborList | None = child(default=None)
 
     @classmethod
@@ -180,7 +180,6 @@ class SparsePairs(Node):
         three_body: bool = True,
         with_cn_eeq: bool = False,
         skin: float = 0.0,
-        chunk_size: int = 2_000_000,
         stage: StageHook = _no_stage,
     ) -> SparsePairs:
         """
@@ -199,10 +198,8 @@ class SparsePairs(Node):
 
         disp3 = None
         if three_body:
-            with stage("triples"):
-                disp3 = TripleList.from_neighborlist(
-                    lists["disp3"], chunk_size=chunk_size
-                )
+            with stage("triangles"):
+                disp3 = Triangles.build(lists["disp3"])
 
         return cls(
             cn=lists["cn"],

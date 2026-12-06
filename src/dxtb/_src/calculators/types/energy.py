@@ -25,15 +25,16 @@ Wiberg bond orders of an extended tight-binding Method.
 from __future__ import annotations
 
 import inspect
+from typing import Any
 
 import torch
+from tad_mctc.typing import Tensor
 
 from dxtb import OutputHandler, labels, timer
 from dxtb._src.calculators.batch import pad_atom_axes
 from dxtb._src.calculators.model import System
 from dxtb._src.calculators.singlepoint import singlepoint
 from dxtb._src.constants import defaults
-from dxtb._src.typing import Any, Tensor
 from dxtb._src.wavefunction.wiberg import get_bond_order
 
 from ..result import Result

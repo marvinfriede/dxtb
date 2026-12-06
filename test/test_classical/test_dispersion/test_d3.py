@@ -28,6 +28,7 @@ import torch
 from tad_mctc.batch import pack
 from tad_mctc.data import radii
 from tad_mctc.io.structure import Structure
+from tad_mctc.typing import DD, Tensor
 
 import tad_dftd as d3
 from dxtb import GFN1_XTB
@@ -38,7 +39,6 @@ from dxtb._src.components.classicals.dispersion.d3 import (
     _DXTB_D3_CN_CUTOFF,
     _DXTB_D3_DISPERSION_CUTOFF,
 )
-from dxtb._src.typing import DD, Tensor
 from dxtb.components.dispersion import DispersionD3, new_dispersion
 
 from ...conftest import DEVICE

@@ -26,6 +26,7 @@ import pytest
 import torch
 from tad_mctc import Structure, storch
 from tad_mctc.batch import pack
+from tad_mctc.typing import Tensor
 
 from dxtb import IndexHelper, labels
 from dxtb._src.components.interactions import Interaction, InteractionList
@@ -34,7 +35,6 @@ from dxtb._src.integral.wrappers import overlap
 from dxtb._src.param import GFN0_XTB
 from dxtb._src.scf.data import SCFResult
 from dxtb._src.scf.iterator import solve
-from dxtb._src.typing import Tensor
 from dxtb._src.xtb import H0Setup, setup_h0, setup_refocc
 from dxtb.config import ConfigSCF
 
@@ -239,7 +239,7 @@ def test_gfn0_generalized_eigensolve_has_position_gradient() -> None:
 
 def test_charge_dependent_interaction_is_rejected() -> None:
     """Reject density-dependent interactions instead of applying one pass."""
-    interactions = InteractionList(Interaction())
+    interactions = InteractionList(components=(Interaction(),))
 
     with pytest.raises(
         ValueError,

@@ -26,6 +26,7 @@ import torch
 from tad_mctc import storch
 from tad_mctc.autograd import nested_jvp
 from tad_mctc.batch import real_atoms
+from tad_mctc.typing import Tensor
 
 from dxtb import IndexHelper, labels
 from dxtb._src.components.interactions import Charges, Potential
@@ -33,7 +34,6 @@ from dxtb._src.components.interactions.base import (
     accumulate_interaction_potentials,
     interactions_multipole_flags,
 )
-from dxtb._src.typing import Tensor
 from dxtb._src.utils.tensors import tracks_derivatives
 from dxtb._src.wavefunction.filling import FermiStatus, _FermiCoreState
 

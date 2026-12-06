@@ -26,13 +26,14 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Callable
+from typing import Any
 
 import torch
+from tad_mctc.typing import Tensor
 
 from dxtb import OutputHandler, timer
 from dxtb._src.calculators.properties import functional as _fn
 from dxtb._src.constants import defaults
-from dxtb._src.typing import Any, Tensor
 from dxtb._src.utils.tensors import has_functorch_ad
 
 from ..properties.vibration import IRResult, RamanResult, VibResult
@@ -333,8 +334,8 @@ class AutogradCalculator(EnergyCalculator):
         positions: Tensor,
         chrg: Scalar = defaults.CHRG,
         spin: Scalar | None = defaults.SPIN,
-        field_grad: Tensor | None = None,
         field: Tensor | None = None,
+        field_grad: Tensor | None = None,
     ) -> Tensor:
         r"""
         Calculate the traceless electric quadrupole moment :math:`\Theta` via
@@ -364,12 +365,12 @@ class AutogradCalculator(EnergyCalculator):
             Total charge. Defaults to 0.
         spin : Tensor | float | int | None, optional
             Number of unpaired electrons. Defaults to ``None``.
-        field_grad : Tensor | None, optional
-            External electric field gradient of shape ``(..., 3, 3)``
-            (required).
         field : Tensor | None, optional
             External homogeneous electric field of shape ``(..., 3)``.
             Defaults to ``None``.
+        field_grad : Tensor | None, optional
+            External electric field gradient of shape ``(..., 3, 3)``
+            (required).
 
         Returns
         -------

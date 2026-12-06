@@ -23,16 +23,18 @@ Base class for vibrational analysis results.
 
 from __future__ import annotations
 
+from typing import NoReturn
+
 import torch
+from tad_mctc.typing import Generator, PathLike, Tensor
 from tad_mctc.units import AU2RCM
 
-from dxtb._src.typing import Generator, NoReturn, PathLike, Tensor, TensorLike
 from dxtb._src.utils.misc import get_all_slots
 
 __all__ = ["BaseResult"]
 
 
-class BaseResult(TensorLike):
+class BaseResult:
     """
     Base class for vibrational analysis results.
     Vibrational results always store the frequencies in atomic units (Hartree).
@@ -41,18 +43,19 @@ class BaseResult(TensorLike):
     converter_freqs: dict[str, float] = {"a.u.": 1.0, "cm^-1": AU2RCM}
     __slots__ = ["_freqs", "_freqs_unit"]
 
-    def __init__(
-        self,
-        freqs: Tensor,
-        device: torch.device | None = None,
-        dtype: torch.dtype | None = None,
-    ) -> None:
-        super().__init__(
-            device=freqs.device if device is None else device,
-            dtype=freqs.dtype if dtype is None else dtype,
-        )
+    def __init__(self, freqs: Tensor) -> None:
         self._freqs = freqs
         self._freqs_unit = "a.u."
+
+    @property
+    def device(self) -> torch.device:
+        """Device of the frequencies."""
+        return self._freqs.device
+
+    @property
+    def dtype(self) -> torch.dtype:
+        """Floating-point dtype of the frequencies."""
+        return self._freqs.dtype
 
     # frequencies
 

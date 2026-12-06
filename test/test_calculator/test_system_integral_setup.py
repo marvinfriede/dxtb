@@ -24,7 +24,7 @@ import torch
 from dxtb import GFN1_XTB, ParamModule, labels
 from dxtb._src.calculators.config.main import Config
 from dxtb._src.calculators.model import Model
-from dxtb._src.exlibs.available import has_libcint
+from dxtb._src.integral.driver.libcint.available import has_libcint
 from dxtb._src.integral.driver.libcint.driver import LibcintIntegralSetup
 from dxtb._src.integral.driver.pytorch.setup import PytorchIntegralSetup
 

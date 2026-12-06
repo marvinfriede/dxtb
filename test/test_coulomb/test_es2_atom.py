@@ -27,11 +27,11 @@ import pytest
 import torch
 from tad_mctc.autograd import dgradcheck
 from tad_mctc.batch import pack
+from tad_mctc.typing import DD, Tensor
 
 from dxtb import GFN1_XTB, IndexHelper
 from dxtb._src.components.interactions.coulomb import averaging_function
 from dxtb._src.components.interactions.coulomb import secondorder as es2
-from dxtb._src.typing import DD, Tensor
 
 from ..conftest import DEVICE, NONDET_TOL
 from ..utils import get_elem_param, get_param_module

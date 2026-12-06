@@ -62,36 +62,114 @@ Example
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import torch
+from tad_mctc.exceptions import DeviceError, DtypeError
 from tad_mctc.tree import Node, context
-
-from dxtb._src.typing import Any, Tensor
+from tad_mctc.typing import DD, Tensor
 
 __all__ = [
     "Component",
     "ComponentCache",
+    "check_dd",
     "numbers_to_tensors",
     "validate_custom_cache",
 ]
 
 
-def _is_valid_cache(value: Any) -> bool:
-    if value is None or isinstance(value, (Tensor, Node)):
+def _is_valid_cache(value: Any, nested: bool = False) -> bool:
+    # Node containers reject `None`, so it is allowed only at the top level.
+    if value is None:
+        return not nested
+    if isinstance(value, (Tensor, Node)):
         return True
     if isinstance(value, (list, tuple)):
-        return all(_is_valid_cache(v) for v in value)
+        return all(_is_valid_cache(v, nested=True) for v in value)
     if isinstance(value, dict):
-        return all(_is_valid_cache(v) for v in value.values())
+        return all(_is_valid_cache(v, nested=True) for v in value.values())
     return False
 
 
-def validate_custom_cache(component: Component, cache: Any) -> None:
+def _float_dtypes_and_devices(
+    value: Any,
+) -> tuple[set[torch.dtype], set[torch.device]]:
+    """Floating-point dtypes and devices of the tensors in ``value``."""
+    if isinstance(value, Tensor):
+        fp = {value.dtype} if value.is_floating_point() else set()
+        return fp, {value.device}
+    if isinstance(value, Node):
+        # A Node holds one floating-point dtype and one device (checked on
+        # construction); it may hold no (floating-point) tensor at all.
+        dtypes, devices = set(), set()
+        try:
+            dtypes.add(value.dtype)
+        except AttributeError:
+            pass
+        try:
+            devices.add(value.device)
+        except AttributeError:
+            pass
+        return dtypes, devices
+    items: Any = ()
+    if isinstance(value, (list, tuple)):
+        items = value
+    elif isinstance(value, dict):
+        items = value.values()
+    dtypes, devices = set(), set()
+    for v in items:
+        d, dev = _float_dtypes_and_devices(v)
+        dtypes |= d
+        devices |= dev
+    return dtypes, devices
+
+
+def check_dd(name: str, value: Any, dd: DD) -> None:
+    """
+    Check that the tensors of ``value`` are on ``dd["device"]`` and that its
+    floating-point tensors have ``dd["dtype"]``. Values are not converted.
+
+    Parameters
+    ----------
+    name : str
+        Name of the value for the error message.
+    value : Any
+        A Node, a tensor, or a list, tuple or dict of them; anything else
+        holds no tensors.
+    dd : DD
+        Expected device and floating-point dtype.
+
+    Raises
+    ------
+    DtypeError
+        A floating-point tensor has another dtype.
+    DeviceError
+        A tensor is on another device.
+    """
+    dtypes, devices = _float_dtypes_and_devices(value)
+    if dtypes - {dd["dtype"]}:
+        raise DtypeError(
+            f"{name} has floating-point dtype "
+            f"{sorted(str(d) for d in dtypes)}, but '{dd['dtype']}' is "
+            "expected. Convert it with `.to(dtype=...)`."
+        )
+    if devices - {dd["device"]}:
+        raise DeviceError(
+            f"{name} is on device {sorted(str(d) for d in devices)}, but "
+            f"'{dd['device']}' is expected. Move it with `.to(device=...)`."
+        )
+
+
+def validate_custom_cache(
+    component: Component, cache: Any, dd: DD | None = None
+) -> None:
     """
     Check that ``get_cache`` of a custom component returned a
     :class:`~tad_mctc.tree.Node`, a tensor, ``None``, or a list, tuple or dict
-    of them, so that its tensors are found by transforms and conversions.
+    of Nodes and tensors, so that its tensors are found by transforms and
+    conversions. ``None`` is allowed only at the top level. With ``dd``, its
+    tensors must also be on ``dd["device"]`` and its floating-point tensors
+    must have ``dd["dtype"]``.
 
     For a custom classical, this is its setup (built once per System); for a
     custom interaction, its cache (built for each geometry).
@@ -102,18 +180,27 @@ def validate_custom_cache(component: Component, cache: Any) -> None:
         Custom component.
     cache : Any
         Return value of ``component.get_cache``.
+    dd : DD | None, optional
+        Expected device and floating-point dtype. Defaults to ``None`` (not
+        checked).
 
     Raises
     ------
     TypeError
         The cache has another type, or a container holds another type.
+    DtypeError
+        A floating-point tensor of the cache has another dtype than ``dd``.
+    DeviceError
+        A tensor of the cache is on another device than ``dd``.
     """
     if not _is_valid_cache(cache):
         raise TypeError(
             f"'{component.label}.get_cache' must return a Node (such as a "
             "ComponentCache), a tensor, None, or a list, tuple or dict of "
-            f"them; got {type(cache).__name__}."
+            f"Nodes and tensors; got {type(cache).__name__}."
         )
+    if dd is not None:
+        check_dd(f"The cache of '{component.label}'", cache, dd)
 
 
 def numbers_to_tensors(

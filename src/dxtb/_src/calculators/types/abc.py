@@ -25,7 +25,9 @@ duplication) in calculators.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Callable
+from typing import Any, Callable
+
+from tad_mctc.typing import Tensor
 
 from dxtb._src.calculators.properties.vibration import (
     IRResult,
@@ -34,7 +36,6 @@ from dxtb._src.calculators.properties.vibration import (
 )
 from dxtb._src.calculators.result import Charges, Potential
 from dxtb._src.constants import defaults
-from dxtb._src.typing import Any, Tensor
 
 __all__ = ["GetPropertiesMixin", "PropertyNotImplementedError"]
 

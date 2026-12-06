@@ -27,19 +27,33 @@ The pipeline groups all shell pairs into at most six canonical ``lb >= lk``
 angular-momentum buckets, evaluates every shell pair once in a single fused
 pass, and mirrors it into the other triangle about a common origin before
 shifting internal xTB moments to the ket atom.
+
+Two entry points share this pipeline:
+
+- :func:`build_overlap`, :func:`build_dipole`, and :func:`build_quadrupole`
+  return single matrices about the Cartesian origin (the standalone
+  integral wrappers, matching libcint's ``r0`` operators).
+- :func:`evaluate_moments` returns the ket-centered moments the xTB
+  Hamiltonian needs, all from one pass (the calculator route).
+
+Every shell-pair block depends on the positions only through the pair's
+displacement vector. Under multi-tangent forward-mode transforms such as
+``torch.func.jacfwd``, :class:`_PairLocal` exploits this to differentiate
+each block with respect to 3 coordinates instead of all :math:`3N`.
 """
 
 from __future__ import annotations
 
 import functools
 import math
+from typing import Any
 
 import torch
 from tad_mctc.autograd import nested_jvp
 from tad_mctc.tools.compile import is_compiling
+from tad_mctc.typing import Callable, Tensor
 
 from dxtb._src.constants import labels
-from dxtb._src.typing import Any, Callable, Tensor
 from dxtb._src.utils.tensors import (
     has_batched_jvp,
     has_functorch_interpreter,
@@ -194,7 +208,33 @@ def _evaluate_grouped_moments(
     positions: Tensor,
     components: tuple[tuple[int, int, int], ...],
 ) -> Tensor:
-    """Build origin-centered moment matrices in one fused angular-group pass."""
+    """
+    Build origin-centered moment matrices in one fused angular-group pass.
+
+    About a common origin, every moment operator is a plain multiplication
+    (:math:`x^{e_x} y^{e_y} z^{e_z}`), so each matrix is symmetric. Only the
+    canonical ``lb >= lk`` blocks are evaluated and scattered into one
+    triangle; adding the transpose fills in the other one. Same-shell blocks
+    are complete on their own and carry weight ``0.5`` so that they are not
+    counted twice.
+
+    Parameters
+    ----------
+    setup : PytorchIntegralSetup
+        Precomputed PyTorch integral setup.
+    positions : Tensor
+        Atomic Cartesian coordinates of shape ``(nat, 3)``.
+    components : tuple[tuple[int, int, int], ...]
+        Per-axis multipole orders ``(e_x, e_y, e_z)`` of the requested
+        components. Duplicates (``xy`` and ``yx`` of the full quadrupole) are
+        evaluated once.
+
+    Returns
+    -------
+    Tensor
+        Moment matrices of shape ``(ncomp, nao, nao)`` in the order of
+        ``components``.
+    """
     plan = setup.pair_plan
     kernel = get_kernel(setup.algorithm)
     unique = tuple(dict.fromkeys(components))
@@ -222,26 +262,73 @@ def _evaluate_grouped_moments(
         # A single out-of-place scatter; every AO pair occurs at most once,
         # so no accumulation is needed and the backward is a gather.
         flat = flat.index_copy(1, torch.cat(all_idx), torch.cat(all_val, dim=1))
+
+    # one triangle plus its transpose gives the symmetric matrix
     tri = flat.reshape(nuniq, nao, nao)
     raw = tri + tri.transpose(-1, -2)
 
+    # expand the unique components back to the requested order
     if nuniq == len(components):
         return raw
     return raw[[unique.index(comp) for comp in components]]
 
 
 def build_overlap(setup: PytorchIntegralSetup, positions: Tensor) -> Tensor:
-    """Build the normalized overlap matrix of shape ``(nao, nao)``."""
+    """
+    Build the normalized overlap matrix.
+
+    Parameters
+    ----------
+    setup : PytorchIntegralSetup
+        Precomputed PyTorch integral setup.
+    positions : Tensor
+        Atomic Cartesian coordinates of shape ``(nat, 3)``.
+
+    Returns
+    -------
+    Tensor
+        Overlap matrix of shape ``(nao, nao)``.
+    """
     return _evaluate_grouped_moments(setup, positions, OVERLAP_COMPONENTS)[0]
 
 
 def build_dipole(setup: PytorchIntegralSetup, positions: Tensor) -> Tensor:
-    """Build the origin-centered dipole matrix of shape ``(3, nao, nao)``."""
+    """
+    Build the dipole integrals about the Cartesian origin.
+
+    Parameters
+    ----------
+    setup : PytorchIntegralSetup
+        Precomputed PyTorch integral setup.
+    positions : Tensor
+        Atomic Cartesian coordinates of shape ``(nat, 3)``.
+
+    Returns
+    -------
+    Tensor
+        Dipole matrices of shape ``(3, nao, nao)`` (x, y, z).
+    """
     return _evaluate_grouped_moments(setup, positions, DIPOLE_COMPONENTS)
 
 
 def build_quadrupole(setup: PytorchIntegralSetup, positions: Tensor) -> Tensor:
-    """Build the origin-centered quadrupole matrix of shape ``(9, nao, nao)``."""
+    """
+    Build the full Cartesian quadrupole integrals about the Cartesian origin.
+
+    Parameters
+    ----------
+    setup : PytorchIntegralSetup
+        Precomputed PyTorch integral setup.
+    positions : Tensor
+        Atomic Cartesian coordinates of shape ``(nat, 3)``.
+
+    Returns
+    -------
+    Tensor
+        Quadrupole matrices of shape ``(9, nao, nao)`` in the order of
+        :data:`QUADRUPOLE_COMPONENTS` (xx, xy, xz, yx, ..., zz). The
+        quadrupole is not traceless.
+    """
     return _evaluate_grouped_moments(setup, positions, QUADRUPOLE_COMPONENTS)
 
 
@@ -250,9 +337,33 @@ def _safe_jvp(
     primals: tuple[Tensor, ...],
     tangents: tuple[Tensor, ...],
 ) -> tuple[Tensor, Tensor]:
-    """Evaluate JVP of ``fn`` under both ``torch.func`` and eager forward AD."""
+    r"""
+    Evaluate JVP of ``fn`` under both ``torch.func`` and eager forward AD.
+
+    Inside a ``torch.func`` transform, this is ``torch.func.jvp``. Otherwise
+    (eager ``torch.autograd.forward_ad``), the JVP is built from two VJPs:
+    the pullback :math:`\mathbf{u} \mapsto \mathbf{J}^T \mathbf{u}` is linear
+    in :math:`\mathbf{u}`, so its own VJP with cotangent :math:`\mathbf{t}`
+    returns :math:`\mathbf{J} \mathbf{t}`. The zero cotangent only fixes the
+    (irrelevant) point at which the linear pullback is differentiated.
+
+    Parameters
+    ----------
+    fn : Callable[..., Tensor]
+        Function to differentiate.
+    primals : tuple[Tensor, ...]
+        Inputs of ``fn``.
+    tangents : tuple[Tensor, ...]
+        Tangent of each input.
+
+    Returns
+    -------
+    tuple[Tensor, Tensor]
+        ``fn(*primals)`` and its JVP with ``tangents``.
+    """
     if has_functorch_interpreter():
         return torch.func.jvp(fn, primals, tangents)
+
     out, vjp_fn = torch.func.vjp(fn, *primals)
     zeros_out = torch.zeros_like(out)
     _, pull_t = torch.func.vjp(vjp_fn, zeros_out)
@@ -261,7 +372,14 @@ def _safe_jvp(
 
 
 def _pair_jac(fn: Callable[[Tensor], Tensor], vec: Tensor) -> Tensor:
-    """Compute the pair-local 3-axis Jacobian ``(*out.shape, 3)`` via 3 JVPs."""
+    r"""
+    Compute the pair-local 3-axis Jacobian ``(*out.shape, 3)`` via 3 JVPs.
+
+    The JVP along the unit vector of axis :math:`\alpha` (the same for all
+    pairs) is the column :math:`\partial f / \partial r_\alpha` of each
+    pair's Jacobian. ``vmap`` over the three unit vectors stacks these
+    columns into the last dimension.
+    """
     eye3 = torch.eye(3, dtype=vec.dtype, device=vec.device)
 
     def single_axis(basis: Tensor) -> Tensor:
@@ -303,6 +421,10 @@ class _PairLocal(torch.autograd.Function):
 
     reduces batched forward-mode integral differentiation from :math:`O(N^3)`
     to :math:`O(N^2)` using 100% pure PyTorch AD.
+
+    The Function only differentiates with respect to ``vec``. ``fn`` must
+    therefore not close over tensors that track derivatives themselves (see
+    :func:`_eval_pair_local`, which falls back to plain AD otherwise).
     """
 
     @staticmethod
@@ -327,12 +449,20 @@ class _PairLocal(torch.autograd.Function):
         del _dfn
         if dvec is None:
             return None
+
         (vec,) = ctx.saved_for_forward
+
+        # A single tangent, or a nested derivative level on vec: a plain JVP
+        # costs no more than building the local Jacobian.
         if not is_batched(dvec) or tracks_derivatives(vec):
             return _safe_jvp(ctx.fn, (vec,), (dvec,))[1]
+
+        # Many tangents (jacfwd): build J_p once from 3 JVPs and contract
+        # every tangent with it.
         j_vec = _pair_jac(ctx.fn, vec)  # (*lead, *out_local, 3)
         lead = vec.shape[:-1]
         m = math.prod(j_vec.shape[len(lead) : -1])
+
         # J_p @ dvec: (*lead, M, 3) @ (*lead, 3, 1) -> (*out.shape)
         return torch.matmul(
             j_vec.reshape(*lead, m, 3), dvec.unsqueeze(-1)
@@ -344,6 +474,9 @@ class _PairLocal(torch.autograd.Function):
     ) -> tuple[Tensor | None, None]:
         if grad_out is None:
             return None, None
+
+        # The VJP is itself a pair-local Function, so forward-over-reverse
+        # derivatives (jacfwd(grad(...)), Hessians) get the same compression.
         (vec,) = ctx.saved_tensors
         return _PairLocalVJP.apply(vec, grad_out, ctx.fn), None
 
@@ -354,10 +487,12 @@ class _PairLocal(torch.autograd.Function):
         vec: Tensor,
         fn: Callable[[Tensor], Tensor],
     ) -> tuple[Tensor, int | None]:
+        # Batching needs no custom rule: map fn over the batched dimension.
         del info
         bdim = in_dims[0]
         if bdim is None:
             return fn(vec), None
+
         return torch.func.vmap(fn, in_dims=(bdim,))(vec), 0
 
 
@@ -409,7 +544,11 @@ class _PairLocalVJP(torch.autograd.Function):
         del _dfn
         if dvec is None and dgrad_out is None:
             return None
+
         vec, grad_out = ctx.saved_for_forward
+
+        # Many tangents and no nested derivative level: contract them with
+        # the local H_p and J_p (3 JVPs each). Otherwise, one plain JVP.
         multi_rhs = (dvec is not None and is_batched(dvec)) or (
             dgrad_out is not None and is_batched(dgrad_out)
         )
@@ -423,17 +562,22 @@ class _PairLocalVJP(torch.autograd.Function):
                     _raw_vjp, grad_out=grad_out, fn=ctx.fn
                 )
                 h_vec = _pair_jac(raw_g, vec)  # (*lead, 3, 3)
+
                 # H_p @ dvec: (*lead, 3, 3) @ (*lead, 3, 1) -> (*lead, 3)
                 out = torch.matmul(h_vec, dvec.unsqueeze(-1)).squeeze(-1)
+
             if dgrad_out is not None:
                 j_vec = _pair_jac(ctx.fn, vec)  # (*lead, *out_local, 3)
                 m = math.prod(dgrad_out.shape[len(lead) :])
+
                 # dgrad_out^T @ J_p: (*lead, 1, M) @ (*lead, M, 3) -> (*lead, 3)
                 term = torch.matmul(
                     dgrad_out.reshape(*lead, 1, m),
                     j_vec.reshape(*lead, m, 3),
                 ).squeeze(-2)
+
                 out = term if out is None else out + term
+
             return out
 
         dv = torch.zeros_like(vec) if dvec is None else dvec
@@ -447,6 +591,7 @@ class _PairLocalVJP(torch.autograd.Function):
     ) -> tuple[Tensor | None, Tensor | None, None]:
         if grad_g is None:
             return None, None, None
+
         vec, grad_out = ctx.saved_tensors
         vjp_fn = functools.partial(_raw_vjp, fn=ctx.fn)
         _, pullback = torch.func.vjp(vjp_fn, vec, grad_out)
@@ -465,6 +610,7 @@ class _PairLocalVJP(torch.autograd.Function):
         bdim_v, bdim_g, _ = in_dims
         if bdim_v is None and bdim_g is None:
             return _raw_vjp(vec, grad_out, fn), None
+
         vjp_fn = functools.partial(_raw_vjp, fn=fn)
         return (
             torch.func.vmap(vjp_fn, in_dims=(bdim_v, bdim_g))(vec, grad_out),
@@ -478,7 +624,35 @@ def _eval_pair_local(
     pg: GroupPrimitives,
     grp: AngularGroupPlan | None = None,
 ) -> Tensor:
-    """Evaluate pair-local ``fn(vec)``, using 3-axis pure AD under batched JVP."""
+    """
+    Evaluate pair-local ``fn(vec)``, using 3-axis pure AD under batched JVP.
+
+    :class:`_PairLocal` only pays off, and is only correct, in a narrow case.
+    ``fn(vec)`` is evaluated directly when
+
+    - ``torch.compile`` traces the call;
+    - no multi-tangent forward-mode transform (``jacfwd``) is active;
+    - ``vmap`` batches the primitive data ``pg`` or the pair plan ``grp``,
+      or ``pg`` tracks derivatives (e.g., parameter gradients): the
+      Function's AD and ``vmap`` rules only see ``vec`` as an input;
+    - ``vec`` does not track derivatives (nothing to compress).
+
+    Parameters
+    ----------
+    vec : Tensor
+        Pair displacement vectors of shape ``(npairs, 3)``.
+    fn : Callable[[Tensor], Tensor]
+        Pair-local block function of ``vec``.
+    pg : GroupPrimitives
+        Primitive-pair data that ``fn`` closes over.
+    grp : AngularGroupPlan | None, optional
+        Angular group plan that ``fn`` closes over.
+
+    Returns
+    -------
+    Tensor
+        ``fn(vec)``.
+    """
     if (
         is_compiling()
         or not has_batched_jvp()
@@ -488,6 +662,7 @@ def _eval_pair_local(
         or not tracks_derivatives(vec)
     ):
         return fn(vec)
+
     return _PairLocal.apply(vec, fn)
 
 
@@ -546,6 +721,7 @@ def _eval_group_ket_from_vec(
     # captures grad-scoped tensors in ctx.fn
     comp_axes = _component_axes(comps, vec.device)
     sph = _contract_group_blocks(vec, grp, pg, kernel, emax, comp_axes)
+
     # same-shell blocks are complete: halve them for the symmetrization
     w = grp.weight.to(dtype=vec.dtype)
     if emax == 0:
@@ -553,6 +729,7 @@ def _eval_group_ket_from_vec(
 
     s_k = sph[:, 0:1]
     d_k = sph[:, 1:4]
+
     # D^(b)_a = D^(k)_a + r_{bk,a} S^(k)
     d_b = d_k + vec[:, :, None, None] * s_k
     if emax == 1:
@@ -561,6 +738,7 @@ def _eval_group_ket_from_vec(
     q_k = sph[:, 4:10]
     va = vec[:, _AXIS_A, None, None]
     vb = vec[:, _AXIS_B, None, None]
+
     # Q^(b)_ab = Q^(k)_ab + r_{bk,b} D^(k)_a + r_{bk,a} D^(k)_b + r_{bk,a} r_{bk,b} S^(k)
     q_b = q_k + vb * d_k[:, _AXIS_A] + va * d_k[:, _AXIS_B] + (va * vb) * s_k
     return torch.cat((s_k, d_k, d_b, q_k, q_b), dim=1) * w
@@ -610,6 +788,8 @@ def evaluate_moments(
     plan = setup.pair_plan
     kernel = get_kernel(setup.algorithm)
 
+    # Output channels per pair (see _eval_group_ket_from_vec):
+    # [S] (1), [S, D^(k), D^(b)] (7), or [S, D^(k), D^(b), Q^(k), Q^(b)] (19)
     if intlevel >= labels.INTLEVEL_QUADRUPOLE:
         comps = _ALL_10_COMPONENTS
         emax = 2
@@ -647,6 +827,7 @@ def evaluate_moments(
         # A single out-of-place scatter; every AO pair occurs at most once,
         # so no accumulation is needed and the backward is a gather.
         flat = flat.index_copy(1, torch.cat(all_idx), torch.cat(all_val, dim=1))
+
     mat = flat.reshape(n_out, nao, nao)
 
     # S = M_S + M_S^T, D = M_{D^(k)} + M_{D^(b)}^T, Q = M_{Q^(k)} + M_{Q^(b)}^T

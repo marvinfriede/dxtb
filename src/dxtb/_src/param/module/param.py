@@ -28,12 +28,12 @@ model into a hierarchical :class:`~torch.nn.Module` tree.
 from __future__ import annotations
 
 import copy
+from typing import Any
 
 import torch
 from torch import nn
-
-from dxtb._src.constants.defaults import DEFAULT_BASIS_INT
-from dxtb._src.typing import DD, Any, PathLike
+from tad_mctc.typing import Tensor, DD, PathLike
+from dxtb._src.constants.defaults import DEFAULT_BASIS_INT, TORCH_DTYPE
 from dxtb._src.utils import is_float, is_float_list, is_int_list, is_integer
 from dxtb._src.utils.tensors import disable_functorch
 
@@ -63,6 +63,7 @@ def _clone_param_tree(module: nn.Module) -> nn.Module:
             module.param.detach().clone(), requires_grad=False
         )
         return out
+
     if cls is NonNumericValue:
         val = module.value
         if isinstance(val, list):
@@ -73,12 +74,14 @@ def _clone_param_tree(module: nn.Module) -> nn.Module:
                 ]
             )
         return NonNumericValue(val)
+
     if cls is nn.ModuleDict:
         out_dict = nn.ModuleDict()
         for k, v in module._modules.items():
             assert v is not None
             out_dict._modules[k] = _clone_param_tree(v)
         return out_dict
+
     if cls is nn.ModuleList:
         return nn.ModuleList(
             [
@@ -87,6 +90,7 @@ def _clone_param_tree(module: nn.Module) -> nn.Module:
                 if v is not None
             ]
         )
+
     return copy.deepcopy(module)
 
 
@@ -98,17 +102,20 @@ def _collect_leaf_modules(
     if cls is ParameterModule:
         out.append(module)
         return
+
     if cls in (nn.ModuleDict, nn.ModuleList):
         for sub in module._modules.values():
             if sub is not None:
                 _collect_leaf_modules(sub, out)
         return
+
     if cls is NonNumericValue:
         if isinstance(module.value, list):
             for item in module.value:
                 if isinstance(item, nn.Module):
                     _collect_leaf_modules(item, out)
         return
+
     for sub in module.children():
         _collect_leaf_modules(sub, out)
 
@@ -129,8 +136,8 @@ def as_param_module(
     A :class:`ParamModule` is returned unchanged. It is never moved or cast,
     because :meth:`torch.nn.Module.to` would change it in place for the
     caller who owns it; cast the tensors gathered from it instead. A plain
-    :class:`~dxtb.Param` is wrapped on ``device`` with ``dtype`` (torch's
-    default dtype if ``None``).
+    :class:`~dxtb.Param` is wrapped on ``device`` with ``dtype``
+    (``float64`` if ``None``).
 
     The dtype to build with is then ``dtype`` if given, else the returned
     module's dtype: ``dtype or as_param_module(par).dtype``.
@@ -160,6 +167,26 @@ def _leaf_param_tensor(pm: ParameterModule) -> Tensor:
     return p if p is not None else pm.param
 
 
+def _tensor_signature(t: Tensor) -> tuple[int, bool, int | None]:
+    """
+    Identify the state of a tensor by identity, gradient flag and version.
+
+    Parameters
+    ----------
+    t : Tensor
+        Any tensor.
+
+    Returns
+    -------
+    tuple[int, bool, int | None]
+        ``id(t)``, ``t.requires_grad`` and the version counter, which grows
+        with every in-place modification. Inference tensors have no version
+        counter, so ``None`` stands in for it.
+    """
+    version = None if t.is_inference() else t._version
+    return (id(t), t.requires_grad, version)
+
+
 class ParamModule(nn.Module, ParamElementsPairsMixin):
     """
     Automatically converts a Pydantic model into a hierarchical
@@ -183,15 +210,17 @@ class ParamModule(nn.Module, ParamElementsPairsMixin):
         device : torch.device | None, optional
             Device of the tensors. Defaults to ``None``.
         dtype : torch.dtype | None, optional
-            Data type of the tensors. If ``None``, the default data type from
-            ``get_default_dtype`` is used. Defaults to ``None``.
+            Data type of the tensors. If ``None``, ``float64`` is used,
+            independent of torch's default dtype. Defaults to ``None``.
         """
         super().__init__()
+        dtype = TORCH_DTYPE if dtype is None else dtype
 
         with disable_functorch(), torch.inference_mode(False):
             dummy = torch.empty(0, device=device, dtype=dtype)
             key = (id(par), dummy.device, dummy.dtype)
             cached = _PARAM_TEMPLATE_CACHE.get(key)
+
             if cached is not None and par == cached[0]:
                 self.parameter_tree = _clone_param_tree(cached[1])
             else:
@@ -205,11 +234,13 @@ class ParamModule(nn.Module, ParamElementsPairsMixin):
 
             # Dummy tensor to get the device and dtype.
             self.register_buffer("dummy", dummy)
+
             # Store ``id(self.parameter_tree)`` as an integer rather than an
             # ``nn.Module`` attribute so ``nn.Module.__setattr__`` does not
             # register a duplicate submodule alias in ``self._modules`` (which
             # would break ``torch.func.functional_call`` state swapping).
             self._init_tree_id = id(self.parameter_tree)
+
             leaves: list[ParameterModule] = []
             _collect_leaf_modules(self.parameter_tree, leaves)
             self._leaf_param_modules: tuple[ParameterModule, ...] = tuple(
@@ -225,36 +256,37 @@ class ParamModule(nn.Module, ParamElementsPairsMixin):
             )
         return any(p.requires_grad for p in self.parameters())
 
-    def state_signature(self) -> tuple[Any, ...]:
-        """Return a fast mutation and ``requires_grad`` signature across leaves."""
+    def state_signature(self) -> tuple[tuple[int, bool, int | None], ...]:
+        """
+        Return a signature that changes whenever a parameter or buffer changes.
+
+        Replacing a tensor, toggling its ``requires_grad`` flag, or modifying
+        it in place all produce a different signature, so it can serve as a
+        cache key for results that depend on the parametrization.
+
+        Returns
+        -------
+        tuple[tuple[int, bool, int | None], ...]
+            One ``(id, requires_grad, version)`` entry per tensor
+            (see :func:`_tensor_signature`).
+        """
+        # The leaves collected in ``__init__`` are exactly this module's
+        # tensors as long as the tree was not replaced and nothing besides
+        # ``dummy`` was registered. Reading them directly skips the recursive
+        # ``nn.Module.parameters()`` traversal.
         if (
             id(self.parameter_tree) == self._init_tree_id
             and not self._parameters
-            and len(self._buffers) == 1
+            and self._buffers.keys() == {"dummy"}
         ):
-            d = self._buffers.get("dummy")
-            if d is None:
-                d = self.dummy
-            return (
-                tuple(
-                    (
-                        id(p := _leaf_param_tensor(pm)),
-                        p.requires_grad,
-                        None if p.is_inference() else p._version,
-                    )
-                    for pm in self._leaf_param_modules
-                ),
-                id(d),
-                None if d.is_inference() else d._version,
+            tensors = (
+                *map(_leaf_param_tensor, self._leaf_param_modules),
+                self._buffers["dummy"],
             )
-        return tuple(
-            (
-                id(p),
-                p.requires_grad,
-                None if p.is_inference() else p._version,
-            )
-            for p in (*self.parameters(), *self.buffers())
-        )
+        else:
+            tensors = (*self.parameters(), *self.buffers())
+
+        return tuple(map(_tensor_signature, tensors))
 
     @property
     def device(self) -> torch.device:
