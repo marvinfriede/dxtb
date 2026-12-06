@@ -62,7 +62,6 @@ def test_small(dtype: torch.dtype, name: str) -> None:
     assert pytest.approx(ref.cpu(), rel=tol, abs=tol) == torch.sum(energy).cpu()
 
 
-@pytest.mark.large
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
 @pytest.mark.parametrize("name", ["tmpda", "tmpda_mod"])
 def test_large(dtype: torch.dtype, name: str) -> None:

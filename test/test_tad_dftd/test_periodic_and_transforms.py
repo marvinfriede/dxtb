@@ -435,8 +435,6 @@ class _MaxElementTracker(TorchDispatchMode):
         return out
 
 
-# Slow (over 20 s); runs nightly with the tests marked `slow`.
-@pytest.mark.slow
 def test_periodic_atm_2d_tile_shape_and_memory_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

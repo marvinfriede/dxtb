@@ -78,7 +78,6 @@ def test_gradcheck(dtype: torch.dtype, name: str) -> None:
 
 
 @pytest.mark.grad
-@pytest.mark.large
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", slist_large)
 def test_gradcheck_large(dtype: torch.dtype, name: str) -> None:
@@ -103,7 +102,6 @@ def test_gradgradcheck(dtype: torch.dtype, name: str) -> None:
 
 
 @pytest.mark.grad
-@pytest.mark.large
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", slist_large)
 def test_gradgradcheck_large(dtype: torch.dtype, name: str) -> None:
@@ -167,7 +165,6 @@ def test_gradcheck_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
 
 
 @pytest.mark.grad
-@pytest.mark.large
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name1", ["LiH"])
 @pytest.mark.parametrize("name2", slist_large)
@@ -198,7 +195,6 @@ def test_gradgradcheck_batch(
 
 
 @pytest.mark.grad
-@pytest.mark.large
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name1", ["LiH"])
 @pytest.mark.parametrize("name2", slist_large)

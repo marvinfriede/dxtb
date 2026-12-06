@@ -50,11 +50,7 @@ opts = {
 
 DIAG = [0, 2, 5]  # xx, yy, zz of (xx, yx, yy, zx, zy, zz)
 
-sample_list = [
-    "H2O",
-    pytest.param("SiH4", marks=pytest.mark.slow),
-    "MB16_43_01",
-]
+sample_list = ["H2O"]
 
 
 def _calc(
@@ -65,7 +61,7 @@ def _calc(
     return calc, field_grad
 
 
-@pytest.mark.parametrize("name", sample_list[:2])
+@pytest.mark.parametrize("name", sample_list)
 def test_autograd_vs_numerical(name: str) -> None:
     dd: DD = {"dtype": torch.double, "device": DEVICE}
     numbers = samples[name]["numbers"].to(DEVICE)

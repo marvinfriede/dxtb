@@ -59,9 +59,8 @@ def test_grad_backwards(
 
 
 @pytest.mark.grad
-@pytest.mark.large
 @pytest.mark.filterwarnings("ignore")
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
+@pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", ["SiH4"])
 @pytest.mark.parametrize("variable", ["potential", "fock"])
 @pytest.mark.parametrize("differentiation", ["implicit", "unrolled"])
@@ -124,10 +123,13 @@ def test_grad_autograd(name: str, dtype: torch.dtype):
 
 
 @pytest.mark.grad
-@pytest.mark.large
 @pytest.mark.filterwarnings("ignore")
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
 @pytest.mark.parametrize("name", ["H2", "H2O", "CH4", "SiH4"])
+def test_grad_autograd_more(name: str, dtype: torch.dtype):
+    run_grad_autograd(name, dtype)
+
+
 def run_grad_autograd(name: str, dtype: torch.dtype):
     tol = sqrt(torch.finfo(dtype).eps) * 10
     dd: DD = {"device": DEVICE, "dtype": dtype}
@@ -161,10 +163,12 @@ def run_grad_autograd(name: str, dtype: torch.dtype):
 
 # FIXME: fails for LYS_xao_dist
 @pytest.mark.grad
-@pytest.mark.large
 @pytest.mark.filterwarnings("ignore")
 @pytest.mark.parametrize("dtype", [torch.float])
-@pytest.mark.parametrize("name", ["LYS_xao", "C60", "vancoh2"])
+@pytest.mark.parametrize(
+    "name",
+    ["LYS_xao", "C60", pytest.param("vancoh2", marks=pytest.mark.large)],
+)
 def test_grad_large(name: str, dtype: torch.dtype):
     tol = sqrt(torch.finfo(dtype).eps) * 10
     dd: DD = {"device": DEVICE, "dtype": dtype}
@@ -199,19 +203,8 @@ def test_grad_large(name: str, dtype: torch.dtype):
 
 
 @pytest.mark.grad
-@pytest.mark.parametrize("name", ["LiH"])
+@pytest.mark.parametrize("name", ["LiH", "H2O", "SiH4", "LYS_xao"])
 def test_param_grad_energy(name: str, dtype: torch.dtype = torch.float):
-    """
-    Test autograd of SCF without gradient tracking vs. SCF with full gradient
-    tracking. References obtained with full tracking and `torch.float`.
-    """
-    run_param_grad_energy(name, dtype)
-
-
-@pytest.mark.grad
-@pytest.mark.large
-@pytest.mark.parametrize("name", ["H2O", "SiH4", "LYS_xao"])
-def test_param_grad_energy_large(name: str, dtype: torch.dtype = torch.float):
     """
     Test autograd of SCF without gradient tracking vs. SCF with full gradient
     tracking. References obtained with full tracking and `torch.float`.

@@ -602,12 +602,13 @@ def test_temperature_derivative():
     assert torch.allclose(second(2), second(5), rtol=1e-8, atol=1e-8)
 
 
-# Slow (over 20 s); runs nightly with the tests marked `slow`.
-@pytest.mark.slow
 def test_degenerate_third_derivative_finite_differences():
     """
     Third derivatives of the occupations for a threefold degenerate level
-    against central differences of the Hessian.
+    against central differences of the Hessian. Both differentiate the
+    Hessian along the same direction (the energy of the third orbital of
+    the first channel), the analytic one in forward mode over the reverse-mode
+    Hessian.
 
     A plain central difference fails for this case in the elements whose
     analytic value is zero by symmetry (about 1e-10): the truncation error,
@@ -628,11 +629,14 @@ def test_degenerate_third_derivative_finite_differences():
     def hess(x: torch.Tensor) -> torch.Tensor:
         return jacrev(jacrev(fcn))(x)
 
-    third = jacrev(hess)(emo)[..., 0, 2]
+    # directional derivative of the Hessian (one forward pass instead of a
+    # reverse pass per element of `emo`)
+    direction = torch.zeros_like(emo)
+    direction[0, 2] = 1.0
+    third = jvp(hess, (emo,), (direction,))[1]
 
     def central(h: float) -> torch.Tensor:
-        step = torch.zeros_like(emo)
-        step[0, 2] = h
+        step = h * direction
         return (hess(emo + step) - hess(emo - step)) / (2 * h)
 
     h = 1e-5

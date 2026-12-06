@@ -779,7 +779,6 @@ def test_batched_higher_order_electric_responses_match_serial_and_preserve_grad(
     torch.testing.assert_close(quad_num_b[0], quad_num_0, atol=1e-7, rtol=1e-7)
 
 
-@pytest.mark.slow
 def test_batched_third_order_electric_responses_match_serial() -> None:
     """Batched pol_deriv and hyperpolarizability match serial Systems for shared and per-lane fields."""
     num_l, pos_l = _lih_geometry(0.0)

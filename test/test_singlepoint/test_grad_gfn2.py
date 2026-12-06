@@ -101,9 +101,7 @@ def test_backward(dtype: torch.dtype, name: str, differentiation: str) -> None:
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
 @pytest.mark.grad
 @pytest.mark.filterwarnings("ignore")
-@pytest.mark.parametrize(
-    "name", ["H2", "H2O", pytest.param("CH4", marks=pytest.mark.slow)]
-)
+@pytest.mark.parametrize("name", ["H2", "H2O"])
 @pytest.mark.parametrize("differentiation", ["implicit", "unrolled"])
 def test_num(name: str, differentiation: str) -> None:
     dtype = torch.double

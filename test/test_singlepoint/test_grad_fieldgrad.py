@@ -45,12 +45,8 @@ opts = {
 
 tol = 1e-4
 
-sample_list = ["H2", "H2O", pytest.param("SiH4", marks=pytest.mark.slow)]
-batch_name2_list = [
-    "H2",
-    pytest.param("H2O", marks=pytest.mark.slow),
-    pytest.param("SiH4", marks=pytest.mark.slow),
-]
+sample_list = ["H2", "H2O"]
+batch_name2_list = ["H2"]
 
 
 def gradchecker(dtype: torch.dtype, name: str, gfn: str) -> tuple[
@@ -174,9 +170,7 @@ def test_gradcheck_batch(
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name1", ["H2O"])
 @pytest.mark.parametrize("name2", batch_name2_list)
-@pytest.mark.parametrize(
-    "gfn", ["gfn1", pytest.param("gfn2", marks=pytest.mark.slow)]
-)
+@pytest.mark.parametrize("gfn", ["gfn1", "gfn2"])
 def test_gradgradcheck_batch(
     dtype: torch.dtype, name1: str, name2: str, gfn: str
 ) -> None:

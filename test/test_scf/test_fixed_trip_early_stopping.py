@@ -348,45 +348,14 @@ def test_meta_device_disables_early_stopping_without_host_sync() -> None:
     assert outcome.root_x.device.type == "meta"
 
 
-# The other solvers add no coverage over the default one and run nightly.
+# Each case runs a full set of 1st- to 3rd-order transforms twice (about 1 min),
+# so it runs nightly. The other solvers add no coverage over the default one.
 _SLOW = pytest.mark.slow
 
 
 @pytest.mark.parametrize(
     "sample_name,method,strategy_id,strategy_spec",
     [
-        pytest.param(
-            "LiH",
-            labels.GFN1_XTB,
-            "charge-anderson",
-            "charge-anderson",
-            marks=_SLOW,
-            id="lih-gfn1-anderson",
-        ),
-        pytest.param(
-            "LiH",
-            labels.GFN1_XTB,
-            "broyden",
-            "broyden",
-            marks=_SLOW,
-            id="lih-gfn1-broyden",
-        ),
-        pytest.param(
-            "LiH",
-            labels.GFN1_XTB,
-            "linear",
-            "linear",
-            marks=_SLOW,
-            id="lih-gfn1-linear",
-        ),
-        pytest.param(
-            "H2O",
-            labels.GFN2_XTB,
-            "cdiis",
-            "cdiis",
-            marks=_SLOW,
-            id="h2o-gfn2-cdiis",
-        ),
         pytest.param(
             "H2O",
             labels.GFN2_XTB,
@@ -507,7 +476,6 @@ def test_float32_single_system_early_stopping_matches_static(
     "sample_name,method",
     [
         pytest.param("LiH", labels.GFN1_XTB, marks=_SLOW, id="lih-gfn1"),
-        pytest.param("H2O", labels.GFN2_XTB, marks=_SLOW, id="h2o-gfn2"),
     ],
 )
 def test_system_public_property_methods_stop_early_and_match_static(

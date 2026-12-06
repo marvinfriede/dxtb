@@ -41,7 +41,7 @@ from dxtb._src.exceptions import SCFConvergenceError
 
 from ..conftest import DEVICE
 from ..utils import scf_options
-from .element_sets import ALL_DOUBLE_REPS_FLOAT, reps_both_dtypes
+from .element_sets import ALL_ELEMENTS, representative_elements
 from .samples import samples
 from .uhf_table import uhf, uhf_anion, uhf_cation
 
@@ -331,12 +331,29 @@ opts = {
 }
 
 
-@pytest.mark.large
 @pytest.mark.filterwarnings("ignore")
-@pytest.mark.parametrize("dtype, number", ALL_DOUBLE_REPS_FLOAT)
-def test_element(dtype: torch.dtype, number: int) -> None:
-    tol = 1e-2  # math.sqrt(torch.finfo(dtype).eps) * 10
-    dd: DD = {"device": DEVICE, "dtype": dtype}
+@pytest.mark.parametrize(
+    "number",
+    [
+        (
+            pytest.param(
+                number,
+                marks=pytest.mark.xfail(
+                    raises=SCFConvergenceError,
+                    strict=True,
+                    reason="Neutral Mn (Z=25) does not converge in 100 "
+                    "iterations.",
+                ),
+            )
+            if number == 25
+            else number
+        )
+        for number in ALL_ELEMENTS
+    ],
+)
+def test_element(number: int) -> None:
+    tol = 1e-2
+    dd: DD = {"device": DEVICE, "dtype": torch.double}
 
     numbers = torch.tensor([number], device=DEVICE)
     positions = torch.zeros((1, 3), **dd)
@@ -344,12 +361,11 @@ def test_element(dtype: torch.dtype, number: int) -> None:
     charges = torch.tensor(0.0, **dd)
 
     # opts["spin"] = uhf[number - 1]
-    atol = 1e-5 if dtype == torch.float else 1e-6
     options = dict(
         opts,
         **{
-            "x_atol": atol,
-            "fermi_thresh": 1e-4 if dtype == torch.float32 else 1e-10,
+            "x_atol": 1e-6,
+            "fermi_thresh": 1e-10,
             "damp": 0.95,
             "damp_dynamic": False,
         },
@@ -359,13 +375,12 @@ def test_element(dtype: torch.dtype, number: int) -> None:
     assert pytest.approx(r.cpu(), abs=tol) == results.scf.sum(-1).cpu()
 
 
-@pytest.mark.large
 @pytest.mark.filterwarnings("ignore")
 # SCF does not converge for gold (in tblite too)
-@pytest.mark.parametrize("dtype, number", reps_both_dtypes(exclude=(79,)))
-def test_element_cation(dtype: torch.dtype, number: int) -> None:
+@pytest.mark.parametrize("number", representative_elements(exclude=(79,)))
+def test_element_cation(number: int) -> None:
     tol = 1e-2
-    dd: DD = {"device": DEVICE, "dtype": dtype}
+    dd: DD = {"device": DEVICE, "dtype": torch.double}
 
     numbers = torch.tensor([number], device=DEVICE)
     positions = torch.zeros((1, 3), **dd)
@@ -377,7 +392,7 @@ def test_element_cation(dtype: torch.dtype, number: int) -> None:
         opts,
         **{
             "x_atol": 1e-5,  # avoids Jacobian inversion error
-            "fermi_thresh": 1e-4 if dtype == torch.float32 else 1e-10,
+            "fermi_thresh": 1e-10,
             "damp": 0.95,
             "damp_dynamic": False,
         },
@@ -389,17 +404,16 @@ def test_element_cation(dtype: torch.dtype, number: int) -> None:
     assert pytest.approx(r.cpu(), abs=tol) == results.scf.sum(-1).cpu()
 
 
-@pytest.mark.large
 @pytest.mark.filterwarnings("ignore")
 # Helium doesn't have enough orbitals for negative charge; SCF does not
 # converge for 21, 22, 23, 25, 43, 57, 58, 59 (in tblite too)
 @pytest.mark.parametrize(
-    "dtype, number",
-    reps_both_dtypes(exclude=(2, 21, 22, 23, 25, 43, 57, 58, 59)),
+    "number",
+    representative_elements(exclude=(2, 21, 22, 23, 25, 43, 57, 58, 59)),
 )
-def test_element_anion(dtype: torch.dtype, number: int) -> None:
-    tol = 1e-2  # math.sqrt(torch.finfo(dtype).eps) * 10
-    dd: DD = {"device": DEVICE, "dtype": dtype}
+def test_element_anion(number: int) -> None:
+    tol = 1e-2
+    dd: DD = {"device": DEVICE, "dtype": torch.double}
 
     numbers = torch.tensor([number], device=DEVICE)
     positions = torch.zeros((1, 3), **dd)
@@ -411,7 +425,7 @@ def test_element_anion(dtype: torch.dtype, number: int) -> None:
         opts,
         **{
             "x_atol": 1e-5,  # avoid Jacobian inversion error
-            "fermi_thresh": 1e-4 if dtype == torch.float32 else 1e-10,
+            "fermi_thresh": 1e-10,
             "damp": 0.95,
             "damp_dynamic": False,
         },

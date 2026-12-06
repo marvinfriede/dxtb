@@ -79,9 +79,7 @@ def test_implicit(dtype: torch.dtype, run_gc: bool, create_graph: bool) -> None:
 
 
 @pytest.mark.filterwarnings("ignore")
-@pytest.mark.parametrize(
-    "dtype", [pytest.param(torch.float, marks=pytest.mark.slow), torch.double]
-)
+@pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("run_gc", [False, True])
 @pytest.mark.parametrize("create_graph", [False, True])
 def test_implicit_energy(

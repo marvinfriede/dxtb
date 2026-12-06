@@ -45,7 +45,6 @@ def test_single(name: str, dtype: torch.dtype) -> None:
     single(name, dtype)
 
 
-@pytest.mark.large
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
 @pytest.mark.parametrize("name", ["vancoh2"])
 def test_single_large(name: str, dtype: torch.dtype) -> None:
@@ -74,14 +73,6 @@ def single(name: str, dtype: torch.dtype) -> None:
 @pytest.mark.parametrize("name1", ["LiH"])
 @pytest.mark.parametrize("name2", sample_list)
 def test_batch(name1: str, name2: str, dtype: torch.dtype) -> None:
-    batch(name1, name2, dtype)
-
-
-@pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
-@pytest.mark.parametrize("name1", ["LiH"])
-@pytest.mark.parametrize("name2", ["vancoh2"])
-def test_batch_large(name1: str, name2: str, dtype: torch.dtype) -> None:
     batch(name1, name2, dtype)
 
 

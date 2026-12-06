@@ -407,8 +407,6 @@ def test_d4_custom_counting_function_changes_cn_and_matches_reference() -> None:
     )
 
 
-# Slow (over 20 s); runs nightly with the tests marked `slow`.
-@pytest.mark.slow
 def test_cn_model_callers_compile_fullgraph() -> None:
     """GFN0/1/2 H0, IES, and SRB CNModel constructions compile and compose with vmap."""
     from torch.func import grad, jacfwd, jacrev, jvp
@@ -436,6 +434,7 @@ def test_cn_model_callers_compile_fullgraph() -> None:
         compiled_h0 = torch.compile(
             lambda s, p, o: s.hcore(p, o, charge=chrg),
             fullgraph=True,
+            backend="aot_eager",
         )
         comp_h = compiled_h0(core, positions, overlap)
         torch.testing.assert_close(comp_h, eager_h, rtol=1e-12, atol=1e-13)
@@ -447,6 +446,7 @@ def test_cn_model_callers_compile_fullgraph() -> None:
         compiled_vmap_h0 = torch.compile(
             vmap(lambda s, p: s.hcore(p, overlap, charge=chrg)),
             fullgraph=True,
+            backend="aot_eager",
         )
         comp_vmap_h = compiled_vmap_h0(stacked_core, batched_pos)
         torch.testing.assert_close(
@@ -467,7 +467,7 @@ def test_cn_model_callers_compile_fullgraph() -> None:
 
     charge_zero = torch.tensor(0.0, dtype=torch.float64)
     eager_ies = ies_energy(ies_setup, positions, charge_zero)
-    comp_ies = torch.compile(ies_energy, fullgraph=True)(
+    comp_ies = torch.compile(ies_energy, fullgraph=True, backend="aot_eager")(
         ies_setup, positions, charge_zero
     )
     torch.testing.assert_close(comp_ies, eager_ies, rtol=1e-12, atol=1e-13)
@@ -475,23 +475,23 @@ def test_cn_model_callers_compile_fullgraph() -> None:
     stacked_ies = stack((ies_setup, ies_setup))
     charges_batch = torch.zeros(2, dtype=torch.float64)
     eager_vmap_ies = vmap(ies_energy)(stacked_ies, batched_pos, charges_batch)
-    comp_vmap_ies = torch.compile(vmap(ies_energy), fullgraph=True)(
-        stacked_ies, batched_pos, charges_batch
-    )
+    comp_vmap_ies = torch.compile(
+        vmap(ies_energy), fullgraph=True, backend="aot_eager"
+    )(stacked_ies, batched_pos, charges_batch)
     torch.testing.assert_close(
         comp_vmap_ies, eager_vmap_ies, rtol=1e-12, atol=1e-13
     )
 
     eager_srb = short_range_bond_energy(srb_setup, positions)
-    comp_srb = torch.compile(short_range_bond_energy, fullgraph=True)(
-        srb_setup, positions
-    )
+    comp_srb = torch.compile(
+        short_range_bond_energy, fullgraph=True, backend="aot_eager"
+    )(srb_setup, positions)
     torch.testing.assert_close(comp_srb, eager_srb, rtol=1e-12, atol=1e-13)
 
     stacked_srb = stack((srb_setup, srb_setup))
     eager_vmap_srb = vmap(short_range_bond_energy)(stacked_srb, batched_pos)
     comp_vmap_srb = torch.compile(
-        vmap(short_range_bond_energy), fullgraph=True
+        vmap(short_range_bond_energy), fullgraph=True, backend="aot_eager"
     )(stacked_srb, batched_pos)
     torch.testing.assert_close(
         comp_vmap_srb, eager_vmap_srb, rtol=1e-12, atol=1e-13

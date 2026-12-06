@@ -218,11 +218,10 @@ def test_symmetric_inverse_sqrt_vpt2_degenerate_overlap() -> None:
     [
         (0.0, "H2O"),
         (0.0, "NH3"),
-        # Slow (20 s to 100 s each); run nightly with the tests marked `slow`.
-        pytest.param(0.0, "CH4", marks=pytest.mark.slow),
+        (0.0, "CH4"),
+        # Finite temperature is slow (about 50 s, ten times the 0 K case);
+        # it runs nightly with the tests marked `slow`.
         pytest.param(300.0, "H2O", marks=pytest.mark.slow),
-        pytest.param(300.0, "NH3", marks=pytest.mark.slow),
-        pytest.param(300.0, "CH4", marks=pytest.mark.slow),
     ],
 )
 def test_vpt2_nuclear_derivatives_1st_to_4th_order(

@@ -37,11 +37,19 @@ from ..utils import get_param_module, scf_options
 from .samples import samples
 
 slist = ["LiH", "SiH4"]
-slist_more = ["H2", "H2O", "CH4"]
-# Convergers are compared on C60; the (much slower) vancoh2 only runs with Anderson.
-large_cases = [("C60", "anderson"), ("C60", "linear"), ("vancoh2", "anderson")]
+# C60 runs routinely; the much larger vancoh2 only on request (`-m large`).
+large_cases = [
+    ("C60", "anderson"),
+    pytest.param("vancoh2", "anderson", marks=pytest.mark.large),
+]
 
 slist_large = ["PbH4-BiH3", "C6H5I-CH3SH", "MB16_43_01", "LYS_xao"]
+
+# Medium-sized systems in double precision with the Anderson converger, and
+# the linear converger on LYS_xao (float32 is covered by the small systems).
+medium_cases = [(name, "anderson") for name in slist_large] + [
+    ("LYS_xao", "linear")
+]
 
 opts = {
     "verbosity": 0,
@@ -114,36 +122,8 @@ def test_single_gfn2(dtype: torch.dtype, name: str, converger: str) -> None:
     )
 
 
-@pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
-@pytest.mark.parametrize("name", slist_more)
-@pytest.mark.parametrize("converger", ["anderson", "linear"])
-@pytest.mark.parametrize("intdriver", drivers)
-def test_single_gfn1_more(
-    dtype: torch.dtype, name: str, converger: str, intdriver: int
-) -> None:
-    tol = sqrt(torch.finfo(dtype).eps) * 10
-    single(dtype, name, "gfn1", converger, tol, intdriver=intdriver)
-
-
-@pytest.mark.skipif(not has_libcint, reason="libcint not available")
-@pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
-@pytest.mark.parametrize("name", slist_more)
-@pytest.mark.parametrize("converger", ["anderson", "linear"])
-def test_single_gfn2_more(
-    dtype: torch.dtype, name: str, converger: str
-) -> None:
-    tol = sqrt(torch.finfo(dtype).eps) * 10
-    single(
-        dtype, name, "gfn2", converger, tol, intdriver=labels.INTDRIVER_LIBCINT
-    )
-
-
-@pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
-@pytest.mark.parametrize("name", slist_large)
-@pytest.mark.parametrize("converger", ["anderson", "linear"])
+@pytest.mark.parametrize("dtype", [torch.double])
+@pytest.mark.parametrize("name, converger", medium_cases)
 def test_single_medium_gfn1(
     dtype: torch.dtype, name: str, converger: str
 ) -> None:
@@ -153,10 +133,8 @@ def test_single_medium_gfn1(
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
-@pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
-@pytest.mark.parametrize("name", slist_large)
-@pytest.mark.parametrize("converger", ["anderson", "linear"])
+@pytest.mark.parametrize("dtype", [torch.double])
+@pytest.mark.parametrize("name, converger", medium_cases)
 def test_single_medium_gfn2(
     dtype: torch.dtype, name: str, converger: str
 ) -> None:
@@ -165,8 +143,7 @@ def test_single_medium_gfn2(
     single(dtype, name, "gfn2", converger, tol)
 
 
-@pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
+@pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", ["S2", "LYS_xao_dist"])
 @pytest.mark.parametrize("converger", ["anderson", "linear"])
 def test_single_difficult_gfn1(
@@ -178,8 +155,7 @@ def test_single_difficult_gfn1(
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
-@pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
+@pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", ["S2", "LYS_xao_dist"])
 @pytest.mark.parametrize("converger", ["anderson", "linear"])
 def test_single_difficult_gfn2(
@@ -190,7 +166,6 @@ def test_single_difficult_gfn2(
     single(dtype, name, "gfn2", converger, tol, variable="potential")
 
 
-@pytest.mark.large
 @pytest.mark.parametrize("dtype", [torch.float])
 @pytest.mark.parametrize("name, converger", large_cases)
 def test_single_large_gfn1(
@@ -202,7 +177,6 @@ def test_single_large_gfn1(
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
-@pytest.mark.large
 @pytest.mark.parametrize("dtype", [torch.float])
 @pytest.mark.parametrize("name, converger", large_cases)
 def test_single_large_gfn2(
@@ -268,9 +242,7 @@ def batched(
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
 @pytest.mark.parametrize("name1", ["LiH"])
 @pytest.mark.parametrize("name2", ["LiH", "SiH4"])
-@pytest.mark.parametrize(
-    "converger", ["anderson", pytest.param("linear", marks=pytest.mark.slow)]
-)
+@pytest.mark.parametrize("converger", ["anderson"])
 @pytest.mark.parametrize("intdriver", drivers)
 def test_batch_gfn1(
     dtype: torch.dtype, name1: str, name2: str, converger: str, intdriver: int
@@ -291,9 +263,7 @@ def test_batch_gfn1(
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
 @pytest.mark.parametrize("name1", ["LiH"])
 @pytest.mark.parametrize("name2", ["LiH", "SiH4"])
-@pytest.mark.parametrize(
-    "converger", ["anderson", pytest.param("linear", marks=pytest.mark.slow)]
-)
+@pytest.mark.parametrize("converger", ["anderson"])
 def test_batch_gfn2(
     dtype: torch.dtype, name1: str, name2: str, converger: str
 ) -> None:
@@ -439,9 +409,7 @@ def test_batch_unconverged_fully_simple(
 @pytest.mark.parametrize("name1", ["H2"])
 @pytest.mark.parametrize("name2", ["LiH"])
 @pytest.mark.parametrize("name3", ["SiH4"])
-@pytest.mark.parametrize(
-    "converger", ["anderson", pytest.param("linear", marks=pytest.mark.slow)]
-)
+@pytest.mark.parametrize("converger", ["anderson"])
 def test_batch_three_gfn1(
     dtype: torch.dtype, name1: str, name2: str, name3: str, converger: str
 ) -> None:
@@ -453,9 +421,7 @@ def test_batch_three_gfn1(
 @pytest.mark.parametrize("name1", ["H2"])
 @pytest.mark.parametrize("name2", ["LiH"])
 @pytest.mark.parametrize("name3", ["SiH4"])
-@pytest.mark.parametrize(
-    "converger", ["anderson", pytest.param("linear", marks=pytest.mark.slow)]
-)
+@pytest.mark.parametrize("converger", ["anderson"])
 def test_batch_three_gfn2(
     dtype: torch.dtype, name1: str, name2: str, name3: str, converger: str
 ) -> None:

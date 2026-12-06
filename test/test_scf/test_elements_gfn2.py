@@ -41,7 +41,7 @@ from dxtb._src.integral.driver.libcint.available import has_libcint
 
 from ..conftest import DEVICE
 from ..utils import scf_options
-from .element_sets import ALL_DOUBLE_REPS_FLOAT, reps_both_dtypes
+from .element_sets import ALL_ELEMENTS, representative_elements
 from .samples import samples
 from .uhf_table import uhf, uhf_anion, uhf_cation
 
@@ -163,11 +163,10 @@ opts = {
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
-@pytest.mark.large
-@pytest.mark.parametrize("dtype, number", ALL_DOUBLE_REPS_FLOAT)
-def test_element(dtype: torch.dtype, number: int) -> None:
-    tol = 1e-2  # math.sqrt(torch.finfo(dtype).eps) * 10
-    dd: DD = {"device": DEVICE, "dtype": dtype}
+@pytest.mark.parametrize("number", ALL_ELEMENTS)
+def test_element(number: int) -> None:
+    tol = 1e-2
+    dd: DD = {"device": DEVICE, "dtype": torch.double}
 
     numbers = torch.tensor([number], device=DEVICE)
     positions = torch.zeros((1, 3), **dd)
@@ -175,12 +174,11 @@ def test_element(dtype: torch.dtype, number: int) -> None:
     charges = torch.tensor(0.0, **dd)
 
     # opts["spin"] = uhf[number - 1]
-    atol = 1e-5 if dtype == torch.float else 1e-6
     options = dict(
         opts,
         **{
-            "x_atol": atol,
-            "fermi_thresh": 1e-4 if dtype == torch.float32 else 1e-10,
+            "x_atol": 1e-6,
+            "fermi_thresh": 1e-10,
             "damp": 0.95,
             "damp_dynamic": False,
         },
@@ -191,12 +189,11 @@ def test_element(dtype: torch.dtype, number: int) -> None:
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
-@pytest.mark.large
 # SCF does not converge for B and C (in tblite too)
-@pytest.mark.parametrize("dtype, number", reps_both_dtypes(exclude=(5, 6)))
-def test_element_cation(dtype: torch.dtype, number: int) -> None:
+@pytest.mark.parametrize("number", representative_elements(exclude=(5, 6)))
+def test_element_cation(number: int) -> None:
     tol = 1e-2
-    dd: DD = {"device": DEVICE, "dtype": dtype}
+    dd: DD = {"device": DEVICE, "dtype": torch.double}
 
     variable = "fock"
 
@@ -216,7 +213,7 @@ def test_element_cation(dtype: torch.dtype, number: int) -> None:
         opts,
         **{
             "x_atol": 1e-5,  # avoids Jacobian inversion error
-            "fermi_thresh": 1e-4 if dtype == torch.float32 else 1e-10,
+            "fermi_thresh": 1e-10,
             **scf_options("anderson", variable),
             "damp": 0.95,
             "damp_dynamic": False,
@@ -230,12 +227,11 @@ def test_element_cation(dtype: torch.dtype, number: int) -> None:
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
-@pytest.mark.large
 # Helium doesn't have enough orbitals for negative charge
-@pytest.mark.parametrize("dtype, number", reps_both_dtypes(exclude=(2,)))
-def test_element_anion(dtype: torch.dtype, number: int) -> None:
-    tol = 1e-2  # math.sqrt(torch.finfo(dtype).eps) * 10
-    dd: DD = {"device": DEVICE, "dtype": dtype}
+@pytest.mark.parametrize("number", representative_elements(exclude=(2,)))
+def test_element_anion(number: int) -> None:
+    tol = 1e-2
+    dd: DD = {"device": DEVICE, "dtype": torch.double}
 
     # SCF does not converge (in tblite too)
     if number in [24]:
@@ -251,7 +247,7 @@ def test_element_anion(dtype: torch.dtype, number: int) -> None:
         opts,
         **{
             "x_atol": 1e-5,  # avoid Jacobian inversion error
-            "fermi_thresh": 1e-4 if dtype == torch.float32 else 1e-10,
+            "fermi_thresh": 1e-10,
             "damp": 0.95,
             "damp_dynamic": False,
         },

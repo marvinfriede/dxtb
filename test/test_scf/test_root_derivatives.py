@@ -1046,7 +1046,6 @@ def test_simple_and_anderson_reach_the_same_h2_root_and_response(
             GFN2_XTB,
             300.0,
             SCFVariable.POTENTIAL,
-            marks=pytest.mark.slow,
             id="no2-potential",
         ),
     ),

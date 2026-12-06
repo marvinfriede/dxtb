@@ -36,7 +36,6 @@ from ..utils import scf_options
 from .samples import samples
 
 slist = ["LiH"]
-slist_more = ["H", "H2O"]
 # FIXME: Larger systems fail for modes
 # slist = ["H", "LiH", "HHe", "H2O", "CH4", "SiH4", "PbH4-BiH3"]
 
@@ -141,15 +140,6 @@ def execute(
 @pytest.mark.parametrize("name", slist)
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
 def test_single(dtype: torch.dtype, name: str) -> None:
-    dd: DD = {"dtype": dtype, "device": DEVICE}
-    single(name, dd=dd)
-
-
-@pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.double])
-@pytest.mark.parametrize("name", slist_more)
-@pytest.mark.skipif(not has_libcint, reason="libcint not available")
-def test_single_more(dtype: torch.dtype, name: str) -> None:
     dd: DD = {"dtype": dtype, "device": DEVICE}
     single(name, dd=dd)
 

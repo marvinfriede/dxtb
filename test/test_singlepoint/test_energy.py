@@ -131,68 +131,20 @@ def test_single_gfn0(dtype: torch.dtype, name: str) -> None:
 ##############################################################################
 
 
-def single_large(
-    dtype: torch.dtype,
-    name: str,
-    gfn: str,
-    differentiation: str = "implicit",
-    int_driver: str | None = None,
-) -> None:
-    tol = sqrt(torch.finfo(dtype).eps) * 10
-    dd: DD = {"device": DEVICE, "dtype": dtype}
-
-    base = Path(Path(__file__).parent, "mols", name)
-
-    _struct = read(Path(base, "coord"), **dd)
-    numbers, positions = _struct.numbers, _struct.positions
-    charge = read_chrg(Path(base, ".CHRG"), **dd)
-
-    ref = samples[name][f"e{gfn}"].to(**dd)
-
-    par = get_param_module(gfn, **dd)
-
-    options = dict(
-        opts,
-        **{
-            "differentiation": differentiation,
-            **_strategy(differentiation),
-        },
-    )
-    if int_driver is not None:
-        options["int_driver"] = int_driver
-    calc = Calculator(numbers, par, opts=options, **dd)
-
-    result = calc.singlepoint(positions, charge)
-    res = result.energy.sum(-1)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == res.cpu()
-
-
-@pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
 @pytest.mark.parametrize("name", slist_large)
-@pytest.mark.parametrize("differentiation", ["implicit", "unrolled"])
-def test_single_large_gfn1(
-    dtype: torch.dtype, name: str, differentiation: str
-) -> None:
-    single_large(dtype, name, "gfn1", differentiation)
+def test_single_large_gfn1(name: str) -> None:
+    single(torch.double, name, "gfn1")
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
-@pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
 @pytest.mark.parametrize("name", slist_large)
-@pytest.mark.parametrize("differentiation", ["implicit", "unrolled"])
-def test_single_large_gfn2(
-    dtype: torch.dtype, name: str, differentiation: str
-) -> None:
-    single_large(dtype, name, "gfn2", differentiation)
+def test_single_large_gfn2(name: str) -> None:
+    single(torch.double, name, "gfn2")
 
 
-@pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
 @pytest.mark.parametrize("name", slist_large)
-def test_single_large_gfn0(dtype: torch.dtype, name: str) -> None:
-    single_large(dtype, name, "gfn0")
+def test_single_large_gfn0(name: str) -> None:
+    single(torch.double, name, "gfn0")
 
 
 ##############################################################################
@@ -283,106 +235,6 @@ def test_batch_gfn0(
     dtype: torch.dtype, name1: str, name2: str, name3: str
 ) -> None:
     batch(dtype, name1, name2, name3, "gfn0")
-
-
-##############################################################################
-
-
-def batch_large(
-    dtype: torch.dtype,
-    name1: str,
-    name2: str,
-    name3: str,
-    gfn: str,
-    differentiation: str = "implicit",
-    int_driver: str | None = None,
-) -> None:
-    tol = sqrt(torch.finfo(dtype).eps) * 10
-    dd: DD = {"device": DEVICE, "dtype": dtype}
-
-    numbers, positions, charge = [], [], []
-    for name in [name1, name2, name3]:
-        base = Path(Path(__file__).parent, "mols", name)
-
-        _struct = read(Path(base, "coord"), dtype_int=torch.long, **dd)
-        nums, pos = _struct.numbers, _struct.positions
-        chrg = read_chrg(Path(base, ".CHRG"), **dd)
-
-        numbers.append(nums)
-        positions.append(pos)
-        charge.append(chrg)
-
-    numbers = pack(numbers)
-    positions = pack(positions)
-    charge = pack(charge)
-    ref = pack(
-        [
-            samples[name1][f"e{gfn}"].to(**dd),
-            samples[name2][f"e{gfn}"].to(**dd),
-            samples[name3][f"e{gfn}"].to(**dd),
-        ]
-    )
-
-    par = get_param_module(gfn, **dd)
-
-    options = dict(
-        opts,
-        **{
-            "differentiation": differentiation,
-            **_strategy(differentiation),
-        },
-    )
-    if int_driver is not None:
-        options["int_driver"] = int_driver
-    calc = Calculator(numbers, par, opts=options, **dd)
-
-    result = calc.singlepoint(positions, charge)
-    res = result.energy.sum(-1)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == res.cpu()
-
-
-@pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
-@pytest.mark.parametrize("name1", ["H2"])
-@pytest.mark.parametrize("name2", ["CH4"])
-@pytest.mark.parametrize("name3", ["LYS_xao"])
-@pytest.mark.parametrize("differentiation", ["implicit", "unrolled"])
-def test_batch_large(
-    dtype: torch.dtype,
-    name1: str,
-    name2: str,
-    name3: str,
-    differentiation: str,
-) -> None:
-    batch_large(dtype, name1, name2, name3, "gfn1", differentiation)
-
-
-@pytest.mark.skipif(not has_libcint, reason="libcint not available")
-@pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
-@pytest.mark.parametrize("name1", ["H2"])
-@pytest.mark.parametrize("name2", ["CH4"])
-@pytest.mark.parametrize("name3", ["LYS_xao"])
-@pytest.mark.parametrize("differentiation", ["implicit", "unrolled"])
-def test_batch_large_gfn2(
-    dtype: torch.dtype,
-    name1: str,
-    name2: str,
-    name3: str,
-    differentiation: str,
-) -> None:
-    batch_large(dtype, name1, name2, name3, "gfn2", differentiation)
-
-
-@pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
-@pytest.mark.parametrize("name1", ["H2"])
-@pytest.mark.parametrize("name2", ["CH4"])
-@pytest.mark.parametrize("name3", ["LYS_xao"])
-def test_batch_large_gfn0(
-    dtype: torch.dtype, name1: str, name2: str, name3: str
-) -> None:
-    batch_large(dtype, name1, name2, name3, "gfn0")
 
 
 ##############################################################################

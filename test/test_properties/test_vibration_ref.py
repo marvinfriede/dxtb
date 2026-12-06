@@ -35,8 +35,8 @@ from .samples import samples
 
 # FIXME: "HHe" is completely off
 slist = ["LiH"]
-slist_more = ["H", "H2", "H2O", "CH4", "SiH4"]
-slist_large = ["PbH4-BiH3", "MB16_43_01", "LYS_xao"]
+slist_more = ["H2", "H2O", "CH4", "SiH4"]
+slist_large = ["PbH4-BiH3", "MB16_43_01"]
 
 opts = {
     "maxiter": 100,
@@ -67,8 +67,6 @@ def single(name: str, dd: DD, atol: float, rtol: float) -> None:
     # cut off the negative frequencies
     if name == "MB16_43_01":
         freqs, ref = freqs[1:], ref[1:]
-    if name == "LYS_xao":
-        freqs, ref = freqs[4:], ref[4:]
 
     assert pytest.approx(ref.cpu(), abs=atol, rel=rtol) == freqs
 
@@ -81,7 +79,6 @@ def test_single(dtype: torch.dtype, name: str) -> None:
     single(name, dd=dd, atol=atol, rtol=rtol)
 
 
-@pytest.mark.large
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", slist_more)
 def test_single_more(dtype: torch.dtype, name: str) -> None:
@@ -90,7 +87,6 @@ def test_single_more(dtype: torch.dtype, name: str) -> None:
     single(name, dd=dd, atol=atol, rtol=rtol)
 
 
-@pytest.mark.large
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", slist_large)
 def test_single_large(dtype: torch.dtype, name: str) -> None:
@@ -129,9 +125,6 @@ def batched(name1: str, name2: str, dd: DD, atol: float, rtol: float) -> None:
     calc = Calculator(numbers, GFN1_XTB, opts=opts, **dd)
     freqs, _ = calc.vibration(pos, charge)
     freqs = freqs * AU2RCM
-
-    if name1 == "LYS_xao" or name2 == "LYS_xao":
-        freqs, ref = freqs[..., 4:], ref[..., 4:]
 
     assert pytest.approx(ref.cpu(), abs=atol, rel=rtol) == freqs.cpu()
 

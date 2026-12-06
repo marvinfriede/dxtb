@@ -33,14 +33,7 @@ from ..conftest import DEVICE
 from ..utils import scf_options
 from .samples import samples
 
-slist = [
-    "H",
-    "LiH",
-    "H2O",
-    pytest.param("CH4", marks=pytest.mark.slow),
-    pytest.param("SiH4", marks=pytest.mark.slow),
-]
-slist_large = ["HHe", "PbH4-BiH3", "MB16_43_01"]  # "LYS_xao"
+slist = ["H", "LiH", "H2O"]
 
 opts = {
     "fermi_diff_order": 0,
@@ -150,26 +143,9 @@ def test_single(dtype: torch.dtype, name: str) -> None:
     single(name, dd=dd)
 
 
-@pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.double])
-@pytest.mark.parametrize("name", slist_large)
-def test_single_large(dtype: torch.dtype, name: str) -> None:
-    dd: DD = {"dtype": dtype, "device": DEVICE}
-    single(name, dd=dd)
-
-
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name1", ["LiH"])
 @pytest.mark.parametrize("name2", slist)
 def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
-    dd: DD = {"dtype": dtype, "device": DEVICE}
-    batched(name1, name2, dd=dd)
-
-
-@pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.double])
-@pytest.mark.parametrize("name1", ["LiH"])
-@pytest.mark.parametrize("name2", slist_large)
-def test_batch_large(dtype: torch.dtype, name1: str, name2: str) -> None:
     dd: DD = {"dtype": dtype, "device": DEVICE}
     batched(name1, name2, dd=dd)

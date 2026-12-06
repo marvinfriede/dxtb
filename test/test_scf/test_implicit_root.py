@@ -1232,12 +1232,10 @@ def test_finite_temperature_free_energy_runs_only_during_finalization(
     assert calls == 1
 
 
+# The primal mixer does not enter the implicit response (see
+# `test_implicit_h2_response_is_independent_of_primal_mixer`), so one suffices.
 @pytest.mark.slow
-@pytest.mark.parametrize(
-    "converger",
-    ["anderson", "broyden"],
-    ids=("anderson", "broyden"),
-)
+@pytest.mark.parametrize("converger", ["anderson"], ids=("anderson",))
 def test_no2_potential_implicit_response_matches_dense_ift_and_physical_fd(
     converger: str,
 ) -> None:

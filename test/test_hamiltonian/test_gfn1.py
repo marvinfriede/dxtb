@@ -116,7 +116,6 @@ def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
     run(numbers, positions, GFN1_XTB, ref, dd)
 
 
-@pytest.mark.large
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
 @pytest.mark.parametrize("name", large)
 def test_large(dtype: torch.dtype, name: str) -> None:
@@ -131,10 +130,8 @@ def test_large(dtype: torch.dtype, name: str) -> None:
     run(numbers, positions, GFN1_XTB, ref, dd)
 
 
-@pytest.mark.large
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
-@pytest.mark.parametrize("name1", large)
-@pytest.mark.parametrize("name2", large)
+@pytest.mark.parametrize("name1, name2", [("PbH4-BiH3", "LYS_xao")])
 def test_large_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
     """Batched version."""
     dd: DD = {"dtype": dtype, "device": DEVICE}

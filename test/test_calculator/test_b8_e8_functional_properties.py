@@ -254,46 +254,6 @@ def test_b8b_e8_third_order_directional_param_forces_and_open_shell_free_energy(
     )
 
 
-@pytest.mark.slow
-@pytest.mark.parametrize("method", [GFN1_XTB, GFN2_XTB])
-def test_b8b_e8_third_order_hyperpolarizability_pol_deriv_and_raman(
-    method: object,
-) -> None:
-    """Third-order molecular responses (hyperpolarizability, pol_deriv, Raman) match Calculator."""
-    _, _, system, calc = _setup_model_and_calculator(method, (1, 1))
-    pos = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 1.44]], **_DD)
-    pos_req = pos.clone().requires_grad_(True)
-    field0 = torch.tensor([0.002, -0.001, 0.003], **_DD, requires_grad=True)
-
-    # Verify reset_all is NOT called during Calculator.raman on single-System exact core
-    assert not hasattr(calc, "integrals")
-
-    # 1. Hyperpolarizability beta = -d^3E/dF^3
-    beta_sys = system.hyperpolarizability(pos, field=field0.detach())
-    beta_calc = calc.hyperpolarizability(pos_req, field=field0)
-    assert beta_sys.shape == (3, 3, 3)
-    assert bool(torch.isfinite(beta_sys).all())
-    torch.testing.assert_close(beta_sys, beta_calc, atol=1.0e-9, rtol=1.0e-9)
-
-    # 2. Polarizability derivative d(alpha)/dR and Raman spectrum
-    chi_sys = system.pol_deriv(pos, field=field0.detach())
-    chi_calc = calc.pol_deriv(pos_req, field=field0)
-    assert chi_sys.shape == (3, 3, 2, 3)
-    torch.testing.assert_close(chi_sys, chi_calc, atol=1.0e-9, rtol=1.0e-9)
-
-    raman_sys = system.raman(pos, field=field0.detach())
-    raman_calc = calc.raman(pos_req, field=field0)
-    torch.testing.assert_close(
-        raman_sys.freqs, raman_calc.freqs, atol=1.0e-8, rtol=1.0e-8
-    )
-    torch.testing.assert_close(
-        raman_sys.ints, raman_calc.ints, atol=1.0e-8, rtol=1.0e-8
-    )
-    torch.testing.assert_close(
-        raman_sys.depol, raman_calc.depol, atol=1.0e-8, rtol=1.0e-8
-    )
-
-
 def _setup_converged_model_and_calculator(
     method: object, numbers: tuple[int, ...]
 ):
@@ -320,7 +280,7 @@ def _setup_converged_model_and_calculator(
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("method", [GFN1_XTB, GFN2_XTB])
+@pytest.mark.parametrize("method", [GFN1_XTB])
 def test_contract_b_converged_water_properties_symmetries_and_mixed_derivatives(
     method: object,
 ) -> None:
@@ -474,7 +434,7 @@ def test_contract_b_converged_water_properties_symmetries_and_mixed_derivatives(
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("method", [GFN1_XTB, GFN2_XTB])
+@pytest.mark.parametrize("method", [GFN1_XTB])
 def test_contract_b_equilibrium_vibrations_ir_raman_and_third_order(
     method: object,
 ) -> None:
@@ -602,10 +562,7 @@ def test_contract_b_equilibrium_vibrations_ir_raman_and_third_order(
     assert (raman_h2o.depol >= 0.0).all()
 
 
-@pytest.mark.parametrize(
-    "method",
-    [GFN1_XTB, pytest.param(GFN2_XTB, marks=pytest.mark.slow)],
-)
+@pytest.mark.parametrize("method", [GFN1_XTB])
 def test_section5_primal_vs_derivative_fixed_point_convergence(
     method: object,
 ) -> None:

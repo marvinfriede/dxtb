@@ -68,11 +68,10 @@ def test_analytical(
 
 
 @pytest.mark.grad
-@pytest.mark.large
 @pytest.mark.filterwarnings("ignore")
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
+@pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", ["C60"])
-@pytest.mark.parametrize("differentiation", ["implicit", "unrolled"])
+@pytest.mark.parametrize("differentiation", ["implicit"])
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
 def test_analytical_large(
     dtype: torch.dtype, name: str, differentiation: str
@@ -82,21 +81,15 @@ def test_analytical_large(
 
 
 @pytest.mark.grad
-@pytest.mark.large
 @pytest.mark.filterwarnings("ignore")
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
+@pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", ["AD7en+", "LYS_xao"])
-@pytest.mark.parametrize("differentiation", ["implicit", "unrolled"])
+@pytest.mark.parametrize("differentiation", ["implicit"])
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
 def test_analytical_large2(
     dtype: torch.dtype, name: str, differentiation: str
 ) -> None:
-    if "cuda" in str(DEVICE) and dtype == torch.float:
-        atol = 1e-4
-    else:
-        atol = 1e-5
-
-    rtol = 1e-3
+    atol, rtol = 1e-5, 1e-3
     analytical(dtype, name, atol, rtol, differentiation)
 
 
@@ -187,9 +180,7 @@ def test_backward(dtype: torch.dtype, name: str, differentiation: str) -> None:
 
 @pytest.mark.grad
 @pytest.mark.filterwarnings("ignore")
-@pytest.mark.parametrize(
-    "name", ["H2", "H2O", pytest.param("CH4", marks=pytest.mark.slow)]
-)
+@pytest.mark.parametrize("name", ["H2", "H2O"])
 @pytest.mark.parametrize("differentiation", ["implicit", "unrolled"])
 def test_num(name: str, differentiation: str) -> None:
     dtype = torch.double

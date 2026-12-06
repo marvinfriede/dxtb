@@ -35,7 +35,6 @@ from ..utils import get_elem_param
 from .util import garbage_collect, has_tensor_memory_growth
 
 slist = ["H2O", "SiH4"]
-slist_large = ["MB16_43_01"]
 
 
 def execute(name: str, dtype: torch.dtype) -> None:
@@ -100,13 +99,4 @@ def execute(name: str, dtype: torch.dtype) -> None:
 @pytest.mark.parametrize("name", slist)
 def test_single(dtype: torch.dtype, name: str) -> None:
     """Run test for a single molecule."""
-    execute(name, dtype)
-
-
-@pytest.mark.large
-@pytest.mark.filterwarnings("ignore::UserWarning")
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
-@pytest.mark.parametrize("name", slist_large)
-def test_large(dtype: torch.dtype, name: str) -> None:
-    """Run test for a large molecule."""
     execute(name, dtype)

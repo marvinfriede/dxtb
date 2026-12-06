@@ -127,31 +127,16 @@ def _medium_cases(names: list[str], convergers: list[str]) -> list:
     """
     Medium-sized systems, varying one axis at a time.
 
-    The routine suite runs float64 with the Anderson converger for every
-    molecule and the other convergers on LYS_xao only. float32 (covered by
-    the small systems above), the remaining converger combinations, the
-    linear converger and C60 run nightly (``slow``).
+    Every molecule runs in float64 with the Anderson converger, the other
+    convergers run on LYS_xao only. float32 is covered by the small systems
+    above, the implicit linear converger by ``test_scp.py``.
     """
-    cases = []
-    for converger in convergers:
-        for name in names:
-            for i, dtype in enumerate((torch.float, torch.double)):
-                routine = (
-                    dtype == torch.double
-                    and converger != "linear"
-                    and name in _MEDIUM
-                    and (converger == "anderson" or name == "LYS_xao")
-                )
-                cases.append(
-                    pytest.param(
-                        dtype,
-                        name,
-                        converger,
-                        marks=() if routine else pytest.mark.slow,
-                        id=f"{converger}-{name}-dtype{i}",
-                    )
-                )
-    return cases
+    return [
+        pytest.param(torch.double, name, converger, id=f"{converger}-{name}")
+        for converger in convergers
+        for name in names
+        if converger == "anderson" or name == "LYS_xao"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -175,8 +160,7 @@ def test_single_medium_gfn0(dtype: torch.dtype, name: str) -> None:
 # the linear converger with the following error message:
 # "torch._C._LinAlgError: linalg.eigh: The algorithm failed to converge because
 # the input matrix is ill-conditioned or has too many repeated eigenvalues"
-@pytest.mark.slow
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
+@pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", ["C60"])
 @pytest.mark.parametrize("converger", ["anderson", "broyden"])
 def test_single_medium_2_gfn1(
@@ -188,7 +172,7 @@ def test_single_medium_2_gfn1(
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
 @pytest.mark.parametrize(
     "dtype,name,converger",
-    _medium_cases([*_MEDIUM, "C60"], ["anderson", "broyden", "linear"]),
+    _medium_cases([*_MEDIUM, "C60"], ["anderson", "broyden"]),
 )
 def test_single_medium_gfn2(
     dtype: torch.dtype, name: str, converger: str
@@ -270,7 +254,7 @@ def test_single_difficult_2_gfn0(dtype: torch.dtype, name: str) -> None:
 
 
 def single_large(dtype: torch.dtype, name: str, gfn: str) -> None:
-    """Test a large systems (only float32 as they take some time)."""
+    """Test a large system."""
     tol = sqrt(torch.finfo(dtype).eps) * 10
     dd: DD = {"device": DEVICE, "dtype": dtype}
 
@@ -297,7 +281,7 @@ def single_large(dtype: torch.dtype, name: str, gfn: str) -> None:
 
 
 @pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
+@pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", ["vancoh2"])
 def test_single_large_gfn1(dtype: torch.dtype, name: str) -> None:
     single_large(dtype, name, "gfn1")
@@ -305,14 +289,14 @@ def test_single_large_gfn1(dtype: torch.dtype, name: str) -> None:
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
 @pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
+@pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", ["vancoh2"])
 def test_single_large_gfn2(dtype: torch.dtype, name: str) -> None:
     single_large(dtype, name, "gfn2")
 
 
 @pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
+@pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", ["vancoh2"])
 def test_single_large_gfn0(dtype: torch.dtype, name: str) -> None:
     single_large(dtype, name, "gfn0")

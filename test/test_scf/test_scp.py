@@ -94,10 +94,11 @@ def test_single(
     single(dtype, name, converger, tol, variable, differentiation)
 
 
-@pytest.mark.large
+# Every SCF variable with both convergers on a medium-sized system (the small
+# systems and float32 are covered by `test_single`).
 @pytest.mark.filterwarnings("ignore")
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
-@pytest.mark.parametrize("name", ["H2", "SiH4", "MB16_43_01", "LYS_xao"])
+@pytest.mark.parametrize("dtype", [torch.double])
+@pytest.mark.parametrize("name", ["LYS_xao"])
 @pytest.mark.parametrize("converger", ["anderson", "linear"])
 @pytest.mark.parametrize("variable", ["charge", "potential", "fock"])
 @pytest.mark.parametrize("differentiation", ["unrolled"])
@@ -113,42 +114,12 @@ def test_single_medium(
     single(dtype, name, converger, tol, variable, differentiation)
 
 
-@pytest.mark.large
-@pytest.mark.filterwarnings("ignore")
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
-@pytest.mark.parametrize("name", ["S2", "LYS_xao_dist"])
-@pytest.mark.parametrize("converger", ["anderson", "linear"])
-@pytest.mark.parametrize("variable", ["charge", "potential", "fock"])
-@pytest.mark.parametrize("differentiation", ["unrolled"])
-def test_single_difficult(
-    dtype: torch.dtype,
-    name: str,
-    converger: str,
-    variable: str,
-    differentiation: str,
-) -> None:
-    """These systems do not reproduce tblite energies to high accuracy."""
-    tol = 5e-3
-    single(dtype, name, converger, tol, variable, differentiation)
-
-
-# Convergers are compared on C60; the (much slower) vancoh2 only runs with
-# the Anderson converger. All SCF variables run on both systems.
-large_cases = [
-    (name, converger, variable)
-    for name, convergers in (
-        ("C60", ["anderson", "linear"]),
-        ("vancoh2", ["anderson"]),
-    )
-    for converger in convergers
-    for variable in ["charge", "potential", "fock"]
-]
-
-
-@pytest.mark.large
+# All SCF variables on a large system in single precision.
 @pytest.mark.filterwarnings("ignore")
 @pytest.mark.parametrize("dtype", [torch.float])
-@pytest.mark.parametrize("name, converger, variable", large_cases)
+@pytest.mark.parametrize("name", ["C60"])
+@pytest.mark.parametrize("converger", ["anderson"])
+@pytest.mark.parametrize("variable", ["charge", "potential", "fock"])
 @pytest.mark.parametrize("differentiation", ["unrolled"])
 def test_single_large(
     dtype: torch.dtype,
@@ -211,15 +182,12 @@ def batched(
     assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == res.cpu()
 
 
-# Unrolled (full gradient tracking) runs are not combined with Broyden.
+# Unrolled (full gradient tracking) runs are not combined with Broyden. The
+# linear converger runs in `test_batch_no_padding`.
 converger_differentiations = [
-    pytest.param(
-        converger,
-        differentiation,
-        marks=(pytest.mark.slow,) if converger == "linear" else (),
-    )
+    (converger, differentiation)
     for differentiation in ["unrolled", "implicit"]
-    for converger in ["anderson", "broyden", "linear"]
+    for converger in ["anderson", "broyden"]
     if not (differentiation == "unrolled" and converger == "broyden")
 ]
 
@@ -270,9 +238,7 @@ def test_batch_no_padding(
 @pytest.mark.parametrize("name1", ["H2"])
 @pytest.mark.parametrize("name2", ["LiH"])
 @pytest.mark.parametrize("name3", ["SiH4"])
-@pytest.mark.parametrize(
-    "converger", ["anderson", pytest.param("linear", marks=pytest.mark.slow)]
-)
+@pytest.mark.parametrize("converger", ["anderson"])
 @pytest.mark.parametrize("variable", ["charge", "potential", "fock"])
 @pytest.mark.parametrize("differentiation", ["unrolled"])
 def test_batch_three(

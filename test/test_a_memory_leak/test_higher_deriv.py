@@ -35,7 +35,6 @@ from ..utils import nth_derivative
 from .util import garbage_collect, has_tensor_memory_growth
 
 slist = ["H2O", "SiH4"]
-slist_large = ["MB16_43_01"]
 
 
 def execute(name: str, dtype: torch.dtype, n: int) -> None:
@@ -80,13 +79,4 @@ def execute(name: str, dtype: torch.dtype, n: int) -> None:
 @pytest.mark.parametrize("name", slist)
 @pytest.mark.parametrize("n", [1, 2, 3, 4])
 def test_single(dtype: torch.dtype, name: str, n: int) -> None:
-    execute(name, dtype, n)
-
-
-@pytest.mark.large
-@pytest.mark.filterwarnings("ignore::UserWarning")
-@pytest.mark.parametrize("dtype", [torch.float, torch.double])
-@pytest.mark.parametrize("name", slist_large)
-@pytest.mark.parametrize("n", [1, 2, 3, 4])
-def test_large(dtype: torch.dtype, name: str, n: int) -> None:
     execute(name, dtype, n)

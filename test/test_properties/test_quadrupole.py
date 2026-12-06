@@ -106,7 +106,6 @@ def test_single(dtype: torch.dtype, name: str, key: str) -> None:
     single(name, key, dd, atol=1e-3, rtol=1e-4)
 
 
-@pytest.mark.large
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", ["LYS_xao", "C60"])
 @pytest.mark.parametrize("key", FIELDS)
@@ -201,18 +200,6 @@ def batched(
 def test_batch(dtype: torch.dtype, name1: str, name2: str, key: str) -> None:
     dd: DD = {"dtype": dtype, "device": DEVICE}
     batched(name1, name2, key, dd, atol=1e-3, rtol=1e-3)
-
-
-@pytest.mark.large
-@pytest.mark.parametrize("dtype", [torch.double])
-@pytest.mark.parametrize("name1", ["LiH"])
-@pytest.mark.parametrize("name2", ["C60"])
-@pytest.mark.parametrize("key", FIELDS)
-def test_batch_medium(
-    dtype: torch.dtype, name1: str, name2: str, key: str
-) -> None:
-    dd: DD = {"dtype": dtype, "device": DEVICE}
-    batched(name1, name2, key, dd, atol=1e-2, rtol=1e-2)
 
 
 @pytest.mark.filterwarnings("ignore")

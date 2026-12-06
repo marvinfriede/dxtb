@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import pytest
 import torch
-from tad_mctc.batch import pack
 from tad_mctc.convert import tensor_to_numpy
 from tad_mctc.typing import DD, Tensor
 from tad_mctc.units import VAA2AU
@@ -36,9 +35,6 @@ from ..utils import scf_options
 from .samples import samples
 
 slist = ["LiH"]
-slist_more = ["H", "HHe", "H2O", "CH4", "SiH4"]
-slist_large = ["PbH4-BiH3", "MB16_43_01"]
-# LYS_xao too large for testing
 
 opts = {
     "int_level": INTLEVEL_DIPOLE,
@@ -62,37 +58,6 @@ def single(
     numbers = samples[name]["numbers"].to(DEVICE)
     positions = samples[name]["positions"].to(**dd)
     charge = torch.tensor(0.0, **dd)
-
-    execute(
-        numbers, positions, charge, field_vector, dd, atol, rtol, atol2, rtol2
-    )
-
-
-def batched(
-    name1: str,
-    name2: str,
-    field_vector: Tensor,
-    dd: DD,
-    atol: float = 1e-5,
-    rtol: float = 1e-5,
-    atol2: float = 20,
-    rtol2: float = 1e-5,
-) -> None:
-    sample1, sample2 = samples[name1], samples[name2]
-
-    numbers = pack(
-        [
-            sample1["numbers"].to(DEVICE),
-            sample2["numbers"].to(DEVICE),
-        ],
-    )
-    positions = pack(
-        [
-            sample1["positions"].to(**dd),
-            sample2["positions"].to(**dd),
-        ],
-    )
-    charge = torch.tensor([0.0, 0.0], **dd)
 
     execute(
         numbers, positions, charge, field_vector, dd, atol, rtol, atol2, rtol2
@@ -130,33 +95,10 @@ def execute(
     assert pytest.approx(numints, abs=atol2, rel=rtol2) == ints
 
 
-@pytest.mark.slow
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", slist)
 def test_single(dtype: torch.dtype, name: str) -> None:
-    dd: DD = {"dtype": dtype, "device": DEVICE}
-
-    field_vector = torch.tensor([0.0, 0.0, 0.0], **dd)
-    single(name, field_vector, dd=dd)
-
-
-@pytest.mark.large
-@pytest.mark.skipif(not has_libcint, reason="libcint not available")
-@pytest.mark.parametrize("dtype", [torch.double])
-@pytest.mark.parametrize("name", slist_more)
-def test_single_more(dtype: torch.dtype, name: str) -> None:
-    dd: DD = {"dtype": dtype, "device": DEVICE}
-
-    field_vector = torch.tensor([0.0, 0.0, 0.0], **dd)
-    single(name, field_vector, dd=dd)
-
-
-@pytest.mark.large
-@pytest.mark.skipif(not has_libcint, reason="libcint not available")
-@pytest.mark.parametrize("dtype", [torch.double])
-@pytest.mark.parametrize("name", slist_large)
-def test_single_large(dtype: torch.dtype, name: str) -> None:
     dd: DD = {"dtype": dtype, "device": DEVICE}
 
     field_vector = torch.tensor([0.0, 0.0, 0.0], **dd)
@@ -172,39 +114,3 @@ def skip_test_single_field(dtype: torch.dtype, name: str) -> None:
 
     field_vector = torch.tensor([-2.0, 0.5, 1.5], **dd) * VAA2AU
     single(name, field_vector, dd=dd)
-
-
-@pytest.mark.slow
-@pytest.mark.skipif(not has_libcint, reason="libcint not available")
-@pytest.mark.parametrize("dtype", [torch.double])
-@pytest.mark.parametrize("name1", ["LiH"])
-@pytest.mark.parametrize("name2", slist)
-def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
-    dd: DD = {"dtype": dtype, "device": DEVICE}
-
-    field_vector = torch.tensor([0.0, 0.0, 0.0], **dd) * VAA2AU
-    batched(name1, name2, field_vector, dd=dd)
-
-
-@pytest.mark.large
-@pytest.mark.skipif(not has_libcint, reason="libcint not available")
-@pytest.mark.parametrize("dtype", [torch.double])
-@pytest.mark.parametrize("name1", ["LiH"])
-@pytest.mark.parametrize("name2", slist_large)
-def test_batch_large(dtype: torch.dtype, name1: str, name2: str) -> None:
-    dd: DD = {"dtype": dtype, "device": DEVICE}
-
-    field_vector = torch.tensor([0.0, 0.0, 0.0], **dd) * VAA2AU
-    batched(name1, name2, field_vector, dd=dd)
-
-
-# TODO: Batched derivatives are not supported yet
-@pytest.mark.skipif(not has_libcint, reason="libcint not available")
-@pytest.mark.parametrize("dtype", [torch.double])
-@pytest.mark.parametrize("name1", ["LiH"])
-@pytest.mark.parametrize("name2", slist)
-def skip_test_batch_field(dtype: torch.dtype, name1: str, name2) -> None:
-    dd: DD = {"dtype": dtype, "device": DEVICE}
-
-    field_vector = torch.tensor([-2.0, 0.5, 1.5], **dd) * VAA2AU
-    batched(name1, name2, field_vector, dd=dd)

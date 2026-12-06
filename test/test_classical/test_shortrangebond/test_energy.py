@@ -53,7 +53,6 @@ def test_single(dtype: torch.dtype, name: str) -> None:
     single(dtype, name)
 
 
-@pytest.mark.large
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
 @pytest.mark.parametrize("name", ["vancoh2"])
 def test_single_large(dtype: torch.dtype, name: str) -> None:

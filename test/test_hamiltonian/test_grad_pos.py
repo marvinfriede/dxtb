@@ -78,7 +78,6 @@ def test_grad(dtype: torch.dtype, name: str) -> None:
 
 
 @pytest.mark.grad
-@pytest.mark.large
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", ["MB16_43_01"])
 def test_grad_large(dtype: torch.dtype, name: str) -> None:
@@ -103,7 +102,6 @@ def test_gradgrad(dtype: torch.dtype, name: str) -> None:
 
 
 @pytest.mark.grad
-@pytest.mark.large
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", ["MB16_43_01"])
 def test_gradgrad_large(dtype: torch.dtype, name: str) -> None:

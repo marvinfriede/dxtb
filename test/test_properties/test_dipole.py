@@ -15,7 +15,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """
-Run tests for IR spectra.
+Run tests for the dipole moment.
 """
 
 from __future__ import annotations
@@ -36,8 +36,7 @@ from ..utils import get_param_module, scf_options
 from .samples import samples
 
 slist = ["LiH"]
-slist_more = ["H", "HHe", "H2", "H2O", "CH4", "SiH4"]
-slist_large = ["PbH4-BiH3", "MB16_43_01", "LYS_xao", "C60"]
+slist_large = ["MB16_43_01", "LYS_xao"]
 
 opts = {
     "int_level": INTLEVEL_DIPOLE,
@@ -142,18 +141,6 @@ def test_single(dtype: torch.dtype, name: str) -> None:
     single(name, "dipole", field_vector, dd=dd, atol=1e-3)
 
 
-@pytest.mark.large
-@pytest.mark.skipif(not has_libcint, reason="libcint not available")
-@pytest.mark.parametrize("dtype", [torch.double])
-@pytest.mark.parametrize("name", slist_more)
-def test_single_more(dtype: torch.dtype, name: str) -> None:
-    dd: DD = {"dtype": dtype, "device": DEVICE}
-
-    field_vector = torch.tensor([0.0, 0.0, 0.0], **dd)  # * VAA2AU
-    single(name, "dipole", field_vector, dd=dd, atol=1e-3)
-
-
-@pytest.mark.large
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", slist_large)
@@ -174,7 +161,6 @@ def test_single_field(dtype: torch.dtype, name: str) -> None:
     single(name, "dipole2", field_vector, dd=dd, atol=1e-3, rtol=1e-3)
 
 
-@pytest.mark.large
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", slist_large)

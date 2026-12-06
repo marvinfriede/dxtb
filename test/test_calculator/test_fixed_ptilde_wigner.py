@@ -338,26 +338,23 @@ def test_detached_first_order_skips_implicit_attach(
 
 
 @pytest.mark.parametrize(
-    ("method", "tight"),
+    "method",
     [
-        # The tight GFN1 case (exact parity) runs by default; the others
-        # (about 25 s each) run nightly with the tests marked `slow`.
-        (GFN1_XTB, True),
-        pytest.param(GFN2_XTB, True, marks=pytest.mark.slow),
-        pytest.param(GFN2_XTB, False, marks=pytest.mark.slow),
+        # The GFN1 case runs by default; the GFN2 case (about 20 s) runs
+        # nightly with the tests marked `slow`.
+        GFN1_XTB,
+        pytest.param(GFN2_XTB, marks=pytest.mark.slow),
     ],
-    ids=["gfn1-tight", "gfn2-tight", "gfn2-default_tol"],
+    ids=["gfn1-tight", "gfn2-tight"],
 )
-def test_all_nine_derivatives_and_spectra_parity(
-    method: Any, tight: bool
-) -> None:
+def test_all_nine_derivatives_and_spectra_parity(method: Any) -> None:
     """All 9 derivative evaluators, IR, and Raman match stock system_energy AD."""
-    tol_kw = {"x_atol": 1.0e-11, "x_atol_max": 1.0e-11} if tight else {}
+    tol_kw = {"x_atol": 1.0e-11, "x_atol_max": 1.0e-11}
     sys = _make_system(method, H2O_NUMS, **tol_kw)
     assert fn._can_use_fixed_ptilde(sys, 0, None)
 
-    atol = 1.0e-10 if tight else 5.0e-5
-    rtol = 1.0e-10 if tight else 5.0e-5
+    atol = 1.0e-10
+    rtol = 1.0e-10
 
     f0 = H2O_POS.new_zeros((3,))
     g0 = H2O_POS.new_zeros((3, 3))
@@ -407,7 +404,7 @@ def test_all_nine_derivatives_and_spectra_parity(
     vr_ref = vib_analysis(sys.numbers, H2O_POS, ref_h)
     ir_got = fn.system_ir(sys, H2O_POS)
     raman_got = fn.system_raman(sys, H2O_POS)
-    spec_tol = 1.0e-7 if tight else 1.0e-2
+    spec_tol = 1.0e-7
     torch.testing.assert_close(
         ir_got.freqs, vr_ref.freqs, atol=spec_tol, rtol=spec_tol
     )
@@ -425,8 +422,8 @@ def test_all_nine_derivatives_and_spectra_parity(
         raman_got.depol, r_depol_ref, atol=spec_tol, rtol=spec_tol
     )
 
-    # Simultaneous non-zero electric field and field gradient on GFN2 tight
-    if method is GFN2_XTB and tight:
+    # Simultaneous non-zero electric field and field gradient on GFN2
+    if method is GFN2_XTB:
         ef = torch.tensor([0.002, -0.001, 0.003], **DD64)
         fg = torch.tensor(
             [

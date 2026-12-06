@@ -49,14 +49,12 @@ tol = 1e-1
 # - SiH4 fails for 0.0 (0.01 check depends on eps)
 # - non-negligible differences between --fast and --slow
 sample_list = ["H2", "H2O"]
-xfields = [0.0, 1.0, pytest.param(-2.0, marks=pytest.mark.slow)]
 
-# The first-order single-sample check covers all fields. Double gradients use
-# the field-free and one finite-field case; batched variants (padding only)
-# use a single finite field.
-xfields_reduced = [0.0, 1.0]
+# Single-sample checks use the field-free and one finite-field case; batched
+# variants (padding only) use a single finite field.
+xfields = [0.0, 1.0]
 xfields_batch = [1.0]
-batch_name2_list = ["H2", pytest.param("H2O", marks=pytest.mark.slow)]
+batch_name2_list = ["H2"]
 
 
 def _strategy(differentiation: str):
@@ -128,7 +126,7 @@ def test_gradcheck(
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
 @pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize("name", sample_list)
-@pytest.mark.parametrize("xfield", xfields_reduced)
+@pytest.mark.parametrize("xfield", xfields)
 @pytest.mark.parametrize("gfn", ["gfn1", "gfn2"])
 @pytest.mark.parametrize("differentiation", ["unrolled"])
 def test_gradgradcheck(
