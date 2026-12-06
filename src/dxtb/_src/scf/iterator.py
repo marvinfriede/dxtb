@@ -69,11 +69,12 @@ from .solver import (
     _solve_map,
     _solve_scf_with_meta,
     fermi_failure_code,
-    post_solve_valid,
+    post_solve_terms,
     setup_solver_settings,
     solve_scf_problem,
 )
 from .spectral import stop_gradient, stop_gradient_tree
+from .status import SCFStatus, scf_status, spin_status
 
 if TYPE_CHECKING:
     from dxtb.config import ConfigSCF
@@ -184,8 +185,8 @@ def _solve_noniterative(inputs: SCFInputs, *, eager: bool = True) -> SCFResult:
     )
     b, dev = inputs.numbers.shape[:-1], inputs.numbers.device
     conv = torch.ones(b, dtype=torch.bool, device=dev)
+    code = fermi_failure_code(step.fermi_status, like=conv)
     if step.fermi_status is not None:
-        code = fermi_failure_code(step.fermi_status, like=conv)
         if eager:
             _check_codes(code)
         conv = conv & (code == FERMI_FAILURE_NONE)
@@ -205,6 +206,11 @@ def _solve_noniterative(inputs: SCFInputs, *, eager: bool = True) -> SCFResult:
         iterations=torch.zeros(b, dtype=torch.int64, device=dev),
         converged=conv,
         residual=inputs.integrals.hcore.new_zeros(b),
+        # Non-iterative: no outer convergence to establish.
+        status=scf_status(
+            converged=torch.ones((), dtype=torch.bool, device=dev),
+            fermi_code=code,
+        ),
     )
 
 
@@ -229,13 +235,17 @@ def solve_primal_fixed_point(
     config: ConfigSCF,
     *,
     polish_atol: float | None = None,
-) -> tuple[Charges, Tensor, Tensor, Tensor, SCFSolverSettings]:
+) -> tuple[Charges, Tensor, Tensor, Tensor, SCFSolverSettings, Tensor]:
     """Converge detached primal SCF and validate against user tolerances.
 
     When ``polish_atol`` is tighter than ``config``'s tolerances, the primal
     loop iterates toward ``polish_atol`` (for tighter fixed-point stationarity)
     but still accepts a run that reaches ``config.maxiter`` once the user's
     original tolerances are satisfied, avoiding a redundant second solve.
+
+    Returns the converged charges, iterations, convergence flag, L2
+    residual, solver settings, and the status bitmask of the primal solve
+    (see :class:`~dxtb._src.scf.status.SCFStatus`).
     """
     settings = setup_solver_settings(config, guess.dtype)
     run_settings = settings
@@ -309,30 +319,49 @@ def solve_primal_fixed_point(
         f"using mixer '{config.mixer_name}'.",
         *codes,
     )
+    status = scf_status(
+        converged=converged,
+        fermi_code=torch.where(
+            codes[0] == FERMI_FAILURE_NONE, codes[-1], codes[0]
+        ),
+        terminal_failed=primal.terminal_failed,
+    )
     return (
         primal.step.charges,
         primal.iterations,
         converged,
         primal.residual[..., 0],
         settings,
+        status,
     )
 
 
 def _validate_post_solve(
     step: SCFStep, inputs: SCFInputs, x_atol: Tensor
-) -> tuple[Tensor, Tensor, Tensor]:
+) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+    """
+    Check the final step of an implicit solve and return its energies.
+
+    Returns the electronic energy, the free energy, whether the step is
+    valid, and the status bits of the check (see
+    :class:`~dxtb._src.scf.status.SCFStatus`).
+    """
     energy = electronic_energy_from_spectral(step, inputs)
     fenergy = free_energy_from_spectral(step, inputs)
-    valid = post_solve_valid(step, energy, fenergy, inputs, x_atol=x_atol)
-    post = (
-        ()
-        if step.fermi_status is None
-        else (fermi_failure_code(step.fermi_status, like=valid),)
-    )
+    el_ok, finite = post_solve_terms(step, energy, fenergy, inputs, x_atol)
+    code = fermi_failure_code(step.fermi_status, like=el_ok)
+    valid = el_ok & (code == FERMI_FAILURE_NONE) & finite
+    post = () if step.fermi_status is None else (code,)
     _check_mask(
         valid, "Implicit SCF failed post-solve physical validation.", *post
     )
-    return energy, fenergy, valid
+    status = scf_status(
+        converged=torch.ones_like(valid),
+        fermi_code=code,
+        electron_count_ok=el_ok,
+        finite=finite,
+    )
+    return energy, fenergy, valid, status
 
 
 def _solve_implicit(
@@ -342,8 +371,8 @@ def _solve_implicit(
         raise SCFConvergenceError(
             "Implicit differentiation requires maxiter > 0."
         )
-    conv_charges, iters, p_conv, res_l2, settings = solve_primal_fixed_point(
-        guess, inputs, config
+    conv_charges, iters, p_conv, res_l2, settings, p_status = (
+        solve_primal_fixed_point(guess, inputs, config)
     )
     final_pot, step = attach_potential_root(
         conv_charges,
@@ -352,7 +381,15 @@ def _solve_implicit(
         atol=config.response_atol,
         maxiter=config.response_maxiter,
     )
-    energy, fenergy, valid = _validate_post_solve(step, inputs, settings.x_atol)
+    energy, fenergy, valid, post_status = _validate_post_solve(
+        step, inputs, settings.x_atol
+    )
+    # A Fermi failure of the primal solve takes precedence over the one of
+    # the attached step, so the status keeps at most one Fermi bit.
+    fermi = int(SCFStatus.FERMI)
+    post_status = torch.where(
+        (p_status & fermi) != 0, post_status & ~fermi, post_status
+    )
     return build_scf_result(
         step,
         final_pot,
@@ -360,6 +397,7 @@ def _solve_implicit(
         iterations=iters,
         converged=p_conv & valid,
         residual=res_l2,
+        status=p_status | post_status,
         energy=energy,
         fenergy=fenergy,
     )
@@ -430,6 +468,19 @@ def solve(
     n0, occ, nel = get_refocc(
         refocc, chrg, spin, ihelp, validate_spin=check_spin
     )
+    # The alpha and beta occupations sum to the uncorrected electron count;
+    # an explicit spin that does not fit it is corrected and reported.
+    spin_bit = (
+        None if spin is None else spin_status(nel.sum(-1, keepdim=True), spin)
+    )
+
+    def _with_spin(res: SCFResult) -> SCFResult:
+        return (
+            res
+            if spin_bit is None
+            else res.replace(status=res.status | spin_bit)
+        )
+
     inputs = setup_scf_inputs(
         numbers, integrals, n0, occ, nel, entries, ihelp, config
     )
@@ -440,12 +491,12 @@ def solve(
                 "Non-self-consistent GFN0 does not support charge-dependent "
                 f"Interaction components (received: {names})."
             )
-        return _solve_noniterative(inputs, eager=eager)
+        return _with_spin(_solve_noniterative(inputs, eager=eager))
     guess = get_guess(
         numbers, positions, chrg, ihelp, config.guess, validate=eager
     )
     if config.differentiation is SCFDifferentiation.IMPLICIT:
-        return _solve_implicit(guess, inputs, config)
+        return _with_spin(_solve_implicit(guess, inputs, config))
     if config.differentiation is not SCFDifferentiation.UNROLLED:
         raise ValueError(
             f"Unknown differentiation policy '{config.differentiation}'."
@@ -454,7 +505,9 @@ def solve(
     settings = setup_solver_settings(config, guess.dtype)
     x0, prob = _variable_problem(guess, inputs, config, primal=False)
     if not eager:
-        return solve_scf_problem(x0, prob, settings, config.converger)
+        return _with_spin(
+            solve_scf_problem(x0, prob, settings, config.converger)
+        )
 
     res, final_step, first_ff, damp = _solve_scf_with_meta(
         x0, prob, settings, config.converger
@@ -489,7 +542,7 @@ def solve(
             *final_ff,
             warn=not config.force_convergence,
         )
-    return res
+    return _with_spin(res)
 
 
 def reference_electron_count(refs: Tensor, ihelp: IndexHelper) -> Tensor:

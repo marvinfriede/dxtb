@@ -126,6 +126,7 @@ def test_result_and_nested_values_round_trip() -> None:
         "quadrupole_integrals",
         "converged",
         "residual",
+        "status",
     )
     result = _full_result()
     values = (

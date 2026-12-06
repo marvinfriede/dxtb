@@ -52,6 +52,7 @@ from .map import (
 )
 from .problem import SCFProblem, SCFVariable
 from .spectral import _scalar_true_host
+from .status import scf_status
 
 __all__ = [
     "DampingState",
@@ -653,6 +654,51 @@ def _solve_map(
     return _solver_outcome(state, maxiter=settings.maxiter)
 
 
+def post_solve_terms(
+    step: SCFStep,
+    energy: Tensor,
+    fenergy: Tensor,
+    inputs: SCFInputs,
+    x_atol: float | None = None,
+) -> tuple[Tensor, Tensor]:
+    """
+    Check electron-count conservation and finiteness after the solve.
+
+    Parameters
+    ----------
+    step : SCFStep
+        Final SCF step.
+    energy : Tensor
+        Electronic energy.
+    fenergy : Tensor
+        Electronic free energy.
+    inputs : SCFInputs
+        SCF inputs (overlap, orbital mask, number of electrons).
+    x_atol : float | None, optional
+        Absolute SCF tolerance, used as the electron-count tolerance
+        (``1e-4`` if ``None`` or zero), but at least ``100 * eps * nao``.
+        Defaults to ``None``.
+
+    Returns
+    -------
+    tuple[Tensor, Tensor]
+        Whether ``Tr(PS)`` equals the number of electrons, and whether the
+        step and the energies are finite (bool, shape: ``()``).
+    """
+    ovlp = inputs.integrals.overlap
+    pair = inputs.orbital_mask[..., :, None] & inputs.orbital_mask[..., None, :]
+    ps = torch.where(pair, step.density, 0.0) @ ovlp
+    el_cnt = torch.diagonal(ps, dim1=-2, dim2=-1).sum(-1)
+    eps_fl = 100.0 * torch.finfo(ovlp.dtype).eps * max(int(ovlp.shape[-1]), 1)
+    el_ok = (el_cnt - inputs.nel.sum(-1)).abs() < max(x_atol or 1.0e-4, eps_fl)
+    finite = (
+        _tree_is_finite(step, like=el_ok)
+        & torch.isfinite(energy).all()
+        & torch.isfinite(fenergy).all()
+    )
+    return el_ok, finite
+
+
 def post_solve_valid(
     step: SCFStep,
     energy: Tensor,
@@ -661,19 +707,8 @@ def post_solve_valid(
     x_atol: float | None = None,
 ) -> Tensor:
     """Verify electron-count conservation, Fermi status, and finiteness post-solve."""
-    ovlp = inputs.integrals.overlap
-    pair = inputs.orbital_mask[..., :, None] & inputs.orbital_mask[..., None, :]
-    ps = torch.where(pair, step.density, 0.0) @ ovlp
-    el_cnt = torch.diagonal(ps, dim1=-2, dim2=-1).sum(-1)
-    eps_fl = 100.0 * torch.finfo(ovlp.dtype).eps * max(int(ovlp.shape[-1]), 1)
-    el_ok = (el_cnt - inputs.nel.sum(-1)).abs() < max(x_atol or 1.0e-4, eps_fl)
-    return (
-        el_ok
-        & _fermi_ok(step.fermi_status, like=el_ok)
-        & _tree_is_finite(step, like=el_ok)
-        & torch.isfinite(energy).all()
-        & torch.isfinite(fenergy).all()
-    )
+    el_ok, finite = post_solve_terms(step, energy, fenergy, inputs, x_atol)
+    return el_ok & _fermi_ok(step.fermi_status, like=el_ok) & finite
 
 
 def _solve_scf_with_meta(
@@ -689,11 +724,24 @@ def _solve_scf_with_meta(
     final_step, pot = problem.finalize_step(out.step)
     energy = electronic_energy_from_spectral(final_step, problem.inputs)
     fenergy = free_energy_from_spectral(final_step, problem.inputs)
-    valid = post_solve_valid(
+    el_ok, finite = post_solve_terms(
         final_step, energy, fenergy, problem.inputs, x_atol=settings.x_atol
     )
+    final_ff = fermi_failure_code(final_step.fermi_status, like=el_ok)
+    valid = el_ok & (final_ff == FERMI_FAILURE_NONE) & finite
     conv = (
         out.converged & valid & (out.first_fermi_failure == FERMI_FAILURE_NONE)
+    )
+    status = scf_status(
+        converged=out.converged,
+        fermi_code=torch.where(
+            out.first_fermi_failure == FERMI_FAILURE_NONE,
+            final_ff,
+            out.first_fermi_failure,
+        ),
+        terminal_failed=out.terminal_failed,
+        electron_count_ok=el_ok,
+        finite=finite,
     )
     res = build_scf_result(
         final_step,
@@ -702,6 +750,7 @@ def _solve_scf_with_meta(
         iterations=out.iterations,
         converged=conv,
         residual=out.residual[0],
+        status=status,
         energy=energy,
         fenergy=fenergy,
     )

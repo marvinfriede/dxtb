@@ -213,7 +213,7 @@ def test_core_singlepoint_without_calculator_is_history_independent() -> None:
         "converged",
         "residual",
     }
-    assert not hasattr(first, "status")
+    assert first.status is not None and int(first.status) == 0
     assert isinstance(first.charges, Charges)
     assert isinstance(first.potential, Potential)
     for value in (first.charges, first.potential):

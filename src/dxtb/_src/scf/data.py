@@ -133,6 +133,9 @@ class SCFResult(Node):
     iterations: Tensor = child(keep_dtype=True)
     converged: Tensor = child(keep_dtype=True)
     residual: Tensor = child()
+    status: Tensor = child(keep_dtype=True)
+    """Failure bitmask (int64, shape: ``()``), see
+    :class:`~dxtb._src.scf.status.SCFStatus`."""
 
 
 def setup_scf_inputs(

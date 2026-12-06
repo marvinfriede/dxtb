@@ -355,6 +355,7 @@ def _run_root(
         iterations=outcome.iterations,
         converged=outcome.converged,
         residual=outcome.residual[0],
+        status=torch.zeros((), dtype=torch.int64),
     )
     root = outcome.root_x
     raw_residual = outcome.step.mapped_x - root
@@ -1123,6 +1124,7 @@ def test_jacobian_root_reference_matches_unrolled_and_finite_difference(
             iterations=torch.zeros((), dtype=torch.int64, device=state.device),
             converged=yes,
             residual=zero,
+            status=torch.zeros((), dtype=torch.int64, device=state.device),
         )
         return (finalized.energy + finalized.fenergy).sum()
 

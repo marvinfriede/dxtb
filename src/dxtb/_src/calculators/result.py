@@ -64,6 +64,9 @@ class Result:
     quadrupole_integrals: Tensor | None = None
     converged: Tensor | None = None
     residual: Tensor | None = None
+    status: Tensor | None = None
+    """SCF failure bitmask (int64, shape: ``()`` or ``(B,)``), see
+    :class:`~dxtb._src.scf.status.SCFStatus`; ``None`` without an SCF."""
 
     @classmethod
     def snapshot(
@@ -241,6 +244,7 @@ class Result:
             ("iterations", ()),
             ("converged", ()),
             ("residual", ()),
+            ("status", ()),
         )
         pad = {
             n: _pad_to([getattr(r, n) for r in results], tl) for n, tl in tails

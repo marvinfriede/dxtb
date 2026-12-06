@@ -314,7 +314,7 @@ def _solve_step_from_geom(
         polish_atol = max(
             _WIGNER_PRIMAL_X_ATOL, 50.0 * torch.finfo(guess.dtype).resolution
         )
-        conv_q, _, _, _, settings = solve_primal_fixed_point(
+        conv_q, _, _, _, settings, _ = solve_primal_fixed_point(
             guess, inputs, cfg, polish_atol=polish_atol
         )
         if attach:

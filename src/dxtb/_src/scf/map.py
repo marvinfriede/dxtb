@@ -1003,6 +1003,7 @@ def build_scf_result(
     iterations: Tensor,
     converged: Tensor,
     residual: Tensor,
+    status: Tensor,
     energy: Tensor | None = None,
     fenergy: Tensor | None = None,
 ) -> SCFResult:
@@ -1026,4 +1027,5 @@ def build_scf_result(
         iterations=iterations,
         converged=converged,
         residual=residual,
+        status=status,
     )

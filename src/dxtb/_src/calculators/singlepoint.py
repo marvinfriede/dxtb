@@ -304,6 +304,7 @@ def _singlepoint_core(
         iterations=sr.iterations,
         converged=sr.converged,
         residual=sr.residual,
+        status=sr.status,
     )
 
 
