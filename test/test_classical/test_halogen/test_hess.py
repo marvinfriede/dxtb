@@ -72,7 +72,7 @@ def test_single(dtype: torch.dtype, name: str) -> None:
     hess = hess.detach().reshape_as(ref)
 
     assert ref.shape == hess.shape
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == hess.cpu()
+    torch.testing.assert_close(hess.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.parametrize("dtype", [torch.double])
@@ -126,7 +126,9 @@ def skip_test_batch(dtype: torch.dtype, name1: str, name2) -> None:
     assert isinstance(hess, Tensor)
 
     pos.detach_()
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == hess.detach().cpu()
+    torch.testing.assert_close(
+        hess.detach().cpu(), ref.cpu(), atol=tol, rtol=tol
+    )
 
 
 def test_zero_halogen_fast_path_preserves_ad_and_vmap() -> None:

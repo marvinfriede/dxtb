@@ -77,7 +77,7 @@ def test_single(dtype: torch.dtype, name: str) -> None:
     cache = d4sc.get_cache(numbers=numbers, positions=positions)
 
     edisp = d4sc.get_energy(cache, result.charges, calc.ihelp)
-    assert pytest.approx(ref.cpu(), abs=10 * tol, rel=tol) == edisp.cpu()
+    torch.testing.assert_close(edisp.cpu(), ref.cpu(), atol=10 * tol, rtol=tol)
 
 
 @pytest.mark.filterwarnings("ignore")
@@ -131,7 +131,7 @@ def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
         ch_b = Charges(mono=result.charges.mono[b, :nao_b])
         per_sys_edisp.append(d4sc_b.get_energy(cache_b, ch_b, sys_b.ihelp))
     edisp = pack(per_sys_edisp)
-    assert pytest.approx(ref.cpu(), abs=10 * tol, rel=tol) == edisp.cpu()
+    torch.testing.assert_close(edisp.cpu(), ref.cpu(), atol=10 * tol, rtol=tol)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -158,7 +158,7 @@ def test_classical(dtype: torch.dtype, name: str) -> None:
     cache = disp.get_cache(numbers=numbers, ihelp=None)
     e = disp.get_energy(positions, cache)
 
-    assert pytest.approx(ref.cpu(), abs=tol) == e.cpu()
+    torch.testing.assert_close(e.cpu(), ref.cpu(), atol=tol, rtol=0.0)
 
 
 def test_h3_7_d4sc_casimir_polder_derivatives_and_compatibility() -> None:

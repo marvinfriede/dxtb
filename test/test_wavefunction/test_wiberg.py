@@ -50,7 +50,7 @@ def test_single(dtype: torch.dtype, name: str):
     ihelp = IndexHelper.from_numbers(numbers, GFN1_XTB)
 
     wbo = wiberg.get_bond_order(overlap, density, ihelp)
-    assert pytest.approx(ref.cpu(), rel=1e-7, abs=tol) == wbo.cpu()
+    torch.testing.assert_close(wbo.cpu(), ref.cpu(), atol=tol, rtol=1e-7)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -90,4 +90,4 @@ def test_batch(dtype: torch.dtype, name1: str, name2: str):
     ihelp = IndexHelper.from_numbers(numbers, GFN1_XTB)
 
     wbo = wiberg.get_bond_order(overlap, density, ihelp)
-    assert pytest.approx(ref.cpu(), rel=1e-7, abs=tol) == wbo.cpu()
+    torch.testing.assert_close(wbo.cpu(), ref.cpu(), atol=tol, rtol=1e-7)

@@ -84,4 +84,4 @@ def test_single(dtype: torch.dtype, name: str) -> None:
     assert isinstance(hess, Tensor)
 
     hess = hess.detach().reshape_as(ref)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == hess.cpu()
+    torch.testing.assert_close(hess.cpu(), ref.cpu(), atol=tol, rtol=tol)

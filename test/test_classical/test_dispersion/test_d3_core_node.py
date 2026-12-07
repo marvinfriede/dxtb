@@ -532,7 +532,9 @@ def test_exact_custom_d3_replacement_is_captured() -> None:
     selected = d3s[0]
     setup = system.classical_cache[selected.label]
     assert selected is replacement
-    assert setup.param["s6"].item() == pytest.approx(0.3)
+    torch.testing.assert_close(
+        setup.param["s6"].item(), 0.3, atol=1e-12, rtol=1e-6
+    )
     result = system.singlepoint(positions)
     contribution = dict(result.classical)[replacement.label]
     torch.testing.assert_close(

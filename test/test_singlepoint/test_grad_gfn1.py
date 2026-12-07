@@ -129,7 +129,7 @@ def analytical(
     gradient = result.detach()
 
     ref = load_from_npz(ref_grad, name, dtype)
-    assert pytest.approx(ref.cpu(), abs=atol, rel=rtol) == gradient.cpu()
+    torch.testing.assert_close(gradient.cpu(), ref.cpu(), atol=atol, rtol=rtol)
 
 
 @pytest.mark.grad
@@ -175,7 +175,7 @@ def test_backward(dtype: torch.dtype, name: str, differentiation: str) -> None:
 
     # tblite reference grad
     ref = load_from_npz(ref_grad, name, dtype)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=1e-4) == autograd.cpu()
+    torch.testing.assert_close(autograd.cpu(), ref.cpu(), atol=tol, rtol=1e-4)
 
 
 @pytest.mark.grad
@@ -196,7 +196,7 @@ def test_num(name: str, differentiation: str) -> None:
     gradient = num_grad(numbers, positions, charge, differentiation, dd)
 
     ref = load_from_npz(ref_grad, name, dtype)
-    assert pytest.approx(ref.cpu(), abs=1e-6, rel=1e-4) == gradient.cpu()
+    torch.testing.assert_close(gradient.cpu(), ref.cpu(), atol=1e-6, rtol=1e-4)
 
 
 def num_grad(

@@ -79,7 +79,7 @@ def test_eeq(name: str | int) -> None:
         ]
     )
 
-    assert pytest.approx(ref.cpu(), abs=1e-5) == c.cpu()
+    torch.testing.assert_close(c.cpu(), ref.cpu(), atol=1e-5, rtol=0.0)
 
 
 @pytest.mark.parametrize("name", ["sad", labels.GUESS_SAD])
@@ -87,4 +87,6 @@ def test_sad(name: str | int) -> None:
     c = guess.get_guess(numbers, positions, charge, ihelp, name=name)
     size = int(ihelp.orbitals_per_shell.sum().item())
 
-    assert pytest.approx(torch.zeros(size).cpu()) == c.cpu()
+    torch.testing.assert_close(
+        c.cpu(), torch.zeros(size).cpu(), atol=1e-12, rtol=1e-6
+    )

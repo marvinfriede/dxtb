@@ -275,7 +275,7 @@ def test_cholesky_and_p_orth_with_inactive_orbitals() -> None:
     torch.testing.assert_close(
         l_chol @ l_chol.mT, s_pad, atol=1.0e-13, rtol=1.0e-13
     )
-    assert float(l_chol[2, 2]) == pytest.approx(1.0)
+    torch.testing.assert_close(float(l_chol[2, 2]), 1.0, atol=1e-12, rtol=1e-6)
 
     a = torch.tensor(
         [

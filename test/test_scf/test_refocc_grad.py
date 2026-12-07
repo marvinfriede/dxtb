@@ -110,4 +110,6 @@ def test_refocc_gradient(
         )
     numerical = (plus - minus) / (2 * STEP)
 
-    assert pytest.approx(numerical.item(), rel=RTOL, abs=ATOL) == autograd.item()
+    torch.testing.assert_close(
+        autograd.item(), numerical.item(), atol=ATOL, rtol=RTOL
+    )

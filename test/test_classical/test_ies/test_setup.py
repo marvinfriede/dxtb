@@ -397,7 +397,9 @@ def test_exact_custom_ies_replaces_excluded_builtin_and_mutation_is_rejected() -
     setup = system.classical_cache["IES"]
     assert type(setup) is IESSetup
     assert isinstance(setup.cutoff, float)
-    assert setup.cutoff == pytest.approx(float(custom.cutoff))
+    torch.testing.assert_close(
+        setup.cutoff, float(custom.cutoff), atol=1e-12, rtol=1e-6
+    )
     energy = _energy(system, positions)
     assert not torch.isclose(
         energy,

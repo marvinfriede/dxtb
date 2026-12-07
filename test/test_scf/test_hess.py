@@ -89,11 +89,13 @@ def single(dtype: torch.dtype, name: str, gfn: str) -> None:
     numref = numref.reshape_as(ref)
 
     assert ref.shape == numref.shape == hess.shape
-    assert pytest.approx(numref.cpu(), abs=1e-6, rel=1e-6) == hess.cpu()
+    torch.testing.assert_close(hess.cpu(), numref.cpu(), atol=1e-6, rtol=1e-6)
 
     if gfn == "gfn1":
-        assert pytest.approx(ref.cpu(), abs=1e-6, rel=1e-6) == numref.cpu()
-        assert pytest.approx(ref.cpu(), abs=atol, rel=rtol) == hess.cpu()
+        torch.testing.assert_close(
+            numref.cpu(), ref.cpu(), atol=1e-6, rtol=1e-6
+        )
+        torch.testing.assert_close(hess.cpu(), ref.cpu(), atol=atol, rtol=rtol)
 
 
 @pytest.mark.parametrize("name", sample_list)

@@ -34,7 +34,7 @@ from ..utils import overlap_1d
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
 def test_ortho_1s_2s(dtype: torch.dtype):
     """Test orthogonality of GFN1-xTB's H1s and H2s orbitals"""
-    tols = {"abs": 1e-6, "rel": 1e-6, "nan_ok": False}
+    tols = {"atol": 1e-6, "rtol": 1e-6}
     dd: DD = {"dtype": dtype, "device": DEVICE}
 
     # azimuthal quantum number of s-orbital
@@ -62,13 +62,13 @@ def test_ortho_1s_2s(dtype: torch.dtype):
     # normalised self-overlap
     ref = torch.tensor(1, **dd)
     s = overlap_1d((l, l), (alphaj, alphaj), (coeffj, coeffj), vec)
-    assert pytest.approx(ref.cpu(), **tols) == s.sum().cpu()
+    torch.testing.assert_close(s.sum().cpu(), ref.cpu(), **tols)
     s2 = gaussian_integral(*(alphaj, alphaj), *(coeffj, coeffj))
-    assert pytest.approx(ref.cpu(), **tols) == s2.cpu()
+    torch.testing.assert_close(s2.cpu(), ref.cpu(), **tols)
 
     # orthogonal overlap
     ref = torch.tensor(0, **dd)
     s = overlap_1d((l, l), (alphai, alphaj_new), (coeffi, coeffj_new), vec)
     s2 = gaussian_integral(*(alphai, alphaj_new), *(coeffi, coeffj_new))
-    assert pytest.approx(ref.cpu(), **tols) == s.sum().cpu()
-    assert pytest.approx(ref.cpu(), **tols) == s2.cpu()
+    torch.testing.assert_close(s.sum().cpu(), ref.cpu(), **tols)
+    torch.testing.assert_close(s2.cpu(), ref.cpu(), **tols)

@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import pytest
 import torch
-from tad_mctc.convert import tensor_to_numpy
 from tad_mctc.typing import DD, Tensor
 from tad_mctc.units import VAA2AU
 
@@ -76,14 +75,12 @@ def execute(
 
     field_vector.requires_grad_(True)
 
-    dipder = tensor_to_numpy(
-        calc.dipole_deriv(
-            positions.detach().clone().requires_grad_(True),
-            charge,
-            field=field_vector,
-        )
-    )
-    assert pytest.approx(num.cpu(), abs=atol, rel=rtol) == dipder
+    dipder = calc.dipole_deriv(
+        positions.detach().clone().requires_grad_(True),
+        charge,
+        field=field_vector,
+    ).detach()
+    torch.testing.assert_close(dipder.cpu(), num.cpu(), atol=atol, rtol=rtol)
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")

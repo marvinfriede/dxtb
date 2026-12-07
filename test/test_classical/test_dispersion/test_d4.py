@@ -102,7 +102,7 @@ def test_batch(dtype: torch.dtype) -> None:
 
     edisp = disp.get_energy(positions, cache)
     assert edisp.dtype == dtype
-    assert pytest.approx(edisp.cpu()) == energy.cpu()
+    torch.testing.assert_close(energy.cpu(), edisp.cpu(), atol=1e-12, rtol=1e-6)
 
 
 @pytest.mark.grad

@@ -93,8 +93,8 @@ def single(
         positions, field=field, field_grad=field_grad
     ).detach()
 
-    assert (
-        pytest.approx(ref[DIAG].cpu(), abs=atol, rel=rtol) == quad[DIAG].cpu()
+    torch.testing.assert_close(
+        quad[DIAG].cpu(), ref[DIAG].cpu(), atol=atol, rtol=rtol
     )
 
 
@@ -138,8 +138,8 @@ def autograd_or_numerical(
             positions, field=field, field_grad=field_grad, step_size=1e-4
         )
 
-    assert (
-        pytest.approx(ref[DIAG].cpu(), abs=atol, rel=1e-4) == quad[DIAG].cpu()
+    torch.testing.assert_close(
+        quad[DIAG].cpu(), ref[DIAG].cpu(), atol=atol, rtol=1e-4
     )
 
 
@@ -187,9 +187,8 @@ def batched(
         positions, field=field, field_grad=field_grad
     ).detach()
 
-    assert (
-        pytest.approx(ref[:, DIAG].cpu(), abs=atol, rel=rtol)
-        == quad[:, DIAG].cpu()
+    torch.testing.assert_close(
+        quad[:, DIAG].cpu(), ref[:, DIAG].cpu(), atol=atol, rtol=rtol
     )
 
 

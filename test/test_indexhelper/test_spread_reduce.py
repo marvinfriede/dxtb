@@ -157,7 +157,7 @@ def test_single(dtype: torch.dtype):
     )
 
     q = ihelp.reduce_shell_to_atom(qsh)
-    assert pytest.approx(qat.cpu(), abs=1.0e-4) == q.cpu()
+    torch.testing.assert_close(q.cpu(), qat.cpu(), atol=1.0e-4, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
@@ -366,7 +366,7 @@ def test_batch(dtype: torch.dtype):
     )
 
     q = ihelp.reduce_shell_to_atom(qsh)
-    assert pytest.approx(qat.cpu(), abs=1.0e-4) == q.cpu()
+    torch.testing.assert_close(q.cpu(), qat.cpu(), atol=1.0e-4, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -516,7 +516,7 @@ def test_batch2(dtype: torch.dtype):
     )
 
     q = ihelp.reduce_shell_to_atom(qsh)
-    assert pytest.approx(qat.cpu(), abs=1.0e-4) == q.cpu()
+    torch.testing.assert_close(q.cpu(), qat.cpu(), atol=1.0e-4, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -637,4 +637,4 @@ def test_batch_2dim(dtype: torch.dtype) -> None:
     s = pack([s_h2, s_lih])
 
     s_atom = ihelp.reduce_orbital_to_atom(s, dim=(-2, -1))
-    assert pytest.approx(ref.cpu()) == s_atom.cpu()
+    torch.testing.assert_close(s_atom.cpu(), ref.cpu(), atol=1e-12, rtol=1e-6)

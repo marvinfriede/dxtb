@@ -372,7 +372,13 @@ def test_element(number: int) -> None:
     )
     calc = Calculator(numbers, GFN1_XTB, opts=options, **dd)
     results = calc.singlepoint(positions, charges)
-    assert pytest.approx(r.cpu(), abs=tol) == results.scf.sum(-1).cpu()
+    torch.testing.assert_close(
+        results.scf.sum(-1).cpu(),
+        r.cpu(),
+        atol=tol,
+        rtol=0.0,
+        check_dtype=False,
+    )
 
 
 @pytest.mark.filterwarnings("ignore")
@@ -401,7 +407,13 @@ def test_element_cation(number: int) -> None:
 
     # no (valence) electrons: [1, 3, 11, 19, 37, 55]
     results = calc.singlepoint(positions, charges, spin=spin)
-    assert pytest.approx(r.cpu(), abs=tol) == results.scf.sum(-1).cpu()
+    torch.testing.assert_close(
+        results.scf.sum(-1).cpu(),
+        r.cpu(),
+        atol=tol,
+        rtol=0.0,
+        check_dtype=False,
+    )
 
 
 @pytest.mark.filterwarnings("ignore")
@@ -433,7 +445,13 @@ def test_element_anion(number: int) -> None:
     calc = Calculator(numbers, GFN1_XTB, opts=options, **dd)
     results = calc.singlepoint(positions, charges, spin=spin)
 
-    assert pytest.approx(r.cpu(), abs=tol) == results.scf.sum(-1).cpu()
+    torch.testing.assert_close(
+        results.scf.sum(-1).cpu(),
+        r.cpu(),
+        atol=tol,
+        rtol=0.0,
+        check_dtype=False,
+    )
 
 
 @pytest.mark.filterwarnings("ignore")
@@ -490,4 +508,6 @@ def test_element_batch(dtype: torch.dtype, number: int, mol: str) -> None:
     calc = Calculator(numbers, GFN1_XTB, opts=opts, **dd)
     results = calc.singlepoint(positions, charges, spin=spin)
 
-    assert pytest.approx(refs.cpu(), abs=tol) == results.scf.sum(-1).cpu()
+    torch.testing.assert_close(
+        results.scf.sum(-1).cpu(), refs.cpu(), atol=tol, rtol=0.0
+    )

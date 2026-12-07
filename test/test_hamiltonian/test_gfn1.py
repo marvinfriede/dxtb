@@ -69,8 +69,8 @@ def run(
     s = calc_overlap(numbers, positions, par, dd)
 
     h = h0.hcore(positions, s)
-    assert pytest.approx(h.cpu(), abs=tol) == h.mT.cpu()
-    assert pytest.approx(h.cpu(), abs=tol) == ref.cpu()
+    torch.testing.assert_close(h.mT.cpu(), h.cpu(), atol=tol, rtol=0.0)
+    torch.testing.assert_close(ref.cpu(), h.cpu(), atol=tol, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float])
@@ -208,5 +208,5 @@ def test_no_cn(dtype: torch.dtype) -> None:
     s = calc_overlap(numbers, positions, par, dd)
 
     h = h0.hcore(positions, s)
-    assert pytest.approx(h.cpu(), abs=tol) == h.mT.cpu()
-    assert pytest.approx(h.cpu(), abs=tol) == ref.cpu()
+    torch.testing.assert_close(h.mT.cpu(), h.cpu(), atol=tol, rtol=0.0)
+    torch.testing.assert_close(ref.cpu(), h.cpu(), atol=tol, rtol=0.0)

@@ -114,7 +114,9 @@ def test_one_center_closed_form() -> None:
             ref = 0.0
             if n % 2 == 0:
                 ref = math.prod(range(n - 1, 0, -2)) / (2.0 * p) ** (n / 2)
-            assert table[i, j].item() == pytest.approx(ref, abs=1e-14)
+            torch.testing.assert_close(
+                table[i, j].item(), ref, atol=1e-14, rtol=0.0
+            )
 
 
 @pytest.mark.parametrize("algorithm", ALGORITHMS)
@@ -158,7 +160,9 @@ def test_extreme_exponents_against_arbitrary_precision(algorithm: str) -> None:
     )
     for k in range(3):
         ref = s * (mp.mpf(a) * mp.mpf(ra[k]) + mp.mpf(b) * mp.mpf(rb[k])) / p
-        assert out[k].item() == pytest.approx(float(ref), rel=1e-12)
+        torch.testing.assert_close(
+            out[k].item(), float(ref), atol=1e-12, rtol=1e-12
+        )
 
 
 @pytest.mark.grad

@@ -63,7 +63,7 @@ def single(dtype: torch.dtype, name: str, gfn: str) -> None:
 
     result = calc.singlepoint(positions, charges)
     res = result.scf.sum(-1)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == res.cpu()
+    torch.testing.assert_close(res.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -117,7 +117,7 @@ def single_medium(
 
     result = calc.singlepoint(positions, charges)
     res = result.scf.sum(-1)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == res.cpu()
+    torch.testing.assert_close(res.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 _MEDIUM = ["PbH4-BiH3", "C6H5I-CH3SH", "MB16_43_01", "LYS_xao"]
@@ -209,7 +209,7 @@ def single_difficult(
 
     result = calc.singlepoint(positions, charges)
     res = result.scf.sum(-1)
-    assert pytest.approx(ref.cpu(), abs=tol) == res.cpu()
+    torch.testing.assert_close(res.cpu(), ref.cpu(), atol=tol, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -277,7 +277,7 @@ def single_large(dtype: torch.dtype, name: str, gfn: str) -> None:
 
     result = calc.singlepoint(positions, charges)
     res = result.scf.sum(-1)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == res.cpu()
+    torch.testing.assert_close(res.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.large
@@ -336,7 +336,7 @@ def batch(dtype: torch.dtype, name1: str, name2: str, gfn: str) -> None:
 
     result = calc.singlepoint(positions, charges)
     res = result.scf.sum(-1)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == res.cpu()
+    torch.testing.assert_close(res.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -400,7 +400,7 @@ def batch_three(
 
     result = calc.singlepoint(positions, charges)
     res = result.scf.sum(-1)
-    assert pytest.approx(ref.cpu(), abs=tol) == res.cpu()
+    torch.testing.assert_close(res.cpu(), ref.cpu(), atol=tol, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float])
@@ -467,4 +467,6 @@ def test_batch_special(dtype: torch.dtype, converger: str) -> None:
     )
 
     result = calc.singlepoint(positions, chrg)
-    assert pytest.approx(ref.cpu(), abs=tol) == result.scf.sum(-1).cpu()
+    torch.testing.assert_close(
+        result.scf.sum(-1).cpu(), ref.cpu(), atol=tol, rtol=0.0
+    )

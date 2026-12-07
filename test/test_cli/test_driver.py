@@ -46,7 +46,7 @@ def test_driver(dtype: torch.dtype) -> None:
     assert result is not None
 
     energy = result.energy.sum(-1).detach()
-    assert pytest.approx(ref.cpu()) == energy.cpu()
+    torch.testing.assert_close(energy.cpu(), ref.cpu(), atol=1e-12, rtol=1e-6)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -59,7 +59,7 @@ def test_empty(dtype: torch.dtype) -> None:
     assert result is not None
 
     energy = result.energy.sum(-1).detach()
-    assert pytest.approx(0.0) == energy.cpu()
+    torch.testing.assert_close(energy.item(), 0.0, atol=1e-12, rtol=1e-6)
 
 
 # TODO: "Exclude all" and "grad" do not work together! Fix this!
@@ -78,7 +78,7 @@ def test_empty_grad(dtype: torch.dtype) -> None:
     energy = result.energy.sum(-1).detach()
 
     timer.enable()
-    assert pytest.approx(0.0) == energy.cpu()
+    torch.testing.assert_close(energy.item(), 0.0, atol=1e-12, rtol=1e-6)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -91,7 +91,9 @@ def test_empty_interactions(dtype: torch.dtype) -> None:
     assert result is not None
 
     energy = result.energy.sum(-1).detach()
-    assert pytest.approx(-1.036271443341644) == energy.cpu()
+    torch.testing.assert_close(
+        energy.item(), -1.036271443341644, atol=1e-12, rtol=1e-6
+    )
 
 
 def test_fail() -> None:

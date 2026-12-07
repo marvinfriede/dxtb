@@ -111,7 +111,7 @@ def run_grad_backwards(
     pos.detach_()
     pos.grad.data.zero_()
 
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == gradient.cpu()
+    torch.testing.assert_close(gradient.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.grad
@@ -145,7 +145,7 @@ def run_grad_autograd(name: str, dtype: torch.dtype):
     # Values obtained with dxtb using full gradient tracking
     ref_full = load_from_npz(ref_grad, f"{name}_full", dtype)
 
-    assert pytest.approx(ref_full, abs=tol, rel=1e-5) == ref
+    torch.testing.assert_close(ref, ref_full, atol=tol, rtol=1e-5)
 
     options = dict(opts, **{"x_atol": tol})
     calc = Calculator(
@@ -157,8 +157,10 @@ def run_grad_autograd(name: str, dtype: torch.dtype):
 
     (gradient,) = torch.autograd.grad(energy, pos)
 
-    assert pytest.approx(gradient.cpu(), abs=tol, rel=1e-5) == ref.cpu()
-    assert pytest.approx(gradient.cpu(), abs=tol, rel=1e-5) == ref_full.cpu()
+    torch.testing.assert_close(ref.cpu(), gradient.cpu(), atol=tol, rtol=1e-5)
+    torch.testing.assert_close(
+        ref_full.cpu(), gradient.cpu(), atol=tol, rtol=1e-5
+    )
 
 
 # FIXME: fails for LYS_xao_dist
@@ -183,7 +185,7 @@ def test_grad_large(name: str, dtype: torch.dtype):
     # Values obtained with dxtb using full gradient tracking
     ref_full = load_from_npz(ref_grad, f"{name}_full", dtype)
 
-    assert pytest.approx(ref_full.cpu(), abs=tol, rel=1e-5) == ref.cpu()
+    torch.testing.assert_close(ref.cpu(), ref_full.cpu(), atol=tol, rtol=1e-5)
 
     # variable to be differentiated
     pos = positions.clone().requires_grad_(True)
@@ -198,8 +200,10 @@ def test_grad_large(name: str, dtype: torch.dtype):
 
     (gradient,) = torch.autograd.grad(energy, pos)
 
-    assert pytest.approx(gradient.cpu(), abs=tol, rel=1e-5) == ref.cpu()
-    assert pytest.approx(gradient.cpu(), abs=tol, rel=1e-5) == ref_full.cpu()
+    torch.testing.assert_close(ref.cpu(), gradient.cpu(), atol=tol, rtol=1e-5)
+    torch.testing.assert_close(
+        ref_full.cpu(), gradient.cpu(), atol=tol, rtol=1e-5
+    )
 
 
 @pytest.mark.grad
@@ -241,11 +245,15 @@ def run_param_grad_energy(name: str, dtype: torch.dtype = torch.float):
     )
 
     ref_se = load_from_npz(ref_grad_param, f"{name}_egrad_selfenergy", dtype)
-    assert pytest.approx(pgrad[0].cpu(), abs=tol) == ref_se.cpu()
+    torch.testing.assert_close(ref_se.cpu(), pgrad[0].cpu(), atol=tol, rtol=0.0)
     ref_kcn = load_from_npz(ref_grad_param, f"{name}_egrad_kcn", dtype)
-    assert pytest.approx(pgrad[1].cpu(), abs=tol) == ref_kcn.cpu()
+    torch.testing.assert_close(
+        ref_kcn.cpu(), pgrad[1].cpu(), atol=tol, rtol=0.0
+    )
     ref_shpoly = load_from_npz(ref_grad_param, f"{name}_egrad_shpoly", dtype)
-    assert pytest.approx(pgrad[2].cpu(), abs=tol) == ref_shpoly.cpu()
+    torch.testing.assert_close(
+        ref_shpoly.cpu(), pgrad[2].cpu(), atol=tol, rtol=0.0
+    )
 
 
 # FIXME!
@@ -291,8 +299,12 @@ def skip_test_param_grad_force(name: str, dtype: torch.dtype = torch.float):
     )
 
     ref_se = load_from_npz(ref_grad_param, f"{name}_ggrad_selfenergy", dtype)
-    assert pytest.approx(pgrad[0].cpu(), abs=tol) == ref_se.cpu()
+    torch.testing.assert_close(ref_se.cpu(), pgrad[0].cpu(), atol=tol, rtol=0.0)
     ref_kcn = load_from_npz(ref_grad_param, f"{name}_ggrad_kcn", dtype)
-    assert pytest.approx(pgrad[1].cpu(), abs=tol) == ref_kcn.cpu()
+    torch.testing.assert_close(
+        ref_kcn.cpu(), pgrad[1].cpu(), atol=tol, rtol=0.0
+    )
     ref_shpoly = load_from_npz(ref_grad_param, f"{name}_ggrad_shpoly", dtype)
-    assert pytest.approx(pgrad[2].cpu(), abs=tol) == ref_shpoly.cpu()
+    torch.testing.assert_close(
+        ref_shpoly.cpu(), pgrad[2].cpu(), atol=tol, rtol=0.0
+    )

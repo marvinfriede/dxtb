@@ -78,7 +78,7 @@ def single(dtype: torch.dtype, name: str) -> None:
     energy = srb.get_energy(positions, cache).sum(-1)
 
     assert energy.dtype == dtype
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == energy.cpu()
+    torch.testing.assert_close(energy.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -119,7 +119,7 @@ def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
     energy = atomwise.sum(-1)
 
     assert energy.dtype == dtype
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == energy.cpu()
+    torch.testing.assert_close(energy.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
     nat1 = sample1["numbers"].numel()
     assert torch.count_nonzero(atomwise[0, nat1:]) == 0

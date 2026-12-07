@@ -66,7 +66,7 @@ def single(name: str, dtype: torch.dtype) -> None:
     energy = result.cenergies["DispersionD4"].sum(-1)
 
     assert energy.dtype == dtype
-    assert pytest.approx(ref.cpu(), abs=tol) == energy.cpu()
+    torch.testing.assert_close(energy.cpu(), ref.cpu(), atol=tol, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -108,7 +108,7 @@ def batch(name1: str, name2: str, dtype: torch.dtype) -> None:
     energy = atomwise.sum(-1)
 
     assert energy.dtype == dtype
-    assert pytest.approx(ref.cpu(), abs=tol) == energy.cpu()
+    torch.testing.assert_close(energy.cpu(), ref.cpu(), atol=tol, rtol=0.0)
     assert torch.count_nonzero(atomwise[0, sample1["numbers"].numel() :]) == 0
 
 

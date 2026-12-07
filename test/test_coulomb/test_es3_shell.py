@@ -55,7 +55,9 @@ def test_qsh_single(dtype: torch.dtype, name: str) -> None:
 
     cache = es.get_cache(numbers=numbers, ihelp=ihelp)
     e = es.get_monopole_shell_energy(cache, qsh)
-    assert pytest.approx(ref.cpu()) == e.sum(-1).cpu()
+    torch.testing.assert_close(
+        e.sum(-1).cpu(), ref.cpu(), atol=1e-12, rtol=1e-6
+    )
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -91,7 +93,9 @@ def test_qsh_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
 
     cache = es.get_cache(numbers=numbers, ihelp=ihelp)
     e = es.get_monopole_shell_energy(cache, qsh)
-    assert pytest.approx(ref.cpu()) == e.sum(-1).cpu()
+    torch.testing.assert_close(
+        e.sum(-1).cpu(), ref.cpu(), atol=1e-12, rtol=1e-6
+    )
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -114,7 +118,9 @@ def test_qat_single(dtype: torch.dtype, name: str) -> None:
 
     cache = es.get_cache(numbers=numbers, ihelp=ihelp)
     e = es.get_monopole_atom_energy(cache, qat)
-    assert pytest.approx(ref.cpu()) == e.sum(-1).cpu()
+    torch.testing.assert_close(
+        e.sum(-1).cpu(), ref.cpu(), atol=1e-12, rtol=1e-6
+    )
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -153,7 +159,9 @@ def test_qat_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
 
     cache = es.get_cache(numbers=numbers, ihelp=ihelp)
     e = es.get_monopole_atom_energy(cache, qat)
-    assert pytest.approx(ref.cpu()) == e.sum(-1).cpu()
+    torch.testing.assert_close(
+        e.sum(-1).cpu(), ref.cpu(), atol=1e-12, rtol=1e-6
+    )
 
 
 @pytest.mark.grad

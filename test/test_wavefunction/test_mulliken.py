@@ -53,7 +53,9 @@ def test_single_number_electrons(dtype: torch.dtype, name: str):
     ihelp = IndexHelper.from_numbers(numbers, GFN1_XTB)
 
     pop = mulliken.get_atomic_populations(overlap, density, ihelp)
-    assert pytest.approx(ref.cpu(), rel=1e-7, abs=tol) == pop.sum(-1).cpu()
+    torch.testing.assert_close(
+        pop.sum(-1).cpu(), ref.cpu(), atol=tol, rtol=1e-7
+    )
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -93,7 +95,9 @@ def test_batch_number_electrons(dtype: torch.dtype, name1: str, name2: str):
     ihelp = IndexHelper.from_numbers(numbers, GFN1_XTB)
 
     pop = mulliken.get_atomic_populations(overlap, density, ihelp)
-    assert pytest.approx(ref.cpu(), rel=1e-7, abs=tol) == pop.sum(-1).cpu()
+    torch.testing.assert_close(
+        pop.sum(-1).cpu(), ref.cpu(), atol=tol, rtol=1e-7
+    )
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -110,7 +114,7 @@ def test_single_pop_shell(dtype: torch.dtype, name: str):
     ihelp = IndexHelper.from_numbers(numbers, GFN1_XTB)
     pop = mulliken.get_shell_populations(overlap, density, ihelp)
 
-    assert pytest.approx(ref.cpu(), abs=1e-5) == pop.cpu()
+    torch.testing.assert_close(pop.cpu(), ref.cpu(), atol=1e-5, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -149,7 +153,7 @@ def test_batch_pop_shell(dtype: torch.dtype, name1: str, name2: str):
     ihelp = IndexHelper.from_numbers(numbers, GFN1_XTB)
     pop = mulliken.get_shell_populations(overlap, density, ihelp)
 
-    assert pytest.approx(ref.cpu(), abs=1e-5) == pop.cpu()
+    torch.testing.assert_close(pop.cpu(), ref.cpu(), atol=1e-5, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -170,7 +174,7 @@ def test_single_charges(dtype: torch.dtype, name: str):
     n0 = ihelp.reduce_orbital_to_atom(get_orbital_refocc(refocc, ihelp))
 
     pop = mulliken.get_mulliken_atomic_charges(overlap, density, ihelp, n0)
-    assert pytest.approx(ref.cpu(), abs=tol) == pop.cpu()
+    torch.testing.assert_close(pop.cpu(), ref.cpu(), atol=tol, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -213,7 +217,7 @@ def test_batch_charges(dtype: torch.dtype, name1: str, name2: str):
     n0 = ihelp.reduce_orbital_to_atom(get_orbital_refocc(refocc, ihelp))
 
     pop = mulliken.get_mulliken_atomic_charges(overlap, density, ihelp, n0)
-    assert pytest.approx(ref.cpu(), abs=tol) == pop.cpu()
+    torch.testing.assert_close(pop.cpu(), ref.cpu(), atol=tol, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -234,7 +238,7 @@ def test_single_charges_shell(dtype: torch.dtype, name: str):
     n0 = ihelp.reduce_orbital_to_shell(get_orbital_refocc(refocc, ihelp))
 
     pop = mulliken.get_mulliken_shell_charges(overlap, density, ihelp, n0)
-    assert pytest.approx(ref.cpu(), abs=tol) == pop.cpu()
+    torch.testing.assert_close(pop.cpu(), ref.cpu(), atol=tol, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -277,4 +281,4 @@ def test_batch_charges_shell(dtype: torch.dtype, name1: str, name2: str):
     n0 = ihelp.reduce_orbital_to_shell(get_orbital_refocc(refocc, ihelp))
 
     pop = mulliken.get_mulliken_shell_charges(overlap, density, ihelp, n0)
-    assert pytest.approx(ref.cpu(), abs=tol) == pop.cpu()
+    torch.testing.assert_close(pop.cpu(), ref.cpu(), atol=tol, rtol=0.0)

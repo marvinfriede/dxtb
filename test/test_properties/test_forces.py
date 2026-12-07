@@ -122,18 +122,18 @@ def execute(
     pos = positions.clone().detach().requires_grad_(True)
     forces1 = tensor_to_numpy(calc.forces(pos, charge))
     assert pos.grad is None
-    assert pytest.approx(numforces, abs=atol, rel=rtol) == forces1
+    torch.testing.assert_close(forces1, numforces, atol=atol, rtol=rtol)
 
     pos2 = positions.clone().detach().requires_grad_(True)
     forces2 = tensor_to_numpy(calc.get_forces(pos2, charge))
     assert pos2.grad is None
-    assert pytest.approx(numforces, abs=atol, rel=rtol) == forces2
-    assert pytest.approx(forces1, abs=atol, rel=rtol) == forces2
+    torch.testing.assert_close(forces2, numforces, atol=atol, rtol=rtol)
+    torch.testing.assert_close(forces2, forces1, atol=atol, rtol=rtol)
 
     if numbers.ndim == 1:
         pos3 = positions.clone().detach()
         forces3 = tensor_to_numpy(calc.system.forces(pos3, charge))
-        assert pytest.approx(forces1, abs=atol, rel=rtol) == forces3
+        torch.testing.assert_close(forces3, forces1, atol=atol, rtol=rtol)
 
 
 @pytest.mark.parametrize("dtype", [torch.double])

@@ -84,7 +84,7 @@ def execute(
     pol = tensor_to_numpy(
         calc.hyperpolarizability(positions, charge, field=field_vector)
     )
-    assert pytest.approx(num, abs=atol, rel=rtol) == pol
+    torch.testing.assert_close(pol, num, atol=atol, rtol=rtol)
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")

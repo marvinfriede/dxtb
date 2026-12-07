@@ -316,8 +316,8 @@ def test_d3_fortran_regression(
     e_atoms = dftd3(mol, param, damping=damping_obj)
     e_disp = dftd(mol, param, model="d3", damping=damping_obj)
     assert torch.allclose(e_atoms, e_disp, atol=1e-14, rtol=1e-14)
-    assert pytest.approx(ref_energy, rel=1e-11, abs=1e-12) == float(
-        e_atoms.sum()
+    torch.testing.assert_close(
+        float(e_atoms.sum()), ref_energy, atol=1e-12, rtol=1e-11
     )
 
 
@@ -325,8 +325,8 @@ def test_actinides_d3_fortran_regression() -> None:
     mol = _actinides_d3()
     param = {"s6": 1.0, "s8": 0.7875, "a1": 0.4289, "a2": 4.4407}
     e_atoms = dftd3(mol, param)
-    assert pytest.approx(-1.4131143363689097e-1, rel=1e-11, abs=1e-12) == float(
-        e_atoms.sum()
+    torch.testing.assert_close(
+        float(e_atoms.sum()), -1.4131143363689097e-1, atol=1e-12, rtol=1e-11
     )
 
 
@@ -338,9 +338,9 @@ def test_d3s_metals_fortran_regression() -> None:
     e_bj = dftd3s(mol, param_bj)
     e_bj_dispatch = dftd(mol, param_bj, model="d3s")
     assert torch.allclose(e_bj, e_bj_dispatch, atol=1e-14, rtol=1e-14)
-    assert pytest.approx(
-        -9.1416161240587700e-2, rel=1e-9, abs=1e-9
-    ) == float(e_bj.sum())
+    torch.testing.assert_close(
+        float(e_bj.sum()), -9.1416161240587700e-2, atol=1e-9, rtol=1e-9
+    )
 
     # BLYP-D3S(0)
     param_zero = {
@@ -352,9 +352,9 @@ def test_d3s_metals_fortran_regression() -> None:
         "damping": "zero",
     }
     e_zero = dftd3s(mol, param_zero)
-    assert pytest.approx(
-        -8.1471285735904840e-2, rel=1e-9, abs=1e-9
-    ) == float(e_zero.sum())
+    torch.testing.assert_close(
+        float(e_zero.sum()), -8.1471285735904840e-2, atol=1e-9, rtol=1e-9
+    )
 
 
 def test_actinides_d3s_fortran_regression() -> None:
@@ -363,9 +363,9 @@ def test_actinides_d3s_fortran_regression() -> None:
     # BLYP-D3S(BJ)
     param_bj = {"s6": 1.0, "s8": 2.6996, "a1": 0.4298, "a2": 4.2359}
     e_bj = dftd3s(mol, param_bj)
-    assert pytest.approx(
-        -9.3937017995884e-2, rel=1e-9, abs=1e-9
-    ) == float(e_bj.sum())
+    torch.testing.assert_close(
+        float(e_bj.sum()), -9.3937017995884e-2, atol=1e-9, rtol=1e-9
+    )
 
     # BLYP-D3S(0)
     param_zero = {
@@ -377,9 +377,9 @@ def test_actinides_d3s_fortran_regression() -> None:
         "damping": "zero",
     }
     e_zero = dftd3s(mol, param_zero)
-    assert pytest.approx(
-        -4.5984628022162e-2, rel=1e-9, abs=1e-9
-    ) == float(e_zero.sum())
+    torch.testing.assert_close(
+        float(e_zero.sum()), -4.5984628022162e-2, atol=1e-9, rtol=1e-9
+    )
 
 
 def test_d3s_default_wf_matches_d3() -> None:

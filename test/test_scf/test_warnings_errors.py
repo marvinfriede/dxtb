@@ -62,7 +62,9 @@ def test_scf_full_unconverged_warning(dtype: torch.dtype) -> None:
     calc = Calculator(numbers, GFN1_XTB, opts=opts, **dd)
 
     energy = calc.get_energy(positions).sum(-1)
-    assert pytest.approx(-0.8806441129803488) == energy.cpu()
+    torch.testing.assert_close(
+        energy.item(), -0.8806441129803488, atol=1e-12, rtol=1e-6
+    )
 
     # warnings
 

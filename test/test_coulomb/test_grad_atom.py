@@ -64,22 +64,24 @@ def test_single(dtype: torch.dtype, name: str) -> None:
 
     # numerical
     num_grad = calc_numerical_gradient(numbers, positions, ihelp, charges)
-    assert pytest.approx(ref.cpu(), abs=tol) == num_grad.cpu()
+    torch.testing.assert_close(
+        num_grad.cpu(), ref.cpu(), atol=tol, rtol=0.0, check_dtype=False
+    )
 
     # automatic (matrix)
     pos = positions.clone().requires_grad_(True)
     mat = es.get_atom_coulomb_matrix(numbers, pos, ihelp)
     energy = 0.5 * mat * charges.unsqueeze(-1) * charges.unsqueeze(-2)
     (agrad,) = torch.autograd.grad(energy.sum(), pos)
-    assert pytest.approx(ref.cpu(), abs=tol) == agrad.cpu()
+    torch.testing.assert_close(agrad.cpu(), ref.cpu(), atol=tol, rtol=0.0)
 
     # automatic (energy via cache)
     cache = es.get_cache(numbers=numbers, positions=pos, ihelp=ihelp)
     (egrad,) = torch.autograd.grad(
         es.get_monopole_atom_energy(cache, charges).sum(), pos
     )
-    assert pytest.approx(ref.cpu(), abs=tol) == egrad.cpu()
-    assert pytest.approx(egrad.cpu(), abs=tol) == agrad.cpu()
+    torch.testing.assert_close(egrad.cpu(), ref.cpu(), atol=tol, rtol=0.0)
+    torch.testing.assert_close(agrad.cpu(), egrad.cpu(), atol=tol, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -132,15 +134,15 @@ def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
     mat = es.get_atom_coulomb_matrix(numbers, pos, ihelp)
     energy = 0.5 * mat * charges.unsqueeze(-1) * charges.unsqueeze(-2)
     (agrad,) = torch.autograd.grad(energy.sum(), pos)
-    assert pytest.approx(ref.cpu(), abs=tol) == agrad.cpu()
+    torch.testing.assert_close(agrad.cpu(), ref.cpu(), atol=tol, rtol=0.0)
 
     # automatic (energy via cache)
     cache = es.get_cache(numbers=numbers, positions=pos, ihelp=ihelp)
     (egrad,) = torch.autograd.grad(
         es.get_monopole_atom_energy(cache, charges).sum(), pos
     )
-    assert pytest.approx(ref.cpu(), abs=tol) == egrad.cpu()
-    assert pytest.approx(egrad.cpu(), abs=tol) == agrad.cpu()
+    torch.testing.assert_close(egrad.cpu(), ref.cpu(), atol=tol, rtol=0.0)
+    torch.testing.assert_close(agrad.cpu(), egrad.cpu(), atol=tol, rtol=0.0)
 
 
 def calc_numerical_gradient(

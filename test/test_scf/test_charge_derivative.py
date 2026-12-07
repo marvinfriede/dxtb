@@ -126,13 +126,13 @@ def test_gradient_fd(
 ) -> None:
     """dE/dQ at finite temperature matches central differences."""
     grad, fd = _grad_and_fd(name, etemp, differentiation, "eeq", q0)
-    assert pytest.approx(fd.cpu(), abs=FD_ATOL) == grad.cpu()
+    torch.testing.assert_close(grad.cpu(), fd.cpu(), atol=FD_ATOL, rtol=0.0)
 
 
 def test_gradient_fd_sad() -> None:
     """dE/dQ with the SAD guess (EEQ in all other tests)."""
     grad, fd = _grad_and_fd("C2", 5000.0, "implicit", "sad", 0.2)
-    assert pytest.approx(fd.cpu(), abs=FD_ATOL) == grad.cpu()
+    torch.testing.assert_close(grad.cpu(), fd.cpu(), atol=FD_ATOL, rtol=0.0)
 
 
 def test_chemical_potential() -> None:
@@ -151,14 +151,14 @@ def test_chemical_potential() -> None:
 
     kt = etemp * KELVIN2AU
     mu = res.emo[i].detach() - kt * torch.log(1 / f[i] - 1)
-    assert pytest.approx(-mu.cpu(), abs=MU_ATOL) == grad.cpu()
+    torch.testing.assert_close(grad.cpu(), -mu.cpu(), atol=MU_ATOL, rtol=0.0)
 
 
 @pytest.mark.parametrize("differentiation", ["unrolled", "implicit"])
 def test_zero_kelvin(differentiation: str) -> None:
     """The derivative w.r.t. the charge at 0 K is unchanged."""
     grad, fd = _grad_and_fd("H2O", 0.0, differentiation, "eeq", 0.3)
-    assert pytest.approx(fd.cpu(), abs=FD_ATOL) == grad.cpu()
+    torch.testing.assert_close(grad.cpu(), fd.cpu(), atol=FD_ATOL, rtol=0.0)
 
 
 def test_batch_culling() -> None:
@@ -189,4 +189,4 @@ def test_batch_culling() -> None:
 
     for i, (name, q) in enumerate(zip(names, chrg)):
         e = _energy(name, 300.0, "unrolled", "eeq", torch.tensor(q, **dd))
-        assert pytest.approx(e.cpu(), abs=1e-8) == batch[i].cpu()
+        torch.testing.assert_close(batch[i].cpu(), e.cpu(), atol=1e-8, rtol=0.0)

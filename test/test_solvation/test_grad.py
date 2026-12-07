@@ -70,4 +70,6 @@ def test_gb_scf_grad(dtype: torch.dtype, name: str, dielectric_constant=78.9):
     pos.detach_()
     pos.grad.data.zero_()
 
-    assert pytest.approx(ref.cpu(), abs=tol) == autograd.cpu()
+    torch.testing.assert_close(
+        autograd.cpu(), ref.cpu(), atol=tol, rtol=0.0, check_dtype=False
+    )

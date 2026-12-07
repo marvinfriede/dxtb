@@ -82,16 +82,16 @@ def test_smooth_cutoff_behavior_and_grad() -> None:
     s = smooth_cutoff(r, cutoff=50.0, width=10.0)
 
     # r <= 40 -> 1.0; r = 45 (midpoint) -> 0.5; r >= 50 -> 0.0
-    assert pytest.approx(s[0].item(), abs=1e-14) == 1.0
-    assert pytest.approx(s[1].item(), abs=1e-14) == 1.0
-    assert pytest.approx(s[2].item(), abs=1e-14) == 0.5
-    assert pytest.approx(s[3].item(), abs=1e-14) == 0.0
-    assert pytest.approx(s[4].item(), abs=1e-14) == 0.0
+    torch.testing.assert_close(1.0, s[0].item(), atol=1e-14, rtol=0.0)
+    torch.testing.assert_close(1.0, s[1].item(), atol=1e-14, rtol=0.0)
+    torch.testing.assert_close(0.5, s[2].item(), atol=1e-14, rtol=0.0)
+    torch.testing.assert_close(0.0, s[3].item(), atol=1e-14, rtol=0.0)
+    torch.testing.assert_close(0.0, s[4].item(), atol=1e-14, rtol=0.0)
 
     # First derivative vanishes at endpoints r=40 and r=50
     grad = torch.autograd.grad(s.sum(), r)[0]
-    assert pytest.approx(grad[1].item(), abs=1e-14) == 0.0
-    assert pytest.approx(grad[3].item(), abs=1e-14) == 0.0
+    torch.testing.assert_close(0.0, grad[1].item(), atol=1e-14, rtol=0.0)
+    torch.testing.assert_close(0.0, grad[3].item(), atol=1e-14, rtol=0.0)
     assert grad[2].item() < 0.0  # monotonically decreasing on (40, 50)
 
 

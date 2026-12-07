@@ -65,10 +65,10 @@ def test_single(dtype: torch.dtype, name: str) -> None:
         driver=INTDRIVER_PYTORCH,
     )
 
-    assert pytest.approx(ref.cpu(), abs=tol) == s.cpu()
-    assert pytest.approx(ref.cpu(), abs=tol) == s2.cpu()
-    assert pytest.approx(s.cpu(), abs=tol) == s.mT.cpu()
-    assert pytest.approx(s.cpu(), abs=tol) == s2.cpu()
+    torch.testing.assert_close(s.cpu(), ref.cpu(), atol=tol, rtol=0.0)
+    torch.testing.assert_close(s2.cpu(), ref.cpu(), atol=tol, rtol=0.0)
+    torch.testing.assert_close(s.mT.cpu(), s.cpu(), atol=tol, rtol=0.0)
+    torch.testing.assert_close(s2.cpu(), s.cpu(), atol=tol, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float])
@@ -102,5 +102,5 @@ def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
 
     s = calc_overlap(numbers, positions, GFN1_XTB, dd=dd)
 
-    assert pytest.approx(s.cpu(), abs=tol) == s.mT.cpu()
-    assert pytest.approx(s.cpu(), abs=tol) == ref.cpu()
+    torch.testing.assert_close(s.mT.cpu(), s.cpu(), atol=tol, rtol=0.0)
+    torch.testing.assert_close(ref.cpu(), s.cpu(), atol=tol, rtol=0.0)

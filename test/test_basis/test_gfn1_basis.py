@@ -183,7 +183,7 @@ def test_gfn1_expansion_normalization(
     ref = torch.eye(2 * l + 1, **dd)
 
     atol = 1.0e-5 if dtype == torch.float32 else 1.0e-14
-    assert pytest.approx(ref.cpu(), abs=atol) == s.cpu()
+    torch.testing.assert_close(s.cpu(), ref.cpu(), atol=atol, rtol=0.0)
 
 
 def test_unaffected_shells_retain_stewart() -> None:

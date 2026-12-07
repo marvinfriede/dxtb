@@ -68,11 +68,17 @@ def test_element_tables_shapes_and_values(dtype: torch.dtype) -> None:
     assert d2_c6[6].item() > 0.0  # Carbon
 
     # Check specific physical values from Fortran dftd/data/
-    assert pytest.approx(en[1].item(), rel=1e-6) == 2.20  # H Pauling EN
-    assert pytest.approx(en[6].item(), rel=1e-6) == 2.55  # C Pauling EN
-    assert pytest.approx(en[8].item(), rel=1e-6) == 3.44  # O Pauling EN
-    assert pytest.approx(zeff[1].item(), rel=1e-6) == 1.0
-    assert pytest.approx(zeff[6].item(), rel=1e-6) == 6.0
+    torch.testing.assert_close(
+        2.20, en[1].item(), atol=1e-12, rtol=1e-6
+    )  # H Pauling EN
+    torch.testing.assert_close(
+        2.55, en[6].item(), atol=1e-12, rtol=1e-6
+    )  # C Pauling EN
+    torch.testing.assert_close(
+        3.44, en[8].item(), atol=1e-12, rtol=1e-6
+    )  # O Pauling EN
+    torch.testing.assert_close(1.0, zeff[1].item(), atol=1e-12, rtol=1e-6)
+    torch.testing.assert_close(6.0, zeff[6].item(), atol=1e-12, rtol=1e-6)
 
 
 def test_tanh_parameters() -> None:

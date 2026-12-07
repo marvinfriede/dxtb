@@ -133,7 +133,7 @@ def execute(
     assert (torch.abs(dot_products) > 0.99).all()
 
     freqs = tensor_to_numpy(freqs)
-    assert pytest.approx(numfreqs, abs=atol, rel=rtol) == freqs
+    torch.testing.assert_close(freqs, numfreqs, atol=atol, rtol=rtol)
 
 
 @pytest.mark.parametrize("dtype", [torch.double])

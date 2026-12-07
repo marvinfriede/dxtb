@@ -24,7 +24,7 @@ from math import sqrt
 
 import pytest
 import torch
-from tad_mctc.convert import symmetrize, tensor_to_numpy
+from tad_mctc.convert import symmetrize
 from tad_mctc.typing import DD, Callable, Tensor
 from torch.func import jacrev
 
@@ -86,8 +86,12 @@ def test_ss(dtype: torch.dtype):
         rndm[i] += step
         g = 0.5 * (sr - sl) / step
 
-        assert pytest.approx(gradient[i].cpu(), abs=tol) == g.cpu().item()
-        assert pytest.approx(gradient[i].cpu(), abs=tol) == ref[i].cpu()
+        torch.testing.assert_close(
+            g.item(), gradient[i].item(), atol=tol, rtol=0.0
+        )
+        torch.testing.assert_close(
+            ref[i].cpu(), gradient[i].cpu(), atol=tol, rtol=0.0
+        )
 
 
 @pytest.mark.parametrize("dtype", [torch.double])
@@ -128,7 +132,9 @@ def test_overlap_jacobian(dtype: torch.dtype, name: str):
     # check whether dimensions are swapped
     assert torch.equal(ngrad - j, ngrad - j2)
 
-    assert pytest.approx(ngrad.cpu(), rel=tol, abs=tol) == tensor_to_numpy(j)
+    torch.testing.assert_close(
+        j.detach().cpu(), ngrad.cpu(), atol=tol, rtol=tol
+    )
 
 
 def calc_numerical_gradient(
@@ -204,7 +210,9 @@ def compare_md(
     alpha, coeff = (alpha_i, alpha_j), (coeff_i, coeff_j)
     for algorithm in ALGORITHMS:
         ovlp = overlap_1d((li, lj), alpha, coeff, vec, algorithm)
-        assert pytest.approx(ovlp.cpu(), abs=atol) == ovlp_ref.cpu()
+        torch.testing.assert_close(
+            ovlp_ref.cpu(), ovlp.cpu(), atol=atol, rtol=0.0, check_dtype=False
+        )
 
         # derivative w.r.t. the bra center (the negative of the one w.r.t. the
         # displacement), by autograd; rows in Fortran order: (nsph_i * nsph_j, 3)
@@ -213,7 +221,13 @@ def compare_md(
         )
         ovlp_grad = -jac.reshape(-1, 3)
 
-        assert pytest.approx(ovlp_grad_ref.cpu(), abs=atol) == ovlp_grad.cpu()
+        torch.testing.assert_close(
+            ovlp_grad.cpu(),
+            ovlp_grad_ref.cpu(),
+            atol=atol,
+            rtol=0.0,
+            check_dtype=False,
+        )
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])

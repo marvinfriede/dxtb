@@ -103,23 +103,37 @@ def test_functional_parameter_lookup() -> None:
     """Verify functional alias normalization and parameter lookup across models."""
     # D3 rational (BJ) parameters for PBE
     p_d3_pbe = param.get_params("PBE", model="d3", damping="rational")
-    assert pytest.approx(p_d3_pbe["s6"].item(), rel=1e-6) == 1.0
-    assert pytest.approx(p_d3_pbe["s8"].item(), rel=1e-6) == 0.7875
-    assert pytest.approx(p_d3_pbe["a1"].item(), rel=1e-6) == 0.4289
-    assert pytest.approx(p_d3_pbe["a2"].item(), rel=1e-6) == 4.4407
+    torch.testing.assert_close(
+        1.0, p_d3_pbe["s6"].item(), atol=1e-12, rtol=1e-6
+    )
+    torch.testing.assert_close(
+        0.7875, p_d3_pbe["s8"].item(), atol=1e-12, rtol=1e-6
+    )
+    torch.testing.assert_close(
+        0.4289, p_d3_pbe["a1"].item(), atol=1e-12, rtol=1e-6
+    )
+    torch.testing.assert_close(
+        4.4407, p_d3_pbe["a2"].item(), atol=1e-12, rtol=1e-6
+    )
 
     # D4 rational parameters for PBE
     p_d4_pbe = param.get_params("PBE", model="d4", damping="rational")
-    assert pytest.approx(p_d4_pbe["s6"].item(), rel=1e-6) == 1.0
+    torch.testing.assert_close(
+        1.0, p_d4_pbe["s6"].item(), atol=1e-12, rtol=1e-6
+    )
     assert p_d4_pbe["s8"].item() > 0.0
     assert p_d4_pbe["a1"].item() > 0.0
     assert p_d4_pbe["a2"].item() > 0.0
 
     # D1 and D2 parameters for PBE
     p_d1_pbe = param.get_params("PBE", model="d1")
-    assert pytest.approx(p_d1_pbe["s6"].item(), rel=1e-6) == 0.7
+    torch.testing.assert_close(
+        0.7, p_d1_pbe["s6"].item(), atol=1e-12, rtol=1e-6
+    )
     p_d2_pbe = param.get_params("PBE", model="d2")
-    assert pytest.approx(p_d2_pbe["s6"].item(), rel=1e-6) == 0.75
+    torch.testing.assert_close(
+        0.75, p_d2_pbe["s6"].item(), atol=1e-12, rtol=1e-6
+    )
 
     # DampingParam.from_functional constructs DampingParam
     dp = DampingParam.from_functional(
@@ -127,7 +141,7 @@ def test_functional_parameter_lookup() -> None:
     )
     assert isinstance(dp, DampingParam)
     assert isinstance(dp.a1, torch.Tensor)
-    assert pytest.approx(dp.a1.item(), rel=1e-6) == 0.4289
+    torch.testing.assert_close(0.4289, dp.a1.item(), atol=1e-12, rtol=1e-6)
 
 
 def test_element_ranges_padding_and_transform_validation_all_models() -> None:
@@ -610,9 +624,15 @@ def test_a1h_dispatch_and_parameter_resolution_equivalence() -> None:
 
     # Check BJM vs BJ distinct parameters on BLYP
     assert not torch.allclose(p_d3_bjm["s8"], p_d3_blyp_bj["s8"])
-    assert pytest.approx(p_d3_bjm["s8"].item(), rel=1e-14) == 1.875007
-    assert pytest.approx(p_d3_bjm["a1"].item(), rel=1e-14) == 0.448486
-    assert pytest.approx(p_d3_bjm["a2"].item(), rel=1e-14) == 3.610679
+    torch.testing.assert_close(
+        1.875007, p_d3_bjm["s8"].item(), atol=1e-12, rtol=1e-14
+    )
+    torch.testing.assert_close(
+        0.448486, p_d3_bjm["a1"].item(), atol=1e-12, rtol=1e-14
+    )
+    torch.testing.assert_close(
+        3.610679, p_d3_bjm["a2"].item(), atol=1e-12, rtol=1e-14
+    )
 
     # Check all damping aliases return identical parameter dicts
     for alias in ("fermi", "d1"):

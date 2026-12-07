@@ -73,16 +73,18 @@ def test_autograd_vs_numerical(name: str) -> None:
 
     via_get = calc.get_quadrupole(positions, field_grad=fg).detach()
     via_sys = calc.system.quadrupole(positions).detach()
-    assert pytest.approx(auto.cpu(), abs=1e-8) == via_get.cpu()
-    assert pytest.approx(auto.cpu(), abs=1e-8) == via_sys.cpu()
+    torch.testing.assert_close(via_get.cpu(), auto.cpu(), atol=1e-8, rtol=0.0)
+    torch.testing.assert_close(via_sys.cpu(), auto.cpu(), atol=1e-8, rtol=0.0)
 
     calc, fg = _calc(numbers, dd, grad=False)
     num = calc.quadrupole_numerical(positions, field_grad=fg, step_size=1e-4)
 
-    assert pytest.approx(auto.cpu(), abs=2e-4) == num.cpu()
+    torch.testing.assert_close(num.cpu(), auto.cpu(), atol=2e-4, rtol=0.0)
 
     # traceless
-    assert pytest.approx(auto[DIAG].sum().item(), abs=1e-8) == 0.0
+    torch.testing.assert_close(
+        0.0, auto[DIAG].sum().item(), atol=1e-8, rtol=0.0
+    )
 
 
 def test_batch() -> None:
@@ -97,14 +99,16 @@ def test_batch() -> None:
 
     calc, fg = _calc(numbers, dd, grad=False)
     num = calc.quadrupole_numerical(positions, field_grad=fg, step_size=1e-4)
-    assert pytest.approx(auto.cpu(), abs=2e-4) == num.cpu()
+    torch.testing.assert_close(num.cpu(), auto.cpu(), atol=2e-4, rtol=0.0)
 
     for i, name in enumerate(names):
         calc, fg = _calc(samples[name]["numbers"].to(DEVICE), dd, grad=True)
         single = calc.quadrupole(
             samples[name]["positions"].to(**dd), field_grad=fg
         ).detach()
-        assert pytest.approx(single.cpu(), abs=1e-6) == auto[i].cpu()
+        torch.testing.assert_close(
+            auto[i].cpu(), single.cpu(), atol=1e-6, rtol=0.0
+        )
 
 
 @pytest.mark.parametrize(
@@ -137,7 +141,7 @@ def test_drivers(driver: str) -> None:
     )
     quad = calc.quadrupole(positions, field_grad=field_grad).detach()
 
-    assert pytest.approx(ref.cpu(), abs=1e-6) == quad.cpu()
+    torch.testing.assert_close(quad.cpu(), ref.cpu(), atol=1e-6, rtol=0.0)
 
 
 def test_requires_field_gradient() -> None:

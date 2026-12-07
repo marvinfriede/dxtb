@@ -123,10 +123,15 @@ def test_complete_result_and_reference_energy(name: str) -> None:
 
     assert int(result.iterations) == 0
     assert bool(result.converged)
-    assert result.energy.sum().item() == pytest.approx(
-        sample["egfn0"].item(), abs=5.0e-7
+    torch.testing.assert_close(
+        result.energy.sum().item(),
+        sample["egfn0"].item(),
+        atol=5.0e-7,
+        rtol=0.0,
     )
-    assert result.charges.mono.sum().item() == pytest.approx(0.0, abs=1.0e-10)
+    torch.testing.assert_close(
+        result.charges.mono.sum().item(), 0.0, atol=1.0e-10, rtol=0.0
+    )
     potential = result.potential.mono
     assert potential is not None
     assert torch.count_nonzero(potential).item() == 0

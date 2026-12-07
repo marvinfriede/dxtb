@@ -324,9 +324,13 @@ def test_convert_and_revert_edge_cases() -> None:
     assert out["nested"]["y"][1] == data["nested"]["y"][1]
 
     # Approximate matches for floats
-    assert out["flt"] == pytest.approx(data["flt"])
-    assert out["lst_num"][1] == pytest.approx(data["lst_num"][1])
-    assert out["lst_mixed"][2] == pytest.approx(data["lst_mixed"][2])
+    torch.testing.assert_close(out["flt"], data["flt"], atol=1e-12, rtol=1e-6)
+    torch.testing.assert_close(
+        out["lst_num"][1], data["lst_num"][1], atol=1e-12, rtol=1e-6
+    )
+    torch.testing.assert_close(
+        out["lst_mixed"][2], data["lst_mixed"][2], atol=1e-12, rtol=1e-6
+    )
 
 
 def test_to_dict_and_pydantic_roundtrip() -> None:
@@ -353,7 +357,7 @@ def test_to_dict_and_pydantic_roundtrip() -> None:
             for x, y in zip(a, b):
                 _compare(x, y)
         elif isinstance(a, float) and isinstance(b, float):
-            assert b == pytest.approx(a)
+            torch.testing.assert_close(b, a, atol=1e-12, rtol=1e-6)
         else:
             assert a == b
 

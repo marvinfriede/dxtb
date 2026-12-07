@@ -60,7 +60,9 @@ def single(dtype: torch.dtype, name: str, gfn: str) -> None:
     results = calc.singlepoint(positions, chrg)
     res = results.scf.sum(-1)
 
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == res.cpu()
+    torch.testing.assert_close(
+        res.cpu(), ref.cpu(), atol=tol, rtol=tol, check_dtype=False
+    )
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -119,4 +121,4 @@ def test_grad(dtype: torch.dtype, name: str) -> None:
     energy = result.scf.sum(-1)
 
     (gradient,) = torch.autograd.grad(energy, pos)
-    assert pytest.approx(gradient.cpu(), abs=tol, rel=1e-5) == ref.cpu()
+    torch.testing.assert_close(ref.cpu(), gradient.cpu(), atol=tol, rtol=1e-5)

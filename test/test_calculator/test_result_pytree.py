@@ -391,8 +391,10 @@ def test_result_and_classical_gradients_survive_vmap() -> None:
         result.energy.sum(), x, retain_graph=True
     )
     (classical_grad,) = torch.autograd.grad(result.classical[0][1].sum(), x)
-    assert energy_grad.item() == pytest.approx(4.0)
-    assert classical_grad.item() == pytest.approx(2.0)
+    torch.testing.assert_close(energy_grad.item(), 4.0, atol=1e-12, rtol=1e-6)
+    torch.testing.assert_close(
+        classical_grad.item(), 2.0, atol=1e-12, rtol=1e-6
+    )
 
     xs = torch.tensor([1.0, 2.0, 3.0], dtype=torch.float64, requires_grad=True)
     mapped = vmap(_probe)(xs)
@@ -482,11 +484,17 @@ def test_classical_display_key_collision_resolution() -> None:
         "Custom (1) (1)",
         "Custom (2) (1)",
     ]
-    assert [v["value"] for v in sub.values()] == pytest.approx(
-        [0.3, 0.7, 1.1, 1.5], abs=1e-15
+    torch.testing.assert_close(
+        [v["value"] for v in sub.values()],
+        [0.3, 0.7, 1.1, 1.5],
+        atol=1e-15,
+        rtol=0.0,
     )
-    assert sum(v["value"] for v in sub.values()) == pytest.approx(
-        energies["Classical"]["value"], abs=1e-15
+    torch.testing.assert_close(
+        sum(v["value"] for v in sub.values()),
+        energies["Classical"]["value"],
+        atol=1e-15,
+        rtol=0.0,
     )
     assert res.classical == classical_entries
 
@@ -500,6 +508,9 @@ def test_classical_display_key_collision_resolution() -> None:
     )
     sub_rev = res_rev.get_energies()["Classical"]["sub"]
     assert list(sub_rev.keys()) == ["Custom (1)", "Custom (2)", "Custom (3)"]
-    assert [v["value"] for v in sub_rev.values()] == pytest.approx(
-        [1.1, 0.3, 0.7], abs=1e-15
+    torch.testing.assert_close(
+        [v["value"] for v in sub_rev.values()],
+        [1.1, 0.3, 0.7],
+        atol=1e-15,
+        rtol=0.0,
     )

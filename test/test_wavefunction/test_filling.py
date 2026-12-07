@@ -105,7 +105,9 @@ def test_no_electrons(dtype: torch.dtype):
     nel = torch.tensor(0.0, **dd)
     occ = filling.get_fermi_occupation(nel, evals, torch.tensor(300, **dd))
 
-    assert pytest.approx(torch.zeros_like(occ).cpu()) == occ.cpu()
+    torch.testing.assert_close(
+        occ.cpu(), torch.zeros_like(occ).cpu(), atol=1e-12, rtol=1e-6
+    )
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -128,10 +130,12 @@ def test_single(dtype: torch.dtype, name: str):
     kt = emo.new_tensor(300 * KELVIN2AU)
 
     efermi, _ = filling.get_fermi_energy(nab, emo)
-    assert pytest.approx(ref_efermi.cpu(), abs=tol) == efermi.cpu()
+    torch.testing.assert_close(
+        efermi.cpu(), ref_efermi.cpu(), atol=tol, rtol=0.0
+    )
 
     focc = filling.get_fermi_occupation(nab, emo, kt)
-    assert pytest.approx(ref_focc.cpu(), abs=tol) == focc.cpu()
+    torch.testing.assert_close(focc.cpu(), ref_focc.cpu(), atol=tol, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -190,10 +194,12 @@ def test_batch(dtype: torch.dtype, name1: str, name2: str):
     kt = emo.new_tensor(300 * KELVIN2AU)
 
     efermi, _ = filling.get_fermi_energy(nab, emo)
-    assert pytest.approx(ref_efermi.cpu(), abs=tol) == efermi.cpu()
+    torch.testing.assert_close(
+        efermi.cpu(), ref_efermi.cpu(), atol=tol, rtol=0.0
+    )
 
     focc = filling.get_fermi_occupation(nab, emo, kt)
-    assert pytest.approx(ref_focc.cpu(), abs=tol) == focc.cpu()
+    torch.testing.assert_close(focc.cpu(), ref_focc.cpu(), atol=tol, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -263,7 +269,9 @@ def test_kt(dtype: torch.dtype, kt: float):
     focc = filling.get_fermi_occupation(
         nab, emo, emo.new_tensor(kt * KELVIN2AU)
     )
-    assert pytest.approx(focc.sum(-2).cpu(), abs=tol) == ref_focc[kt].cpu()
+    torch.testing.assert_close(
+        ref_focc[kt].cpu(), focc.sum(-2).cpu(), atol=tol, rtol=0.0
+    )
 
     # electronic free energy
     mask = torch.ones(emo.shape[-1], device=DEVICE)
@@ -276,7 +284,7 @@ def test_kt(dtype: torch.dtype, kt: float):
         )
     fenergy = fenergy.sum(-1)
     ref = ref_fenergy[kt]
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == fenergy.cpu()
+    torch.testing.assert_close(fenergy.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
     with pytest.raises(ValueError):
         replace(ConfigSCF.create(fermi_etemp=kt).fermi, partition=-3)
@@ -326,10 +334,12 @@ def test_lumo_not_existing(dtype: torch.dtype) -> None:
     kt = emo.new_tensor(300 * KELVIN2AU)
 
     efermi, _ = filling.get_fermi_energy(nab, emo)
-    assert pytest.approx(ref_efermi.cpu(), abs=tol) == efermi.cpu()
+    torch.testing.assert_close(
+        efermi.cpu(), ref_efermi.cpu(), atol=tol, rtol=0.0
+    )
 
     focc = filling.get_fermi_occupation(nab, emo, kt)
-    assert pytest.approx(ref_focc.cpu(), abs=tol) == focc.cpu()
+    torch.testing.assert_close(focc.cpu(), ref_focc.cpu(), atol=tol, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -388,10 +398,12 @@ def test_lumo_obscured_by_padding(dtype: torch.dtype) -> None:
     mask = mask.unsqueeze(-2).expand([*nab.shape, -1])
 
     efermi, _ = filling.get_fermi_energy(nab, emo, mask=mask)
-    assert pytest.approx(ref_efermi.cpu(), abs=tol) == efermi.cpu()
+    torch.testing.assert_close(
+        efermi.cpu(), ref_efermi.cpu(), atol=tol, rtol=0.0
+    )
 
     focc = filling.get_fermi_occupation(nab, emo, kt, mask=mask)
-    assert pytest.approx(ref_focc.cpu(), abs=tol) == focc.cpu()
+    torch.testing.assert_close(focc.cpu(), ref_focc.cpu(), atol=tol, rtol=0.0)
 
 
 def _default_thr(dtype: torch.dtype) -> float:
@@ -421,14 +433,16 @@ def test_fractional_electrons(dtype: torch.dtype, ktemp: float, nel: float):
     nab = torch.tensor([nel, nel / 2], **dd)
 
     focc = filling.get_fermi_occupation(nab, emo, kt)
-    assert pytest.approx(nab.cpu(), abs=10 * thr) == focc.sum(-1).detach().cpu()
+    torch.testing.assert_close(
+        focc.sum(-1).detach().cpu(), nab.cpu(), atol=10 * thr, rtol=0.0
+    )
 
     # batched
     nabs = torch.stack([nab, nab.flip(-1)])
     emos = torch.stack([emo, emo])
     focc = filling.get_fermi_occupation(nabs, emos, kt)
-    assert (
-        pytest.approx(nabs.cpu(), abs=10 * thr) == focc.sum(-1).detach().cpu()
+    torch.testing.assert_close(
+        focc.sum(-1).detach().cpu(), nabs.cpu(), atol=10 * thr, rtol=0.0
     )
 
 
@@ -457,10 +471,12 @@ def test_reference_root_finding(name: str, ktemp: float, nel: float):
     )
 
     focc = filling.get_fermi_occupation(nab, emo, kt)
-    assert pytest.approx(fermi(mu), abs=1e-8) == focc[0].cpu().numpy()
+    torch.testing.assert_close(
+        focc[0].cpu().numpy(), fermi(mu), atol=1e-8, rtol=0.0
+    )
     core = _fermi_core(nab, emo, kt)
-    assert (
-        pytest.approx(fermi(mu), abs=1e-8) == core.occupation[0].cpu().numpy()
+    torch.testing.assert_close(
+        core.occupation[0].cpu().numpy(), fermi(mu), atol=1e-8, rtol=0.0
     )
     assert bool(core.status.converged.all())
     assert (focc[1] == 0.0).all()
@@ -495,12 +511,16 @@ def test_batch_padding(dtype: torch.dtype, ktemp: float):
 
     for i, single in enumerate(singles):
         n = single.shape[-1]
-        assert pytest.approx(single.cpu(), abs=tol) == focc[i, :, :n].cpu()
+        torch.testing.assert_close(
+            focc[i, :, :n].cpu(), single.cpu(), atol=tol, rtol=0.0
+        )
         assert (focc[i, :, n:] == 0.0).all()
 
     # empty beta channel of the H atom
     assert (focc[0, 1] == 0.0).all()
-    assert pytest.approx(1.0, abs=10 * _default_thr(dtype)) == focc[0, 0].sum()
+    torch.testing.assert_close(
+        focc[0, 0].sum().item(), 1.0, atol=10 * _default_thr(dtype), rtol=0.0
+    )
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -516,7 +536,7 @@ def test_zero_electrons_in_batch(dtype: torch.dtype):
         torch.stack([torch.zeros_like(nab), nab]), torch.stack([emo, emo]), kt
     )
     assert (focc[0] == 0.0).all()
-    assert pytest.approx(ref.cpu(), abs=thr) == focc[1].cpu()
+    torch.testing.assert_close(focc[1].cpu(), ref.cpu(), atol=thr, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -552,9 +572,11 @@ def test_extreme_arguments(dtype: torch.dtype, nel: float):
 
     focc = filling.get_fermi_occupation(nab, emo, kt)
     assert torch.isfinite(focc).all()
-    assert (
-        pytest.approx(nab.cpu(), abs=_default_thr(dtype))
-        == focc.sum(-1).detach().cpu()
+    torch.testing.assert_close(
+        focc.sum(-1).detach().cpu(),
+        nab.cpu(),
+        atol=_default_thr(dtype),
+        rtol=0.0,
     )
 
     weights = torch.arange(5, **dd)
@@ -611,7 +633,7 @@ def test_functorch():
     ref = torch.stack(
         [torch.autograd.grad(o, x, retain_graph=True)[0] for o in out.flatten()]
     ).reshape(jac.shape)
-    assert pytest.approx(ref.cpu(), abs=1e-12) == jac.cpu()
+    torch.testing.assert_close(jac.cpu(), ref.cpu(), atol=1e-12, rtol=0.0)
 
     def energy(x: torch.Tensor) -> torch.Tensor:
         return (fcn(x) * x).sum()
@@ -626,7 +648,7 @@ def test_functorch():
             for g in grad.flatten()
         ]
     ).reshape(hess.shape)
-    assert pytest.approx(ref.cpu(), abs=1e-10) == hess.cpu()
+    torch.testing.assert_close(hess.cpu(), ref.cpu(), atol=1e-10, rtol=0.0)
 
 
 @pytest.mark.skipif(
@@ -642,7 +664,7 @@ def test_compile():
 
     compiled = torch.compile(filling.get_fermi_occupation, backend="aot_eager")
     focc = compiled(nab, emo, kt)
-    assert pytest.approx(ref.cpu(), abs=1e-12) == focc.cpu()
+    torch.testing.assert_close(focc.cpu(), ref.cpu(), atol=1e-12, rtol=0.0)
 
 
 def test_kt_must_be_scalar():
@@ -725,8 +747,8 @@ def test_padding_not_filled_at_zero_temperature(dtype: torch.dtype, kt: float):
         nab, emo, torch.tensor(kt, **dd), mask=mask
     )
     assert (focc[:, 2:4] == 0.0).all()
-    assert (
-        pytest.approx(nab.cpu(), abs=_default_thr(dtype)) == focc.sum(-1).cpu()
+    torch.testing.assert_close(
+        focc.sum(-1).cpu(), nab.cpu(), atol=_default_thr(dtype), rtol=0.0
     )
 
     if kt == 0.0:
@@ -838,8 +860,8 @@ def test_too_many_electrons(dtype: torch.dtype):
     # exactly as many electrons as orbitals is fine
     nab = torch.tensor([2.0, 1.0], **dd)
     focc = filling.get_fermi_occupation(nab, emo, kt, mask=mask)
-    assert (
-        pytest.approx(nab.cpu(), abs=_default_thr(dtype)) == focc.sum(-1).cpu()
+    torch.testing.assert_close(
+        focc.sum(-1).cpu(), nab.cpu(), atol=_default_thr(dtype), rtol=0.0
     )
 
     # inactive channels are not checked (zero temperature: aufbau)
@@ -912,7 +934,9 @@ def test_differentiable_steps_do_not_overshoot(delta: float):
     kt = torch.tensor(3e-4, **dd)
 
     occ = filling.get_fermi_occupation(nab, emo, kt)
-    assert pytest.approx(nab.cpu(), abs=1e-12) == occ.sum(-1).detach().cpu()
+    torch.testing.assert_close(
+        occ.sum(-1).detach().cpu(), nab.cpu(), atol=1e-12, rtol=0.0
+    )
 
     (grad,) = torch.autograd.grad(occ.pow(2).sum(), emo)
     assert torch.isfinite(grad).all()
@@ -971,7 +995,9 @@ def test_full_channel(dtype: torch.dtype, padded: bool):
         nab, emo, kt, mask=mask if padded else None
     )
     assert (occ[..., 0, 0] == 1.0).all()
-    assert pytest.approx(0.5, abs=_default_thr(dtype)) == occ[0, 1].sum().item()
+    torch.testing.assert_close(
+        occ[0, 1].sum().item(), 0.5, atol=_default_thr(dtype), rtol=0.0
+    )
 
 
 def test_maxiter_counts_updates():

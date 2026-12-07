@@ -94,7 +94,7 @@ def single(
 
     result = calc.singlepoint(positions, charge)
     res = result.energy.sum(-1)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == res.cpu()
+    torch.testing.assert_close(res.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -199,7 +199,7 @@ def batch(
 
     result = calc.singlepoint(positions, charge)
     res = result.energy.sum(-1)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == res.cpu()
+    torch.testing.assert_close(res.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -256,7 +256,7 @@ def uhf_single(dtype: torch.dtype, name: str, gfn: str) -> None:
     calc = Calculator(numbers, par, opts=opts, **dd)
 
     result = calc.energy(positions, charge)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == result.cpu()
+    torch.testing.assert_close(result.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])

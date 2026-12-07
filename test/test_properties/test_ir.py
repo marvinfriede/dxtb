@@ -91,8 +91,8 @@ def execute(
     freqs, ints = calc.ir(pos, charge, field=field_vector)
     freqs, ints = tensor_to_numpy(freqs), tensor_to_numpy(ints)
 
-    assert pytest.approx(numfreqs, abs=atol, rel=rtol) == freqs
-    assert pytest.approx(numints, abs=atol2, rel=rtol2) == ints
+    torch.testing.assert_close(freqs, numfreqs, atol=atol, rtol=rtol)
+    torch.testing.assert_close(ints, numints, atol=atol2, rtol=rtol2)
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")

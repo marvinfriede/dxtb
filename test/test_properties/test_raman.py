@@ -95,9 +95,9 @@ def execute(
     ints = tensor_to_numpy(res.ints)
     depol = tensor_to_numpy(res.depol)
 
-    assert pytest.approx(numfreqs, abs=atol, rel=rtol) == freqs
-    assert pytest.approx(numints, abs=atol2, rel=rtol2) == ints
-    assert pytest.approx(numdepol, abs=atol2, rel=rtol2) == depol
+    torch.testing.assert_close(freqs, numfreqs, atol=atol, rtol=rtol)
+    torch.testing.assert_close(ints, numints, atol=atol2, rtol=rtol2)
+    torch.testing.assert_close(depol, numdepol, atol=atol2, rtol=rtol2)
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")

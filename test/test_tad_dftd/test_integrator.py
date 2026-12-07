@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import math
 
-import pytest
 import torch
 
 from tad_dftd.integrator import (
@@ -42,7 +41,9 @@ def test_trapezoid_weights_and_c6() -> None:
 
     # Sum of trapezoidal weights on [f_0, f_22] must equal f_22 - f_0
     span = DEFAULT_TRAPZ_FREQUENCIES[-1] - DEFAULT_TRAPZ_FREQUENCIES[0]
-    assert pytest.approx(integ.weights.sum().item(), rel=1e-12) == span
+    torch.testing.assert_close(
+        span, integ.weights.sum().item(), atol=1e-12, rtol=1e-12
+    )
 
     # Constant polarizability alpha(iw) = 1 -> integral = span, C6 = (3/pi) * span
     ones = torch.ones((4, 23), dtype=torch.float64)
@@ -64,16 +65,18 @@ def test_gauss_legendre_1d_and_casimir_polder() -> None:
     assert x10.shape == (10,)
     assert w10.shape == (10,)
     # Integral of 1 on [-1, 1] is 2
-    assert pytest.approx(w10.sum().item(), rel=1e-14) == 2.0
+    torch.testing.assert_close(2.0, w10.sum().item(), atol=1e-12, rtol=1e-14)
     # Nodes are symmetric around 0
     assert torch.allclose(x10, -x10.flip(0), atol=1e-15)
     assert torch.allclose(w10, w10.flip(0), atol=1e-15)
 
     # Also test dynamic root finder for ngrid=12
     x12, w12 = gauss_legendre_1d(12, dtype=torch.float64)
-    assert pytest.approx(w12.sum().item(), rel=1e-14) == 2.0
+    torch.testing.assert_close(2.0, w12.sum().item(), atol=1e-12, rtol=1e-14)
     # Integrate x^4 on [-1, 1] -> 2/5 = 0.4
-    assert pytest.approx(torch.sum(w12 * (x12**4)).item(), rel=1e-14) == 0.4
+    torch.testing.assert_close(
+        0.4, torch.sum(w12 * (x12**4)).item(), atol=1e-12, rtol=1e-14
+    )
 
     # Analytical Casimir-Polder integral for single-pole Lorentz polarizabilities:
     # alpha_i(iw) = a_i / (1 + (w / w_i)^2)
@@ -88,7 +91,7 @@ def test_gauss_legendre_1d_and_casimir_polder() -> None:
 
     c6_num = integ.integrate_c6(alpha_i, alpha_j)
     c6_exact = 1.5 * a_i * a_j * (w_i * w_j) / (w_i + w_j)
-    assert pytest.approx(c6_num.item(), rel=1e-4) == c6_exact
+    torch.testing.assert_close(c6_exact, c6_num.item(), atol=1e-12, rtol=1e-4)
 
     # 20-point Gauss-Legendre converges to < 1e-9 on the same integral
     integ20 = GaussLegendreIntegrator(ngrid=20, scale=0.6, dtype=torch.float64)
@@ -97,12 +100,16 @@ def test_gauss_legendre_1d_and_casimir_polder() -> None:
         a_i / (1.0 + (w20 / w_i) ** 2),
         a_j / (1.0 + (w20 / w_j) ** 2),
     )
-    assert pytest.approx(c6_num20.item(), rel=1e-9) == c6_exact
+    torch.testing.assert_close(c6_exact, c6_num20.item(), atol=1e-12, rtol=1e-9)
 
     # Test C8 and C9 helpers
     c8_num = integ.integrate_c8(alpha_i, 2.0 * alpha_i, alpha_j, 3.0 * alpha_j)
-    c8_expected = (15.0 / (2.0 * math.pi)) * (math.pi / 3.0) * (3.0 + 2.0) * c6_num
-    assert pytest.approx(c8_num.item(), rel=1e-14) == c8_expected.item()
+    c8_expected = (
+        (15.0 / (2.0 * math.pi)) * (math.pi / 3.0) * (3.0 + 2.0) * c6_num
+    )
+    torch.testing.assert_close(
+        c8_expected.item(), c8_num.item(), atol=1e-12, rtol=1e-14
+    )
 
     c9_num = integ.integrate_c9(alpha_i, alpha_j, alpha_i)
     assert c9_num.item() > 0.0

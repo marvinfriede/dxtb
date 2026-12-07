@@ -23,7 +23,6 @@ from __future__ import annotations
 import pytest
 import torch
 from tad_mctc.batch import pack
-from tad_mctc.convert import tensor_to_numpy
 from tad_mctc.typing import DD
 from tad_mctc.units.spectroscopy import AU2RCM
 
@@ -58,7 +57,7 @@ def single(name: str, dd: DD, atol: float, rtol: float) -> None:
 
     calc = Calculator(numbers, GFN1_XTB, opts=opts, **dd)
     freqs, _ = calc.vibration(pos, charge)
-    freqs = tensor_to_numpy(freqs * AU2RCM)
+    freqs = (freqs * AU2RCM).detach().cpu()
 
     # low frequencies mismatch
     if name == "PbH4-BiH3":
@@ -68,7 +67,7 @@ def single(name: str, dd: DD, atol: float, rtol: float) -> None:
     if name == "MB16_43_01":
         freqs, ref = freqs[1:], ref[1:]
 
-    assert pytest.approx(ref.cpu(), abs=atol, rel=rtol) == freqs
+    torch.testing.assert_close(freqs, ref.cpu(), atol=atol, rtol=rtol)
 
 
 @pytest.mark.parametrize("dtype", [torch.double])
@@ -126,7 +125,7 @@ def batched(name1: str, name2: str, dd: DD, atol: float, rtol: float) -> None:
     freqs, _ = calc.vibration(pos, charge)
     freqs = freqs * AU2RCM
 
-    assert pytest.approx(ref.cpu(), abs=atol, rel=rtol) == freqs.cpu()
+    torch.testing.assert_close(freqs.cpu(), ref.cpu(), atol=atol, rtol=rtol)
 
 
 # TODO: Batched Hessians are not supported yet

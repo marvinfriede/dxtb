@@ -66,7 +66,7 @@ def test_sto_ng_single(ng, n, l, dtype):
     s = overlap_1d((angular, angular), (alpha, alpha), (coeff, coeff), vec)
     ref = torch.diag(torch.ones((2 * l + 1,), **dd))
 
-    assert pytest.approx(ref.cpu(), abs=atol) == s.cpu()
+    torch.testing.assert_close(s.cpu(), ref.cpu(), atol=atol, rtol=0.0)
 
 
 @pytest.mark.parametrize("ng", [1, 2, 3, 4, 5, 6])
@@ -93,8 +93,12 @@ def test_sto_ng_batch(ng: int, dtype: torch.dtype):
 
     s = overlap_1d((l, l), (alpha, alpha), (coeff, coeff), vec)
 
-    assert pytest.approx(s[0, :].cpu()) == s[1, :].cpu()
-    assert pytest.approx(s[0, :].cpu()) == s[2, :].cpu()
+    torch.testing.assert_close(
+        s[1, :].cpu(), s[0, :].cpu(), atol=1e-12, rtol=1e-6
+    )
+    torch.testing.assert_close(
+        s[2, :].cpu(), s[0, :].cpu(), atol=1e-12, rtol=1e-6
+    )
 
 
 @pytest.mark.parametrize("ng", [6])
@@ -134,5 +138,5 @@ def test_no_norm(ng, n, l, dtype):
     zeta = torch.tensor(1.0, **dd)
     alpha, coeff = slater_to_gauss(ng, n, l, zeta, norm=False)
 
-    assert pytest.approx(ref_alpha.cpu(), abs=tol, rel=tol) == alpha.cpu()
-    assert pytest.approx(ref_coeff.cpu(), abs=tol, rel=tol) == coeff.cpu()
+    torch.testing.assert_close(alpha.cpu(), ref_alpha.cpu(), atol=tol, rtol=tol)
+    torch.testing.assert_close(coeff.cpu(), ref_coeff.cpu(), atol=tol, rtol=tol)

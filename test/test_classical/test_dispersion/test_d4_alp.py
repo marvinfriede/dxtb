@@ -24,7 +24,6 @@ parameter had no effect and no gradient (parameter-gradient coverage, T0.9).
 
 from __future__ import annotations
 
-import pytest
 import torch
 
 from dxtb import GFN2_XTB, IndexHelper, ParamModule
@@ -63,4 +62,4 @@ def test_alp_reaches_energy() -> None:
     h = 1e-3
     fd = (energy_at(16.0 + h) - energy_at(16.0 - h)) / (2 * h)
     assert fd != 0.0
-    assert pytest.approx(fd, rel=1e-5) == grad.item()
+    torch.testing.assert_close(grad.item(), fd, atol=1e-12, rtol=1e-5)

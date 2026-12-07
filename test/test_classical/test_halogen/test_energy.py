@@ -59,7 +59,9 @@ def test_small(dtype: torch.dtype, name: str) -> None:
     ihelp = IndexHelper.from_numbers(numbers, par)
     cache = xb.get_cache(numbers, ihelp)
     energy = xb.get_energy(positions, cache)
-    assert pytest.approx(ref.cpu(), rel=tol, abs=tol) == torch.sum(energy).cpu()
+    torch.testing.assert_close(
+        torch.sum(energy).cpu(), ref.cpu(), atol=tol, rtol=tol
+    )
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -87,7 +89,9 @@ def test_large(dtype: torch.dtype, name: str) -> None:
     ihelp = IndexHelper.from_numbers(numbers, par)
     cache = xb.get_cache(numbers, ihelp)
     energy = xb.get_energy(positions, cache)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == torch.sum(energy).cpu()
+    torch.testing.assert_close(
+        torch.sum(energy).cpu(), ref.cpu(), atol=tol, rtol=tol
+    )
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -110,7 +114,9 @@ def test_no_xb(dtype: torch.dtype) -> None:
     ihelp = IndexHelper.from_numbers(numbers, par)
     cache = xb.get_cache(numbers, ihelp)
     energy = xb.get_energy(positions, cache)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == torch.sum(energy).cpu()
+    torch.testing.assert_close(
+        torch.sum(energy).cpu(), ref.cpu(), atol=tol, rtol=tol
+    )
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -135,7 +141,9 @@ def test_beyond_cutoff(dtype: torch.dtype) -> None:
     ihelp = IndexHelper.from_numbers(numbers, par)
     cache = xb.get_cache(numbers, ihelp)
     energy = xb.get_energy(positions, cache)
-    assert pytest.approx(0.0) == torch.sum(energy).cpu()
+    torch.testing.assert_close(
+        torch.sum(energy).item(), 0.0, atol=1e-12, rtol=1e-6
+    )
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -176,4 +184,4 @@ def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
     cache = xb.get_cache(numbers, ihelp)
     energy = xb.get_energy(positions, cache)
     e = torch.sum(energy, dim=-1)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == e.cpu()
+    torch.testing.assert_close(e.cpu(), ref.cpu(), atol=tol, rtol=tol)

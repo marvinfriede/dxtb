@@ -74,8 +74,10 @@ def test_single(dtype: torch.dtype, name: str) -> None:
 
     hess = hess.reshape_as(ref)
     assert ref.shape == numref.shape == hess.shape
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == numref.cpu()
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == hess.detach().cpu()
+    torch.testing.assert_close(numref.cpu(), ref.cpu(), atol=tol, rtol=tol)
+    torch.testing.assert_close(
+        hess.detach().cpu(), ref.cpu(), atol=tol, rtol=tol
+    )
 
 
 @pytest.mark.parametrize("dtype", [torch.double])
@@ -126,7 +128,9 @@ def skip_test_batch(dtype: torch.dtype, name1: str, name2) -> None:
     hess = jacrev(jacrev(energy))(pos)
     assert isinstance(hess, Tensor)
 
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == hess.detach().cpu()
+    torch.testing.assert_close(
+        hess.detach().cpu(), ref.cpu(), atol=tol, rtol=tol
+    )
 
     pos.detach_()
 

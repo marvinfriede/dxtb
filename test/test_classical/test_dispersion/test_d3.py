@@ -102,7 +102,7 @@ def test_disp_batch(dtype: torch.dtype) -> None:
         ),
     )
     assert energy.dtype == dtype
-    assert pytest.approx(ref.cpu()) == energy.cpu()
+    torch.testing.assert_close(energy.cpu(), ref.cpu(), atol=1e-12, rtol=1e-6)
 
     # create copy as `par` lives in global scope
     _par = GFN1_XTB.model_copy(deep=True)
@@ -121,8 +121,8 @@ def test_disp_batch(dtype: torch.dtype) -> None:
     cache = disp.get_cache(numbers)
     edisp = disp.get_energy(positions, cache)
     assert edisp.dtype == dtype
-    assert pytest.approx(edisp.cpu()) == ref.cpu()
-    assert pytest.approx(edisp.cpu()) == energy.cpu()
+    torch.testing.assert_close(ref.cpu(), edisp.cpu(), atol=1e-12, rtol=1e-6)
+    torch.testing.assert_close(energy.cpu(), edisp.cpu(), atol=1e-12, rtol=1e-6)
 
 
 def test_three_way_d3_parity_values_and_gradients() -> None:
@@ -291,7 +291,9 @@ def test_grad_pos_tblite(dtype: torch.dtype) -> None:
         assert False
     grad_backward = pos.grad.clone()
 
-    assert pytest.approx(grad_backward.cpu(), abs=1e-10) == ref.cpu()
+    torch.testing.assert_close(
+        ref.cpu(), grad_backward.cpu(), atol=1e-10, rtol=0.0
+    )
 
 
 @pytest.mark.grad

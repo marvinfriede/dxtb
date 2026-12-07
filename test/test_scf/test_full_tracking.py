@@ -97,7 +97,7 @@ def single(
 
     result = calc.singlepoint(positions, charges)
     res = result.scf.sum(-1)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == res.cpu()
+    torch.testing.assert_close(res.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -236,7 +236,7 @@ def batched(
 
     result = calc.singlepoint(positions, charges)
     res = result.scf.sum(-1)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == res.cpu()
+    torch.testing.assert_close(res.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -338,7 +338,7 @@ def batched_unconverged(
 
     result = calc.singlepoint(positions, charges)
     res = result.scf.sum(-1)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == res.cpu()
+    torch.testing.assert_close(res.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -478,7 +478,7 @@ def batch_three(
 
     result = calc.singlepoint(positions, charges)
     res = result.scf.sum(-1)
-    assert pytest.approx(ref.cpu(), rel=tol, abs=tol) == res.cpu()
+    torch.testing.assert_close(res.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -518,4 +518,4 @@ def test_batch_special(dtype: torch.dtype, converger: str) -> None:
 
     result = calc.singlepoint(positions, chrg)
     res = result.scf.sum(-1)
-    assert pytest.approx(ref.cpu(), abs=tol) == res.cpu()
+    torch.testing.assert_close(res.cpu(), ref.cpu(), atol=tol, rtol=0.0)

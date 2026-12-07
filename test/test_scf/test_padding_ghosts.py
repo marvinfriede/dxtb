@@ -71,4 +71,4 @@ def test_anion_in_padded_batch(par, differentiation: str) -> None:
     calc = Calculator(pack(numbers), par, opts=dict(o, batch_mode=1), **dd)
     energy = calc.get_energy(pack(positions), chrg=torch.stack(charges))
 
-    assert pytest.approx(ref.cpu(), abs=1e-10) == energy.cpu()
+    torch.testing.assert_close(energy.cpu(), ref.cpu(), atol=1e-10, rtol=0.0)

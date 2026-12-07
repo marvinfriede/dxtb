@@ -85,7 +85,7 @@ def execute(
             field=field_vector,
         )
     )
-    assert pytest.approx(num, abs=atol, rel=rtol) == pol
+    torch.testing.assert_close(pol, num, atol=atol, rtol=rtol)
 
 
 @pytest.mark.slow

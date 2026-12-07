@@ -95,7 +95,7 @@ def test_backward(dtype: torch.dtype, name: str, differentiation: str) -> None:
     # tblite reference grad
     ref = load_from_tblite_grad(f / f"{name.casefold()}.txt", **dd)
     g = ref["gradient"]
-    assert pytest.approx(g.cpu(), abs=tol, rel=1e-4) == autograd.cpu()
+    torch.testing.assert_close(autograd.cpu(), g.cpu(), atol=tol, rtol=1e-4)
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
@@ -118,7 +118,7 @@ def test_num(name: str, differentiation: str) -> None:
 
     ref = load_from_tblite_grad(f / f"{name.casefold()}.txt", **dd)
     g = ref["gradient"]
-    assert pytest.approx(g.cpu(), abs=1e-5, rel=1e-5) == gradient.cpu()
+    torch.testing.assert_close(gradient.cpu(), g.cpu(), atol=1e-5, rtol=1e-5)
 
 
 def num_grad(

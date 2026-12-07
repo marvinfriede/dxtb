@@ -61,7 +61,7 @@ def test_single(dtype: torch.dtype, name: str) -> None:
     cache = es.get_cache(numbers=numbers, positions=positions, ihelp=ihelp)
     e = es.get_monopole_shell_energy(cache, qsh)
 
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == e.sum(-1).cpu()
+    torch.testing.assert_close(e.sum(-1).cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -106,7 +106,7 @@ def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
     cache = es.get_cache(numbers=numbers, positions=positions, ihelp=ihelp)
     e = es.get_monopole_shell_energy(cache, qsh)
 
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == e.sum(-1).cpu()
+    torch.testing.assert_close(e.sum(-1).cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.grad

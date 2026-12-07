@@ -53,7 +53,7 @@ def test_single(dtype: torch.dtype, name: str):
 
     s = calc_overlap(numbers, positions, GFN1_XTB, dd=dd)
 
-    assert pytest.approx(s.cpu(), rel=tol, abs=tol) == ref.cpu()
+    torch.testing.assert_close(ref.cpu(), s.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.parametrize("dtype", [torch.float])
@@ -87,5 +87,5 @@ def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
 
     s = calc_overlap(numbers, positions, GFN1_XTB, dd=dd)
 
-    assert pytest.approx(s.cpu(), abs=tol) == s.mT.cpu()
-    assert pytest.approx(s.cpu(), abs=tol) == ref.cpu()
+    torch.testing.assert_close(s.mT.cpu(), s.cpu(), atol=tol, rtol=0.0)
+    torch.testing.assert_close(ref.cpu(), s.cpu(), atol=tol, rtol=0.0)

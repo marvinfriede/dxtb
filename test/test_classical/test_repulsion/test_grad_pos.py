@@ -78,7 +78,9 @@ def test_backward_vs_tblite(dtype: torch.dtype, name: str) -> None:
     pos.detach_()
     pos.grad.data.zero_()
 
-    assert pytest.approx(ref.cpu(), abs=tol) == grad_backward.cpu()
+    torch.testing.assert_close(
+        grad_backward.cpu(), ref.cpu(), atol=tol, rtol=0.0
+    )
 
 
 @pytest.mark.grad
@@ -135,7 +137,9 @@ def test_backward_batch_vs_tblite(
     pos.detach_()
     pos.grad.data.zero_()
 
-    assert pytest.approx(ref.cpu(), abs=tol) == grad_backward.cpu()
+    torch.testing.assert_close(
+        grad_backward.cpu(), ref.cpu(), atol=tol, rtol=0.0
+    )
 
 
 def calc_numerical_gradient(
@@ -188,7 +192,9 @@ def test_grad_pos_autograd_vs_numerical(dtype: torch.dtype, name: str) -> None:
     (grad_autograd,) = torch.autograd.grad(energy, pos)
 
     grad_num = calc_numerical_gradient(positions.clone(), rep, cache)
-    assert pytest.approx(grad_num.cpu(), abs=atol) == grad_autograd.cpu()
+    torch.testing.assert_close(
+        grad_autograd.cpu(), grad_num.cpu(), atol=atol, rtol=0.0
+    )
 
 
 def gradchecker(

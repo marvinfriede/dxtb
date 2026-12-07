@@ -20,6 +20,8 @@ Tests for the native ASE calculator interface ``tad_dftd.ase``.
 
 from __future__ import annotations
 
+import math
+
 from typing import Any
 
 import numpy as np
@@ -91,12 +93,10 @@ def test_parameter_modes() -> None:
     assert cfg1 is not None
     assert isinstance(cfg1.damping.two, RationalTwoBody)
     assert isinstance(cfg1.damping.three, ZeroThreeBodyD4)
-    assert (
-        cfg1.param.s6 is not None and pytest.approx(float(cfg1.param.s6)) == 1.0
-    )
-    assert (
-        cfg1.param.s9 is not None and pytest.approx(float(cfg1.param.s9)) == 1.0
-    )
+    assert cfg1.param.s6 is not None
+    torch.testing.assert_close(float(cfg1.param.s6), 1.0, atol=1e-12, rtol=1e-6)
+    assert cfg1.param.s9 is not None
+    torch.testing.assert_close(float(cfg1.param.s9), 1.0, atol=1e-12, rtol=1e-6)
 
     # Mode 2: Explicit parameters without method
     calc2 = DFTD(
@@ -112,9 +112,9 @@ def test_parameter_modes() -> None:
     assert cfg2 is not None
     assert isinstance(cfg2.damping.two, RationalTwoBody)
     assert cfg2.damping.three is None
-    assert (
-        cfg2.param.s8 is not None
-        and pytest.approx(float(cfg2.param.s8)) == 0.7875
+    assert cfg2.param.s8 is not None
+    torch.testing.assert_close(
+        float(cfg2.param.s8), 0.7875, atol=1e-12, rtol=1e-6
     )
 
     # Mode 3: Functional parameters with explicit overrides (including s9=0.0)
@@ -127,9 +127,8 @@ def test_parameter_modes() -> None:
     assert cfg3 is not None
     assert cfg3.damping.three is None
     assert cfg3.param.s9 is not None and float(cfg3.param.s9) == 0.0
-    assert (
-        cfg3.param.s8 is not None and pytest.approx(float(cfg3.param.s8)) == 0.5
-    )
+    assert cfg3.param.s8 is not None
+    torch.testing.assert_close(float(cfg3.param.s8), 0.5, atol=1e-12, rtol=1e-6)
 
     # Mode 4: Explicit damping choice
     calc4 = DFTD(
@@ -141,9 +140,9 @@ def test_parameter_modes() -> None:
     assert cfg4 is not None
     assert isinstance(cfg4.damping.two, ZeroTwoBody)
     assert cfg4.damping.three is None
-    assert (
-        cfg4.param.rs6 is not None
-        and pytest.approx(float(cfg4.param.rs6)) == 1.217
+    assert cfg4.param.rs6 is not None
+    torch.testing.assert_close(
+        float(cfg4.param.rs6), 1.217, atol=1e-12, rtol=1e-6
     )
 
     # Mode 4b: D3 with explicit 3B zero-avg enabled
@@ -211,8 +210,11 @@ def test_damping_aliases_and_cutoff_conversion() -> None:
         and calc_bjm._resolved_config is not None
     )
     assert isinstance(calc_bjm._resolved_config.damping.two, RationalTwoBody)
-    assert float(calc_bj._resolved_config.param.s8) != pytest.approx(  # type: ignore[arg-type]
-        float(calc_bjm._resolved_config.param.s8)  # type: ignore[arg-type]
+    assert not math.isclose(
+        float(calc_bj._resolved_config.param.s8),  # type: ignore[arg-type]
+        float(calc_bjm._resolved_config.param.s8),  # type: ignore[arg-type]
+        rel_tol=1e-6,
+        abs_tol=1e-12,
     )
 
     # Zero / CHG aliases on D3
@@ -228,7 +230,9 @@ def test_damping_aliases_and_cutoff_conversion() -> None:
         if e_zero_ref is None:
             e_zero_ref = e_val
         else:
-            assert pytest.approx(e_zero_ref, rel=1e-14, abs=1e-14) == e_val
+            torch.testing.assert_close(
+                e_val, e_zero_ref, atol=1e-14, rtol=1e-14
+            )
 
     # Modified zero aliases on D3
     e_mzero_ref: float | None = None
@@ -245,7 +249,9 @@ def test_damping_aliases_and_cutoff_conversion() -> None:
         if e_mzero_ref is None:
             e_mzero_ref = e_val
         else:
-            assert pytest.approx(e_mzero_ref, rel=1e-14, abs=1e-14) == e_val
+            torch.testing.assert_close(
+                e_val, e_mzero_ref, atol=1e-14, rtol=1e-14
+            )
 
     # Optimized power aliases on D3
     e_op_ref: float | None = None
@@ -269,7 +275,7 @@ def test_damping_aliases_and_cutoff_conversion() -> None:
         if e_op_ref is None:
             e_op_ref = e_val
         else:
-            assert pytest.approx(e_op_ref, rel=1e-14, abs=1e-14) == e_val
+            torch.testing.assert_close(e_val, e_op_ref, atol=1e-14, rtol=1e-14)
 
     # Fermi aliases on D1 and D2
     for model_name, method_name, alias in (
@@ -298,10 +304,18 @@ def test_damping_aliases_and_cutoff_conversion() -> None:
         },
     )
     cutoff = calc_cut._resolved_config.cutoff  # type: ignore[union-attr]
-    assert pytest.approx(float(cutoff.disp2)) == 25.0 / Bohr
-    assert pytest.approx(float(cutoff.disp3)) == 15.0 / Bohr
-    assert pytest.approx(float(cutoff.cn)) == 10.0 / Bohr
-    assert pytest.approx(float(cutoff.cn_eeq)) == 12.0 / Bohr
+    torch.testing.assert_close(
+        25.0 / Bohr, float(cutoff.disp2), atol=1e-12, rtol=1e-6
+    )
+    torch.testing.assert_close(
+        15.0 / Bohr, float(cutoff.disp3), atol=1e-12, rtol=1e-6
+    )
+    torch.testing.assert_close(
+        10.0 / Bohr, float(cutoff.cn), atol=1e-12, rtol=1e-6
+    )
+    torch.testing.assert_close(
+        12.0 / Bohr, float(cutoff.cn_eeq), atol=1e-12, rtol=1e-6
+    )
 
     native_cut = Cutoff(disp2=45.0, disp3=22.0, cn=18.0, cn_eeq=20.0)
     calc_native_cut = DFTD(
@@ -310,9 +324,11 @@ def test_damping_aliases_and_cutoff_conversion() -> None:
         realspace_cutoff=native_cut,
     )
     assert calc_native_cut._resolved_config is not None
-    assert (
-        pytest.approx(float(calc_native_cut._resolved_config.cutoff.disp2))
-        == 45.0
+    torch.testing.assert_close(
+        45.0,
+        float(calc_native_cut._resolved_config.cutoff.disp2),
+        atol=1e-12,
+        rtol=1e-6,
     )
 
 
@@ -353,9 +369,8 @@ def test_damping_object_dispatch_and_parameter_resolution() -> None:
         ).sum()
         g_nat = torch.autograd.grad(e_nat, pos_grad)[0]
         f_nat = (-g_nat.detach().numpy()) * (Hartree / Bohr)
-        assert (
-            pytest.approx(float(e_nat.item()) * Hartree, rel=1e-14, abs=1e-14)
-            == e_ase
+        torch.testing.assert_close(
+            e_ase, float(e_nat.item()) * Hartree, atol=1e-14, rtol=1e-14
         )
         np.testing.assert_allclose(f_ase, f_nat, rtol=1e-13, atol=1e-13)
 
@@ -407,9 +422,8 @@ def test_damping_object_dispatch_and_parameter_resolution() -> None:
         atoms.calc = calc_str
         e_str = atoms.get_potential_energy()
         atoms.calc = calc
-        assert (
-            pytest.approx(e_str, rel=1e-14, abs=1e-14)
-            == atoms.get_potential_energy()
+        torch.testing.assert_close(
+            atoms.get_potential_energy(), e_str, atol=1e-14, rtol=1e-14
         )
 
     # 2. Explicit ThreeBodyDamping instances in damping_hint={"3b": ...}
@@ -644,10 +658,11 @@ def test_all_seven_models_energy_and_forces_evaluation(
     assert energy < 0.0
     assert isinstance(energies, np.ndarray)
     assert energies.shape == (3,)
-    assert pytest.approx(float(energies.sum()), rel=1e-14, abs=1e-14) == energy
-    assert (
-        pytest.approx(atoms.calc.results["free_energy"], rel=1e-14, abs=1e-14)
-        == energy
+    torch.testing.assert_close(
+        energy, float(energies.sum()), atol=1e-14, rtol=1e-14
+    )
+    torch.testing.assert_close(
+        energy, atoms.calc.results["free_energy"], atol=1e-14, rtol=1e-14
     )
 
     assert isinstance(forces, np.ndarray)
@@ -761,9 +776,8 @@ def test_direct_numerical_parity_with_native_dftd(
     grad_native = torch.autograd.grad(e_native, pos_bohr)[0]
     f_native = (-grad_native.detach().numpy()) * (Hartree / Bohr)
 
-    assert (
-        pytest.approx(float(e_native.item()) * Hartree, rel=1e-14, abs=1e-14)
-        == e_ase
+    torch.testing.assert_close(
+        e_ase, float(e_native.item()) * Hartree, atol=1e-14, rtol=1e-14
     )
     np.testing.assert_allclose(
         es_ase, es_native.detach().numpy() * Hartree, rtol=1e-14, atol=1e-14
@@ -790,9 +804,11 @@ def test_fortran_dftd_ase_reference_parity() -> None:
             [+5.97028977e-21, +4.98420762e-05, -1.28883224e-04],
         ]
     )
-    assert (
-        pytest.approx(-0.021665446836610567, abs=1e-9)
-        == atoms1.get_potential_energy()
+    torch.testing.assert_close(
+        atoms1.get_potential_energy(),
+        -0.021665446836610567,
+        atol=1e-9,
+        rtol=0.0,
     )
     np.testing.assert_allclose(atoms1.get_forces(), ref_forces1, atol=1e-6)
 
@@ -813,9 +829,11 @@ def test_fortran_dftd_ase_reference_parity() -> None:
             [1.57814347e-03, 5.62735538e-19, 5.57602199e-04],
         ]
     )
-    assert (
-        pytest.approx(-0.16377494406788423, abs=1e-12)
-        == atoms2.get_potential_energy()
+    torch.testing.assert_close(
+        atoms2.get_potential_energy(),
+        -0.16377494406788423,
+        atol=1e-12,
+        rtol=0.0,
     )
     np.testing.assert_allclose(atoms2.get_forces(), ref_forces2, atol=1e-6)
 
@@ -835,9 +853,11 @@ def test_fortran_dftd_ase_reference_parity() -> None:
         ),
     )
     atoms3.calc = DFTD(method="BLYP", model="d3s")
-    assert (
-        pytest.approx(-1.0101127823439129e-02 * Hartree, abs=1e-9)
-        == atoms3.get_potential_energy()
+    torch.testing.assert_close(
+        atoms3.get_potential_energy(),
+        -1.0101127823439129e-02 * Hartree,
+        atol=1e-9,
+        rtol=0.0,
     )
     np.testing.assert_allclose(
         np.sum(atoms3.get_forces(), axis=0), np.zeros(3), atol=1e-12
@@ -846,9 +866,11 @@ def test_fortran_dftd_ase_reference_parity() -> None:
     # 4. PBE-D4 without ATM (3b="none") on bicyclobutane
     atoms4 = molecule("bicyclobutane")
     atoms4.calc = DFTD(method="PBE", model="d4", damping_hint={"3b": "none"})
-    assert (
-        pytest.approx(-0.15427642282371362, abs=1e-12)
-        == atoms4.get_potential_energy()
+    torch.testing.assert_close(
+        atoms4.get_potential_energy(),
+        -0.15427642282371362,
+        atol=1e-12,
+        rtol=0.0,
     )
 
     # 5. TPSS-D4 on C2H6CHOH (energy + forces)
@@ -870,18 +892,19 @@ def test_fortran_dftd_ase_reference_parity() -> None:
             [-4.80380448e-03, +3.72436466e-03, -3.53417437e-04],
         ]
     )
-    assert (
-        pytest.approx(-0.24206732765720423, abs=1e-8)
-        == atoms5.get_potential_energy()
+    torch.testing.assert_close(
+        atoms5.get_potential_energy(), -0.24206732765720423, atol=1e-8, rtol=0.0
     )
     np.testing.assert_allclose(atoms5.get_forces(), ref_forces5, atol=1e-6)
 
     # 6. PBE-D4 on H2O
     atoms6 = molecule("H2O")
     atoms6.calc = DFTD4(method="pbe")
-    assert (
-        pytest.approx(-0.005358475432239303, abs=1e-10)
-        == atoms6.get_potential_energy()
+    torch.testing.assert_close(
+        atoms6.get_potential_energy(),
+        -0.005358475432239303,
+        atol=1e-10,
+        rtol=0.0,
     )
 
     # 7. PBE-D3(BJ) on MB16-43-01 (from Fortran test_ase_dftd3_bj)
@@ -912,9 +935,11 @@ def test_fortran_dftd_ase_reference_parity() -> None:
         ),
     )
     atoms7.calc = DFTD3(method="PBE")
-    assert (
-        pytest.approx(-1.7882220155186028e-02 * Hartree, abs=1e-9)
-        == atoms7.get_potential_energy()
+    torch.testing.assert_close(
+        atoms7.get_potential_energy(),
+        -1.7882220155186028e-02 * Hartree,
+        atol=1e-9,
+        rtol=0.0,
     )
 
     # 8. RPBE-D3(0) on MB16-43-09 (from Fortran test_ase_dftd3_zero)
@@ -947,9 +972,11 @@ def test_fortran_dftd_ase_reference_parity() -> None:
     atoms8.calc = DFTD3(
         method="RPBE", damping_hint={"2b": "zero", "3b": "none"}
     )
-    assert (
-        pytest.approx(-2.0178760785797962e-02 * Hartree, abs=1e-9)
-        == atoms8.get_potential_energy()
+    torch.testing.assert_close(
+        atoms8.get_potential_energy(),
+        -2.0178760785797962e-02 * Hartree,
+        atol=1e-9,
+        rtol=0.0,
     )
 
 
@@ -1019,7 +1046,7 @@ def test_dtype_and_gradient_contexts() -> None:
     e32 = atoms32.get_potential_energy()
     f32 = atoms32.get_forces()
 
-    assert pytest.approx(e64, rel=1e-5, abs=1e-5) == e32
+    torch.testing.assert_close(e32, e64, atol=1e-5, rtol=1e-5)
     np.testing.assert_allclose(f32, f64, rtol=1e-4, atol=1e-5)
     assert torch.get_default_dtype() == default_dtype_before
 
@@ -1031,7 +1058,7 @@ def test_dtype_and_gradient_contexts() -> None:
         e_ng = atoms_ng.get_potential_energy()
         f_ng = atoms_ng.get_forces()
         assert not torch.is_grad_enabled()
-    assert pytest.approx(e64, rel=1e-14, abs=1e-14) == e_ng
+    torch.testing.assert_close(e_ng, e64, atol=1e-14, rtol=1e-14)
     np.testing.assert_allclose(f_ng, f64, rtol=1e-13, atol=1e-13)
 
     # Test under torch.inference_mode()
@@ -1042,7 +1069,7 @@ def test_dtype_and_gradient_contexts() -> None:
         e_im = atoms_im.get_potential_energy()
         f_im = atoms_im.get_forces()
         assert torch.is_inference_mode_enabled()
-    assert pytest.approx(e64, rel=1e-14, abs=1e-14) == e_im
+    torch.testing.assert_close(e_im, e64, atol=1e-14, rtol=1e-14)
     np.testing.assert_allclose(f_im, f64, rtol=1e-13, atol=1e-13)
 
 
@@ -1102,7 +1129,7 @@ def test_periodic_fortran_reference_parity_all_models() -> None:
             ref_f0_ev_ang = -np.asarray(ref["grad0"], dtype=np.float64) * (
                 Hartree / Bohr
             )
-            assert pytest.approx(ref_e_ev, rel=1e-12, abs=1e-12) == e_ase
+            torch.testing.assert_close(e_ase, ref_e_ev, atol=1e-12, rtol=1e-12)
             np.testing.assert_allclose(
                 f_ase[0], ref_f0_ev_ang, rtol=1e-11, atol=1e-11
             )
@@ -1156,9 +1183,11 @@ def test_periodic_fortran_reference_parity_all_models() -> None:
             damping_hint=hint,
             realspace_cutoff=cut_dict,
         )
-        assert (
-            pytest.approx(ref_eh * Hartree, rel=1e-11, abs=1e-11)
-            == atoms_x23.get_potential_energy()
+        torch.testing.assert_close(
+            atoms_x23.get_potential_energy(),
+            ref_eh * Hartree,
+            atol=1e-11,
+            rtol=1e-11,
         )
 
 
@@ -1291,26 +1320,32 @@ def test_periodic_stress_central_finite_differences_and_virial_identity(
         full_3x3_to_voigt_6_stress(stress_3x3_fd), dtype=np.float64
     )
     # Check Voigt ordering explicitly: xx, yy, zz, yz, xz, xy
-    assert pytest.approx(stress_3x3_fd[0, 0], rel=1e-14) == stress_voigt_fd[0]
-    assert pytest.approx(stress_3x3_fd[1, 1], rel=1e-14) == stress_voigt_fd[1]
-    assert pytest.approx(stress_3x3_fd[2, 2], rel=1e-14) == stress_voigt_fd[2]
-    assert (
-        pytest.approx(
-            0.5 * (stress_3x3_fd[1, 2] + stress_3x3_fd[2, 1]), rel=1e-14
-        )
-        == stress_voigt_fd[3]
+    torch.testing.assert_close(
+        stress_voigt_fd[0], stress_3x3_fd[0, 0], atol=1e-12, rtol=1e-14
     )
-    assert (
-        pytest.approx(
-            0.5 * (stress_3x3_fd[0, 2] + stress_3x3_fd[2, 0]), rel=1e-14
-        )
-        == stress_voigt_fd[4]
+    torch.testing.assert_close(
+        stress_voigt_fd[1], stress_3x3_fd[1, 1], atol=1e-12, rtol=1e-14
     )
-    assert (
-        pytest.approx(
-            0.5 * (stress_3x3_fd[0, 1] + stress_3x3_fd[1, 0]), rel=1e-14
-        )
-        == stress_voigt_fd[5]
+    torch.testing.assert_close(
+        stress_voigt_fd[2], stress_3x3_fd[2, 2], atol=1e-12, rtol=1e-14
+    )
+    torch.testing.assert_close(
+        stress_voigt_fd[3],
+        0.5 * (stress_3x3_fd[1, 2] + stress_3x3_fd[2, 1]),
+        atol=1e-12,
+        rtol=1e-14,
+    )
+    torch.testing.assert_close(
+        stress_voigt_fd[4],
+        0.5 * (stress_3x3_fd[0, 2] + stress_3x3_fd[2, 0]),
+        atol=1e-12,
+        rtol=1e-14,
+    )
+    torch.testing.assert_close(
+        stress_voigt_fd[5],
+        0.5 * (stress_3x3_fd[0, 1] + stress_3x3_fd[1, 0]),
+        atol=1e-12,
+        rtol=1e-14,
     )
 
     np.testing.assert_allclose(
@@ -1402,18 +1437,16 @@ def test_charge_workflows_and_validation() -> None:
     atoms_initq = molecule("H2O")
     atoms_initq.set_initial_charges([0.4, 0.3, 0.3])
     atoms_initq.calc = DFTD(method="PBE", model="d4")
-    assert (
-        pytest.approx(e_cation, rel=1e-14, abs=1e-14)
-        == atoms_initq.get_potential_energy()
+    torch.testing.assert_close(
+        atoms_initq.get_potential_energy(), e_cation, atol=1e-14, rtol=1e-14
     )
 
     # Explicit charge=0.0 overrides nonzero initial_charges
     atoms_override = molecule("H2O")
     atoms_override.set_initial_charges([0.4, 0.3, 0.3])
     atoms_override.calc = DFTD(method="PBE", model="d4", charge=0.0)
-    assert (
-        pytest.approx(e_neutral, rel=1e-14, abs=1e-14)
-        == atoms_override.get_potential_energy()
+    torch.testing.assert_close(
+        atoms_override.get_potential_energy(), e_neutral, atol=1e-14, rtol=1e-14
     )
 
     # 2. 3D periodic automatic EEQ
@@ -1469,9 +1502,8 @@ def test_charge_workflows_and_validation() -> None:
         q=torch.tensor(q_custom, dtype=torch.float64),
     ).sum()
     g_nat_ext = torch.autograd.grad(e_nat_ext, pos_t)[0]
-    assert (
-        pytest.approx(float(e_nat_ext.item()) * Hartree, rel=1e-14, abs=1e-14)
-        == e_ext
+    torch.testing.assert_close(
+        e_ext, float(e_nat_ext.item()) * Hartree, atol=1e-14, rtol=1e-14
     )
     np.testing.assert_allclose(
         f_ext,
@@ -1564,41 +1596,50 @@ def test_ase_lifecycle_parameter_set_and_defensive_copies() -> None:
     tweaks["s8"] = 99.0
     hint["3b"] = "none"
     cut["disp2"] = 1.0
-    assert calc.parameters["params_tweaks"]["s8"] == pytest.approx(0.9)
+    torch.testing.assert_close(
+        calc.parameters["params_tweaks"]["s8"], 0.9, atol=1e-12, rtol=1e-6
+    )
     assert calc.parameters["damping_hint"]["3b"] == "zero_d4"
-    assert calc.parameters["realspace_cutoff"]["disp2"] == pytest.approx(30.0)
-    assert atoms.get_potential_energy() == pytest.approx(
-        e0, rel=1e-15, abs=1e-15
+    torch.testing.assert_close(
+        calc.parameters["realspace_cutoff"]["disp2"],
+        30.0,
+        atol=1e-12,
+        rtol=1e-6,
+    )
+    torch.testing.assert_close(
+        atoms.get_potential_energy(), e0, atol=1e-15, rtol=1e-15
     )
 
     # Updating method and model via .set() clears results and recomputes
     calc.set(method="PBE", model="d3", params_tweaks=None, damping_hint=None)
     assert calc.results == {}
     e_d3_pbe = atoms.get_potential_energy()
-    assert e_d3_pbe != pytest.approx(e0, rel=1e-4)
+    assert not math.isclose(e_d3_pbe, e0, rel_tol=1e-4, abs_tol=1e-12)
 
     # Updating method changes energy
     calc.set(method="B3LYP")
     assert calc.results == {}
     e_d3_b3lyp = atoms.get_potential_energy()
-    assert e_d3_b3lyp != pytest.approx(e_d3_pbe, rel=1e-4)
+    assert not math.isclose(e_d3_b3lyp, e_d3_pbe, rel_tol=1e-4, abs_tol=1e-12)
 
     # Updating damping_hint to zero damping changes energy
     calc.set(method="PBE", damping_hint={"2b": "zero"})
     assert calc.results == {}
     e_d3_zero = atoms.get_potential_energy()
-    assert e_d3_zero != pytest.approx(e_d3_pbe, rel=1e-4)
+    assert not math.isclose(e_d3_zero, e_d3_pbe, rel_tol=1e-4, abs_tol=1e-12)
 
     # Updating params_tweaks changes energy
     calc.set(damping_hint={"2b": "rational"}, params_tweaks={"s8": 2.5})
     assert calc.results == {}
     e_d3_tweaked = atoms.get_potential_energy()
-    assert e_d3_tweaked != pytest.approx(e_d3_pbe, rel=1e-4)
+    assert not math.isclose(e_d3_tweaked, e_d3_pbe, rel_tol=1e-4, abs_tol=1e-12)
 
     # Updating realspace_cutoff changes energy when cutoff is shorter than bond distance
     calc.set(params_tweaks=None, realspace_cutoff={"disp2": 0.5})
     assert calc.results == {}
-    assert atoms.get_potential_energy() == pytest.approx(0.0, abs=1e-12)
+    torch.testing.assert_close(
+        atoms.get_potential_energy(), 0.0, atol=1e-12, rtol=0.0
+    )
 
     # Updating model to d4 and changing charge, charges_key, dtype, compute_stress
     calc.set(
@@ -1611,18 +1652,18 @@ def test_ase_lifecycle_parameter_set_and_defensive_copies() -> None:
     calc.set(charge=1.0)
     assert calc.results == {}
     e_d4_q1 = atoms.get_potential_energy()
-    assert e_d4_q1 != pytest.approx(e_d4_q0, rel=1e-4)
+    assert not math.isclose(e_d4_q1, e_d4_q0, rel_tol=1e-4, abs_tol=1e-12)
 
     atoms.set_array("ext_q", np.array([-0.5, 0.25, 0.25], dtype=np.float64))
     calc.set(charge=None, charges_key="ext_q")
     assert calc.results == {}
     e_d4_ext = atoms.get_potential_energy()
-    assert e_d4_ext != pytest.approx(e_d4_q0, rel=1e-4)
+    assert not math.isclose(e_d4_ext, e_d4_q0, rel_tol=1e-4, abs_tol=1e-12)
 
     calc.set(dtype=torch.float32)
     assert calc.results == {}
     e_d4_f32 = atoms.get_potential_energy()
-    assert e_d4_f32 == pytest.approx(e_d4_ext, rel=1e-5, abs=1e-5)
+    torch.testing.assert_close(e_d4_f32, e_d4_ext, atol=1e-5, rtol=1e-5)
 
     calc.set(dtype=torch.float64, compute_stress=False)
     assert "stress" not in calc.implemented_properties
@@ -1710,7 +1751,7 @@ def test_ase_lifecycle_geometry_and_charge_array_invalidation(
     assert "arrays:q_custom" in calc.check_state(atoms)
     e2 = atoms.get_potential_energy()
     assert call_count == 4
-    assert e2 != pytest.approx(e1, rel=1e-4)
+    assert not math.isclose(e2, e1, rel_tol=1e-4, abs_tol=1e-12)
 
     # 6. In-place mutation of atoms.arrays[charges_key][i] also invalidates cache!
     atoms.arrays["q_custom"][0] = -0.9
@@ -1719,28 +1760,28 @@ def test_ase_lifecycle_geometry_and_charge_array_invalidation(
     assert "arrays:q_custom" in calc.check_state(atoms)
     e3 = atoms.get_potential_energy()
     assert call_count == 5
-    assert e3 != pytest.approx(e2, rel=1e-4)
+    assert not math.isclose(e3, e2, rel_tol=1e-4, abs_tol=1e-12)
 
     # 7. Standard ASE geometry changes: positions, cell, numbers, pbc, initial_charges
     atoms.positions[1, 0] += 0.08
     e4 = atoms.get_potential_energy()
     assert call_count == 6
-    assert e4 != pytest.approx(e3, rel=1e-4)
+    assert not math.isclose(e4, e3, rel_tol=1e-4, abs_tol=1e-12)
 
     atoms.set_cell([6.3, 6.3, 6.3], scale_atoms=True)
     e5 = atoms.get_potential_energy()
     assert call_count == 7
-    assert e5 != pytest.approx(e4, rel=1e-4)
+    assert not math.isclose(e5, e4, rel_tol=1e-4, abs_tol=1e-12)
 
     atoms.numbers[0] = 16  # O -> S
     e6 = atoms.get_potential_energy()
     assert call_count == 8
-    assert e6 != pytest.approx(e5, rel=1e-4)
+    assert not math.isclose(e6, e5, rel_tol=1e-4, abs_tol=1e-12)
 
     atoms.set_pbc([False, False, False])
     e7 = atoms.get_potential_energy()
     assert call_count == 9
-    assert e7 != pytest.approx(e6, rel=1e-4)
+    assert not math.isclose(e7, e6, rel_tol=1e-4, abs_tol=1e-12)
 
     # Switch to automatic EEQ (charges_key=None) and verify initial_charges invalidation
     calc.set(charges_key=None)
@@ -1749,7 +1790,7 @@ def test_ase_lifecycle_geometry_and_charge_array_invalidation(
     atoms.set_initial_charges([1.0, 0.0, 0.0])
     e9 = atoms.get_potential_energy()
     assert call_count == 11
-    assert e9 != pytest.approx(e8, rel=1e-4)
+    assert not math.isclose(e9, e8, rel_tol=1e-4, abs_tol=1e-12)
 
 
 def test_ase_lifecycle_isolation_copy_and_repeated_updates() -> None:
@@ -1772,19 +1813,19 @@ def test_ase_lifecycle_isolation_copy_and_repeated_updates() -> None:
     assert "stress" not in calc2.implemented_properties
     assert calc1.parameters["method"] == "PBE"
     assert calc2.parameters["method"] == "B3LYP"
-    assert atoms1.get_potential_energy() == pytest.approx(
-        e1, rel=1e-15, abs=1e-15
+    torch.testing.assert_close(
+        atoms1.get_potential_energy(), e1, atol=1e-15, rtol=1e-15
     )
-    assert atoms2.get_potential_energy() == pytest.approx(
-        e2, rel=1e-15, abs=1e-15
+    torch.testing.assert_close(
+        atoms2.get_potential_energy(), e2, atol=1e-15, rtol=1e-15
     )
 
     # Atoms.copy() creates an independent Atoms object with calc=None
     atoms1_copy = atoms1.copy()
     assert atoms1_copy.calc is None
     atoms1_copy.positions[0, 0] += 0.5
-    assert atoms1.get_potential_energy() == pytest.approx(
-        e1, rel=1e-15, abs=1e-15
+    torch.testing.assert_close(
+        atoms1.get_potential_energy(), e1, atol=1e-15, rtol=1e-15
     )
 
     # 30 successive geometry updates do not retain tensors or autograd graphs
@@ -1836,15 +1877,14 @@ def test_ase_workflows_sum_calculator_and_optimization() -> None:
     atoms_sum.calc = SumCalculator([EMT(), DFTD(method="PBE", model="d4")])
     e_sum = atoms_sum.get_potential_energy()
     f_sum = atoms_sum.get_forces()
-    assert pytest.approx(e_emt + e_d4, rel=1e-14, abs=1e-14) == e_sum
+    torch.testing.assert_close(e_sum, e_emt + e_d4, atol=1e-14, rtol=1e-14)
     np.testing.assert_allclose(f_sum, f_emt + f_d4, rtol=1e-13, atol=1e-13)
 
     # 2. DFTD(...).add_calculator(EMT())
     atoms_add = atoms_base.copy()
     atoms_add.calc = DFTD(method="PBE", model="d4").add_calculator(EMT())
-    assert (
-        pytest.approx(e_sum, rel=1e-14, abs=1e-14)
-        == atoms_add.get_potential_energy()
+    torch.testing.assert_close(
+        atoms_add.get_potential_energy(), e_sum, atol=1e-14, rtol=1e-14
     )
     np.testing.assert_allclose(
         atoms_add.get_forces(), f_sum, rtol=1e-13, atol=1e-13
@@ -1889,9 +1929,11 @@ def test_ase_cuda_device_parity() -> None:
         method="PBE", model="d4", realspace_cutoff=cut, device="cuda"
     )
 
-    assert (
-        pytest.approx(atoms_cpu.get_potential_energy(), rel=1e-12, abs=1e-12)
-        == atoms_cuda.get_potential_energy()
+    torch.testing.assert_close(
+        atoms_cuda.get_potential_energy(),
+        atoms_cpu.get_potential_energy(),
+        atol=1e-12,
+        rtol=1e-12,
     )
     np.testing.assert_allclose(
         atoms_cuda.get_forces(), atoms_cpu.get_forces(), rtol=1e-11, atol=1e-11
@@ -1956,8 +1998,8 @@ def test_transactional_set_and_init_rollback() -> None:
         assert calc.implemented_properties == old_impl_props
         assert "energy" in calc.results
         assert "forces" in calc.results
-        assert atoms.get_potential_energy() == pytest.approx(
-            old_energy, rel=1e-15, abs=1e-15
+        torch.testing.assert_close(
+            atoms.get_potential_energy(), old_energy, atol=1e-15, rtol=1e-15
         )
         np.testing.assert_allclose(
             atoms.get_forces(), old_forces, rtol=0.0, atol=0.0
@@ -1968,7 +2010,7 @@ def test_transactional_set_and_init_rollback() -> None:
     assert calc.parameters["method"] == "B3LYP"
     assert calc.results == {}
     new_energy = atoms.get_potential_energy()
-    assert new_energy != pytest.approx(old_energy, rel=1e-4)
+    assert not math.isclose(new_energy, old_energy, rel_tol=1e-4, abs_tol=1e-12)
 
     # 4. Standalone calculator (not attached to Atoms)
     standalone = DFTD(method="PBE", model="d3")
@@ -1997,8 +2039,8 @@ def test_failure_path_cache_consistency_scenarios(
     ):
         atoms_a.get_stress()
     assert "stress" not in calc_a.results
-    assert atoms_a.get_potential_energy() == pytest.approx(
-        e0, rel=1e-15, abs=1e-15
+    torch.testing.assert_close(
+        atoms_a.get_potential_energy(), e0, atol=1e-15, rtol=1e-15
     )
     f0 = atoms_a.get_forces()
     assert f0.shape == (3, 3)
@@ -2027,8 +2069,8 @@ def test_failure_path_cache_consistency_scenarios(
 
     # Restore valid charge array -> calculation succeeds and matches original energy
     atoms_b.arrays["q"] = q_valid.copy()
-    assert atoms_b.get_potential_energy() == pytest.approx(
-        e_valid, rel=1e-15, abs=1e-15
+    torch.testing.assert_close(
+        atoms_b.get_potential_energy(), e_valid, atol=1e-15, rtol=1e-15
     )
 
     # Scenario C — Missing charge array followed by recovery
@@ -2040,8 +2082,8 @@ def test_failure_path_cache_consistency_scenarios(
     assert calc_c.results == {}
 
     atoms_c.set_array("missing", q_valid.copy())
-    assert atoms_c.get_potential_energy() == pytest.approx(
-        e_valid, rel=1e-15, abs=1e-15
+    torch.testing.assert_close(
+        atoms_c.get_potential_energy(), e_valid, atol=1e-15, rtol=1e-15
     )
 
     # Scenario D — Failed configuration update after valid calculation
@@ -2051,8 +2093,8 @@ def test_failure_path_cache_consistency_scenarios(
     e_d = atoms_d.get_potential_energy()
     with pytest.raises((InputError, ValueError)):
         calc_d.set(method="invalid")
-    assert atoms_d.get_potential_energy() == pytest.approx(
-        e_d, rel=1e-15, abs=1e-15
+    torch.testing.assert_close(
+        atoms_d.get_potential_energy(), e_d, atol=1e-15, rtol=1e-15
     )
 
     # Scenario E — Incremental property requests on a 3D periodic cell
@@ -2112,8 +2154,8 @@ def test_failure_path_cache_consistency_scenarios(
     }
 
     # Cached hits when geometry is unchanged
-    assert atoms_e.get_potential_energy() == pytest.approx(
-        e_step1, rel=1e-15, abs=1e-15
+    torch.testing.assert_close(
+        atoms_e.get_potential_energy(), e_step1, atol=1e-15, rtol=1e-15
     )
     np.testing.assert_allclose(
         atoms_e.get_forces(), f_step2, rtol=0.0, atol=0.0
@@ -2127,7 +2169,7 @@ def test_failure_path_cache_consistency_scenarios(
     atoms_e.set_cell([4.6, 4.6, 4.6], scale_atoms=True)
     e_new = atoms_e.get_potential_energy()
     assert eval_calls == 4
-    assert e_new != pytest.approx(e_step1, rel=1e-4)
+    assert not math.isclose(e_new, e_step1, rel_tol=1e-4, abs_tol=1e-12)
     assert "forces" not in calc_e.results
     assert "stress" not in calc_e.results
 
@@ -2163,8 +2205,11 @@ def test_ase_integer_model_id_dispatch_and_validation() -> None:
         atoms_str.calc = DFTD(
             method=method_name, model=str_name, params_tweaks=tweaks
         )
-        assert atoms_int.get_potential_energy() == pytest.approx(
-            atoms_str.get_potential_energy(), rel=1e-15, abs=1e-15
+        torch.testing.assert_close(
+            atoms_int.get_potential_energy(),
+            atoms_str.get_potential_energy(),
+            atol=1e-15,
+            rtol=1e-15,
         )
         np.testing.assert_allclose(
             atoms_int.get_forces(), atoms_str.get_forces(), rtol=0.0, atol=0.0
@@ -2218,7 +2263,9 @@ def test_no_silent_configuration_substitutions_audit() -> None:
         params_tweaks={"s6": 0.0, "s8": 0.0, "s9": 0.0},
     )
     atoms.calc = calc_all_zero
-    assert atoms.get_potential_energy() == pytest.approx(0.0, abs=1e-15)
+    torch.testing.assert_close(
+        atoms.get_potential_energy(), 0.0, atol=1e-15, rtol=0.0
+    )
     np.testing.assert_allclose(
         atoms.get_forces(), np.zeros((len(atoms), 3)), atol=1e-15
     )
@@ -2394,7 +2441,7 @@ def test_stateful_damping_and_mutable_param_cache_consistency(
     e1 = atoms.get_potential_energy()
     f1 = atoms.get_forces()
     e1_ref, f1_ref = eval_direct(calc_2b)
-    assert e1 == pytest.approx(e1_ref, rel=1e-14, abs=1e-14)
+    torch.testing.assert_close(e1, e1_ref, atol=1e-14, rtol=1e-14)
     np.testing.assert_allclose(f1, f1_ref, rtol=1e-13, atol=1e-13)
 
     # Mutate damping_2b.scale in place without calling calc.set()
@@ -2403,23 +2450,23 @@ def test_stateful_damping_and_mutable_param_cache_consistency(
     f2 = atoms.get_forces()
     e2_ref, f2_ref = eval_direct(calc_2b)
     assert abs(e2 - e1) > 5.0e-3
-    assert e2 == pytest.approx(2.0 * e1, rel=1e-14, abs=1e-14)
-    assert e2 == pytest.approx(e2_ref, rel=1e-14, abs=1e-14)
+    torch.testing.assert_close(e2, 2.0 * e1, atol=1e-14, rtol=1e-14)
+    torch.testing.assert_close(e2, e2_ref, atol=1e-14, rtol=1e-14)
     np.testing.assert_allclose(f2, 2.0 * f1, rtol=1e-13, atol=1e-13)
     np.testing.assert_allclose(f2, f2_ref, rtol=1e-13, atol=1e-13)
 
     # Also verify calc.get_potential_energy() (without explicit atoms argument) does not return stale energy
     damping_2b.scale = 0.5
     e_half = calc_2b.get_potential_energy()
-    assert e_half == pytest.approx(0.5 * e1, rel=1e-14, abs=1e-14)
+    torch.testing.assert_close(e_half, 0.5 * e1, atol=1e-14, rtol=1e-14)
 
     # 5. Explicit calc.set(damping_hint=same_instance) invalidates results
     damping_2b.scale = 1.75
     changed = calc_2b.set(damping_hint={"2b": damping_2b, "3b": "none"})
     assert "damping_hint" in changed
     assert calc_2b.results == {}
-    assert atoms.get_potential_energy() == pytest.approx(
-        1.75 * e1, rel=1e-14, abs=1e-14
+    torch.testing.assert_close(
+        atoms.get_potential_energy(), 1.75 * e1, atol=1e-14, rtol=1e-14
     )
 
     # 6. Stateful 3B damping subclass and full Damping container containing custom instances
@@ -2445,7 +2492,7 @@ def test_stateful_damping_and_mutable_param_cache_consistency(
     e3_1 = atoms_3b.get_potential_energy()
     f3_1 = atoms_3b.get_forces()
     e3_1_ref, f3_1_ref = eval_direct(calc_3b, atoms_3b)
-    assert e3_1 == pytest.approx(e3_1_ref, rel=1e-14, abs=1e-14)
+    torch.testing.assert_close(e3_1, e3_1_ref, atol=1e-14, rtol=1e-14)
     np.testing.assert_allclose(f3_1, f3_1_ref, rtol=1e-13, atol=1e-13)
 
     # Mutate 3B scale so 3B contribution changes energy and forces significantly
@@ -2454,7 +2501,7 @@ def test_stateful_damping_and_mutable_param_cache_consistency(
     f3_2 = atoms_3b.get_forces()
     e3_2_ref, f3_2_ref = eval_direct(calc_3b, atoms_3b)
     assert abs(e3_2 - e3_1) > 1.0e-3
-    assert e3_2 == pytest.approx(e3_2_ref, rel=1e-14, abs=1e-14)
+    torch.testing.assert_close(e3_2, e3_2_ref, atol=1e-14, rtol=1e-14)
     np.testing.assert_allclose(f3_2, f3_2_ref, rtol=1e-13, atol=1e-13)
 
     # Full Damping container with custom instances
@@ -2471,7 +2518,7 @@ def test_stateful_damping_and_mutable_param_cache_consistency(
     ec_2 = atoms.get_potential_energy()
     ec_2_ref, _ = eval_direct(calc_cont)
     assert abs(ec_2 - ec_1) > 5.0e-3
-    assert ec_2 == pytest.approx(ec_2_ref, rel=1e-14, abs=1e-14)
+    torch.testing.assert_close(ec_2, ec_2_ref, atol=1e-14, rtol=1e-14)
     assert "damping_hint" in calc_cont.set(damping_hint=damp_container)
     assert calc_cont.results == {}
 
@@ -2498,7 +2545,7 @@ def test_stateful_damping_and_mutable_param_cache_consistency(
     edp_2_ref, _ = eval_direct(calc_dp)
     assert call_count == 2
     assert abs(edp_2 - edp_1) > 1.0e-3
-    assert edp_2 == pytest.approx(edp_2_ref, rel=1e-14, abs=1e-14)
+    torch.testing.assert_close(edp_2, edp_2_ref, atol=1e-14, rtol=1e-14)
 
     # In-place mutation to NaN fails loudly and clears stale results
     s8_tensor.fill_(float("nan"))

@@ -121,7 +121,7 @@ def execute(
 
     pos = positions.clone().detach().requires_grad_(True)
     hess = tensor_to_numpy(calc.hessian(pos, charge))
-    assert pytest.approx(numhess, abs=atol, rel=rtol) == hess
+    torch.testing.assert_close(hess, numhess, atol=atol, rtol=rtol)
 
 
 @pytest.mark.parametrize("dtype", [torch.double])

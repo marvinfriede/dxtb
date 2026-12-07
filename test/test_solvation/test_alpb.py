@@ -63,7 +63,7 @@ def test_gb_single(dtype: torch.dtype, name: str, dielectric_constant=78.9):
     cache = gb.get_cache(numbers=numbers, positions=positions)
     energies = gb.get_monopole_atom_energy(cache, charges)
 
-    assert pytest.approx(energies.cpu(), abs=tol) == ref.cpu()
+    torch.testing.assert_close(ref.cpu(), energies.cpu(), atol=tol, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -89,7 +89,7 @@ def test_gb_still_single(
     cache = gb.get_cache(numbers=numbers, positions=positions)
     energies = gb.get_monopole_atom_energy(cache, charges)
 
-    assert pytest.approx(energies.cpu(), abs=tol) == ref.cpu()
+    torch.testing.assert_close(ref.cpu(), energies.cpu(), atol=tol, rtol=0.0)
 
 
 @pytest.mark.filterwarnings("ignore")
@@ -116,7 +116,9 @@ def test_gb_scf(dtype: torch.dtype, name: str, dielectric_constant=78.9):
 
     gsolv = results_sol.scf - results_vac.scf
 
-    assert pytest.approx(ref.cpu(), abs=tol) == gsolv.cpu()
+    torch.testing.assert_close(
+        gsolv.cpu(), ref.cpu(), atol=tol, rtol=0.0, check_dtype=False
+    )
 
 
 def test_gb_kernel_defaults_and_overrides() -> None:

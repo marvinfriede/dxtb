@@ -95,8 +95,8 @@ def test_element(partition: str, number: int) -> None:
 
     f1 = result1.fenergy.cpu()
     f2 = result2.fenergy.cpu()
-    assert pytest.approx(f1, abs=tol) == f2
+    torch.testing.assert_close(f2, f1, atol=tol, rtol=0.0)
 
     e1 = result1.energy.sum(-1).cpu()
     e2 = result2.energy.sum(-1).cpu()
-    assert pytest.approx(e1, abs=tol) == e2
+    torch.testing.assert_close(e2, e1, atol=tol, rtol=0.0)

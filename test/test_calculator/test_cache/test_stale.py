@@ -80,7 +80,9 @@ def test_no_grad_call_then_forces(par, driver: str) -> None:
     forces = calc.get_forces(pos)
 
     ref = _fresh_forces(numbers, positions, par, opts)
-    assert pytest.approx(ref.cpu(), abs=1e-10) == forces.detach().cpu()
+    torch.testing.assert_close(
+        forces.detach().cpu(), ref.cpu(), atol=1e-10, rtol=0.0
+    )
 
 
 @pytest.mark.parametrize("par", [GFN1_XTB, GFN2_XTB], ids=["gfn1", "gfn2"])
@@ -100,7 +102,9 @@ def test_new_leaf_same_values(par, driver: str) -> None:
     forces = calc.get_forces(positions.clone().requires_grad_(True))
 
     ref = _fresh_forces(numbers, positions, par, opts)
-    assert pytest.approx(ref.cpu(), abs=1e-10) == forces.detach().cpu()
+    torch.testing.assert_close(
+        forces.detach().cpu(), ref.cpu(), atol=1e-10, rtol=0.0
+    )
 
 
 @pytest.mark.parametrize("driver", drivers)

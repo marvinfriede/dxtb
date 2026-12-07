@@ -42,7 +42,9 @@ def test_calculator_device_string(par) -> None:
     ).get_energy(positions)
     calc = Calculator(numbers, par, opts=opts, device="cpu", dtype=torch.double)
     assert calc.device == positions.device
-    assert pytest.approx(ref.item(), abs=1e-12) == calc.get_energy(positions)
+    torch.testing.assert_close(
+        calc.get_energy(positions).item(), ref.item(), atol=1e-12, rtol=0.0
+    )
 
 
 def test_components_device_string() -> None:

@@ -209,7 +209,7 @@ def full_vs_implicit_autograd(
     pos = positions.clone().requires_grad_(True)
     forces = calc_full.forces(pos, charge, field=field_vector).detach()
 
-    assert pytest.approx(ref.cpu(), abs=1e-7, rel=1e-5) == forces.cpu()
+    torch.testing.assert_close(forces.cpu(), ref.cpu(), atol=1e-7, rtol=1e-5)
 
 
 @pytest.mark.grad

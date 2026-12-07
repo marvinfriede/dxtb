@@ -224,7 +224,9 @@ def test_autograd(dtype: torch.dtype, name: str) -> None:
     energy = disp.get_energy(pos, cache)
     (grad_autograd,) = torch.autograd.grad(energy.sum(), pos)
 
-    assert pytest.approx(ref.cpu(), abs=tol) == grad_autograd.detach().cpu()
+    torch.testing.assert_close(
+        grad_autograd.detach().cpu(), ref.cpu(), atol=tol, rtol=0.0
+    )
 
 
 @pytest.mark.grad
@@ -267,7 +269,9 @@ def test_autograd_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
 
     pos.detach_()
 
-    assert pytest.approx(ref.cpu(), abs=tol) == grad_autograd.detach().cpu()
+    torch.testing.assert_close(
+        grad_autograd.detach().cpu(), ref.cpu(), atol=tol, rtol=0.0
+    )
 
 
 @pytest.mark.grad
@@ -302,7 +306,9 @@ def test_backward(dtype: torch.dtype, name: str) -> None:
     pos.grad.data.zero_()
     grad_backward.detach_()
 
-    assert pytest.approx(ref.cpu(), abs=tol) == grad_backward.cpu()
+    torch.testing.assert_close(
+        grad_backward.cpu(), ref.cpu(), atol=tol, rtol=0.0
+    )
 
 
 @pytest.mark.grad
@@ -353,4 +359,6 @@ def test_backward_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
     pos.grad.data.zero_()
     grad_backward.detach_()
 
-    assert pytest.approx(ref.cpu(), abs=tol) == grad_backward.cpu()
+    torch.testing.assert_close(
+        grad_backward.cpu(), ref.cpu(), atol=tol, rtol=0.0
+    )

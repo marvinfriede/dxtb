@@ -64,7 +64,9 @@ def test_forces_after_energy(par, intdriver: int) -> None:
 
     calc = AutogradCalculator(numbers, par, opts=opts, **dd)
     calc.energy(positions.clone())
-    assert pytest.approx(ref.cpu(), abs=1e-10) == _forces(calc, positions).cpu()
+    torch.testing.assert_close(
+        _forces(calc, positions).cpu(), ref.cpu(), atol=1e-10, rtol=0.0
+    )
 
 
 @pytest.mark.parametrize("par, intdriver", methods)
@@ -75,4 +77,4 @@ def test_forces_twice_new_tensor(par, intdriver: int) -> None:
     calc = AutogradCalculator(numbers, par, opts=opts, **dd)
     first = _forces(calc, positions)
     second = _forces(calc, positions)
-    assert pytest.approx(first.cpu(), abs=1e-10) == second.cpu()
+    torch.testing.assert_close(second.cpu(), first.cpu(), atol=1e-10, rtol=0.0)

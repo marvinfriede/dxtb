@@ -46,7 +46,7 @@ def test_arithmetic(dtype: torch.dtype) -> None:
         **dd,
     )
 
-    assert pytest.approx(res.cpu()) == avg.cpu()
+    torch.testing.assert_close(avg.cpu(), res.cpu(), atol=1e-12, rtol=1e-6)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -64,7 +64,7 @@ def test_geometric(dtype: torch.dtype) -> None:
         **dd,
     )
 
-    assert pytest.approx(res.cpu()) == avg.cpu()
+    torch.testing.assert_close(avg.cpu(), res.cpu(), atol=1e-12, rtol=1e-6)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -82,4 +82,4 @@ def test_harmonic(dtype: torch.dtype) -> None:
         **dd,
     )
 
-    assert pytest.approx(res.cpu()) == avg.cpu()
+    torch.testing.assert_close(avg.cpu(), res.cpu(), atol=1e-12, rtol=1e-6)

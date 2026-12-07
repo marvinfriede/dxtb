@@ -90,7 +90,9 @@ def test_energy(dtype: torch.dtype) -> None:
         [2.2503513865961954e-003, 1.4865828898185342e-004], **dd
     )
     eat_dp = aes.get_dipole_atom_energy(cache, qat=qat, qdp=qdp, qqp=qqp)
-    assert pytest.approx(ref_eat_dp.cpu(), abs=tol) == eat_dp.cpu()
+    torch.testing.assert_close(
+        eat_dp.cpu(), ref_eat_dp.cpu(), atol=tol, rtol=0.0
+    )
 
     # Quadrupole energy
 
@@ -98,7 +100,9 @@ def test_energy(dtype: torch.dtype) -> None:
         [8.8356975916636538e-003, 1.0826758104690651e-005], **dd
     )
     eat_qp = aes.get_quadrupole_atom_energy(cache, qat=qat, qdp=qdp, qqp=qqp)
-    assert pytest.approx(ref_eat_qp.cpu(), abs=tol) == eat_qp.cpu()
+    torch.testing.assert_close(
+        eat_qp.cpu(), ref_eat_qp.cpu(), atol=tol, rtol=0.0
+    )
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -159,7 +163,9 @@ def test_potential(dtype: torch.dtype) -> None:
         [-4.1821215599096711e-004, -1.0724251999060196e-002], **dd
     )
     vat_mo = aes.get_monopole_atom_potential(cache, qat=qat, qdp=qdp, qqp=qqp)
-    assert pytest.approx(ref_vat_mo.cpu(), abs=tol) == vat_mo.cpu()
+    torch.testing.assert_close(
+        vat_mo.cpu(), ref_vat_mo.cpu(), atol=tol, rtol=0.0
+    )
 
     # Dipole potential
 
@@ -171,7 +177,9 @@ def test_potential(dtype: torch.dtype) -> None:
         **dd,
     )
     vat_dp = aes.get_dipole_atom_potential(cache, qat=qat, qdp=qdp, qqp=qqp)
-    assert pytest.approx(ref_vat_dp.cpu(), abs=tol) == vat_dp.cpu()
+    torch.testing.assert_close(
+        vat_dp.cpu(), ref_vat_dp.cpu(), atol=tol, rtol=0.0
+    )
 
     # Quadrupole potential
 
@@ -197,4 +205,6 @@ def test_potential(dtype: torch.dtype) -> None:
         **dd,
     )
     vat_qp = aes.get_quadrupole_atom_potential(cache, qat=qat, qdp=qdp, qqp=qqp)
-    assert pytest.approx(ref_vat_qp.cpu(), abs=tol) == vat_qp.cpu()
+    torch.testing.assert_close(
+        vat_qp.cpu(), ref_vat_qp.cpu(), atol=tol, rtol=0.0
+    )

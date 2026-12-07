@@ -121,14 +121,14 @@ def execute(
     num = tensor_to_numpy(
         calc.dipole_numerical(positions, charge, field=field_vector)
     )
-    assert pytest.approx(npref, abs=atol, rel=rtol) == num
+    torch.testing.assert_close(num, npref, atol=atol, rtol=rtol)
 
     # Explicit field values remain differentiable without list mutation.
     field_vector.requires_grad_(True)
 
     dip = tensor_to_numpy(calc.dipole(positions, charge, field=field_vector))
-    assert pytest.approx(npref, abs=atol, rel=rtol) == dip
-    assert pytest.approx(num, abs=atol, rel=rtol) == dip
+    torch.testing.assert_close(dip, npref, atol=atol, rtol=rtol)
+    torch.testing.assert_close(dip, num, atol=atol, rtol=rtol)
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
@@ -234,8 +234,8 @@ def test_batch_settings(
         **dd,
     )
 
-    dipole = tensor_to_numpy(calc.dipole(positions, charge, field=field_vector))
-    assert pytest.approx(ref.cpu(), abs=1e-4) == dipole
+    dipole = calc.dipole(positions, charge, field=field_vector).detach().cpu()
+    torch.testing.assert_close(dipole, ref.cpu(), atol=1e-4, rtol=0.0)
 
 
 @pytest.mark.skipif(not has_libcint, reason="libcint not available")
@@ -285,5 +285,5 @@ def test_batch_unconverged(dtype: torch.dtype, name1: str, name2: str) -> None:
         **dd,
     )
 
-    dipole = tensor_to_numpy(calc.dipole(positions, charge, field=field_vector))
-    assert pytest.approx(ref.cpu(), abs=1e-2, rel=1e-3) == dipole
+    dipole = calc.dipole(positions, charge, field=field_vector).detach().cpu()
+    torch.testing.assert_close(dipole, ref.cpu(), atol=1e-2, rtol=1e-3)

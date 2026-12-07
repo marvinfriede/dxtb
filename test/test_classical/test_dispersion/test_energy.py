@@ -84,7 +84,7 @@ def test_disp_batch(dtype: torch.dtype) -> None:
         numbers, positions, param, c6, rvdw, r4r2, d3.damping.rational_damping
     )
     assert energy.dtype == dtype
-    assert pytest.approx(ref.cpu()) == energy.cpu()
+    torch.testing.assert_close(energy.cpu(), ref.cpu(), atol=1e-12, rtol=1e-6)
 
     # create copy as `par` lives in global scope
     _par = GFN1_XTB.model_copy(deep=True)
@@ -103,5 +103,5 @@ def test_disp_batch(dtype: torch.dtype) -> None:
     cache = disp.get_cache(numbers)
     edisp = disp.get_energy(positions, cache)
     assert edisp.dtype == dtype
-    assert pytest.approx(edisp.cpu()) == ref.cpu()
-    assert pytest.approx(edisp.cpu()) == energy.cpu()
+    torch.testing.assert_close(ref.cpu(), edisp.cpu(), atol=1e-12, rtol=1e-6)
+    torch.testing.assert_close(energy.cpu(), edisp.cpu(), atol=1e-12, rtol=1e-6)

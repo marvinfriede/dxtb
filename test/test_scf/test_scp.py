@@ -74,7 +74,7 @@ def single(
 
     result = calc.singlepoint(positions, charges)
     res = result.scf.sum(-1)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == res.cpu()
+    torch.testing.assert_close(res.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.filterwarnings("ignore")
@@ -179,7 +179,7 @@ def batched(
 
     result = calc.singlepoint(positions, charges)
     res = result.scf.sum(-1)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == res.cpu()
+    torch.testing.assert_close(res.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 # Unrolled (full gradient tracking) runs are not combined with Broyden. The
@@ -291,4 +291,6 @@ def test_batch_three(
     )
 
     result = calc.singlepoint(positions, charges)
-    assert pytest.approx(ref.cpu(), abs=tol) == result.scf.sum(-1).cpu()
+    torch.testing.assert_close(
+        result.scf.sum(-1).cpu(), ref.cpu(), atol=tol, rtol=0.0
+    )

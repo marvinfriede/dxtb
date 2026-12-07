@@ -79,7 +79,9 @@ def test_energy_gradient_dipole_match_tblite(name: str, algorithm: str) -> None:
     calc, field = _calculator(numbers, algorithm, dd)
     dipole = calc.get_dipole(fresh(), field=field)
 
-    assert energy.detach().cpu() == pytest.approx(float(res.energy), abs=1e-6)
+    torch.testing.assert_close(
+        energy.item(), float(res.energy), atol=1e-6, rtol=0.0
+    )
     assert torch.allclose(-forces, res.gradient, atol=1e-7, rtol=0.0)
     assert torch.allclose(dipole, res.dipole, atol=1e-7, rtol=0.0)
 

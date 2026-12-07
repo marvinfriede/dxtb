@@ -48,7 +48,7 @@ def test_psi(name: str, dtype: torch.dtype):
     rvdw = VDW_D3(**dd)[numbers]
 
     psi = born.compute_psi(numbers, positions, rvdw)
-    assert pytest.approx(ref.cpu(), rel=1e-6, abs=tol) == psi.cpu()
+    torch.testing.assert_close(psi.cpu(), ref.cpu(), atol=tol, rtol=1e-6)
 
 
 def test_fail_shape():
@@ -89,7 +89,7 @@ def test_radii(name: str, dtype: torch.dtype):
     ref = sample["born"].to(**dd)
 
     rads = born.get_born_radii(numbers, positions)
-    assert pytest.approx(ref.cpu(), rel=1e-6, abs=tol) == rads.cpu()
+    torch.testing.assert_close(rads.cpu(), ref.cpu(), atol=tol, rtol=1e-6)
 
 
 @pytest.mark.parametrize("name1", ["MB16_43_01", "MB16_43_02"])
@@ -124,7 +124,7 @@ def test_psi_batch(name1: str, name2: str, dtype: torch.dtype):
     )
 
     psi = born.compute_psi(numbers, positions, rvdw)
-    assert pytest.approx(ref.cpu(), rel=1e-6, abs=tol) == psi.cpu()
+    torch.testing.assert_close(psi.cpu(), ref.cpu(), atol=tol, rtol=1e-6)
 
 
 @pytest.mark.parametrize("name1", ["MB16_43_01", "MB16_43_02"])
@@ -164,7 +164,7 @@ def test_radii_batch(name1: str, name2: str, dtype: torch.dtype):
     )
 
     rads = born.get_born_radii(numbers, positions, descreening=descreening)
-    assert pytest.approx(ref.cpu(), rel=1e-6, abs=tol) == rads.cpu()
+    torch.testing.assert_close(rads.cpu(), ref.cpu(), atol=tol, rtol=1e-6)
 
 
 @pytest.mark.grad

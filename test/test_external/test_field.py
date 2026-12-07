@@ -72,7 +72,7 @@ def test_single(dtype: torch.dtype, name: str) -> None:
 
     result = calc.singlepoint(positions, charges, field=field_vector)
     res = result.energy.sum(-1)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == res.cpu()
+    torch.testing.assert_close(res.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.skipif(not has_libcint, reason="Libcint not available.")
@@ -119,7 +119,7 @@ def test_batch(
 
     result = calc.singlepoint(positions, charges, field=field_vector)
     res = result.energy.sum(-1)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == res.cpu()
+    torch.testing.assert_close(res.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.skipif(not has_libcint, reason="Libcint not available.")
@@ -174,4 +174,4 @@ def test_batch_three(
 
     result = calc.singlepoint(positions, charges, field=field_vector)
     res = result.energy.sum(-1)
-    assert pytest.approx(ref.cpu(), abs=tol, rel=tol) == res.cpu()
+    torch.testing.assert_close(res.cpu(), ref.cpu(), atol=tol, rtol=tol)

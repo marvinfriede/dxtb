@@ -173,7 +173,7 @@ def test_param_calculator(dtype: torch.dtype) -> None:
     assert calc.system.refocc is not None
 
     occ = calc.ihelp.reduce_shell_to_atom(calc.system.refocc)
-    assert pytest.approx(ref.cpu()) == occ.cpu()
+    torch.testing.assert_close(occ.cpu(), ref.cpu(), atol=1e-12, rtol=1e-6)
 
 
 def _validate_param(par: Param) -> None:

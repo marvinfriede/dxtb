@@ -94,10 +94,10 @@ def test_pair_param() -> None:
     )
 
     kpair = get_pair_param(numbers, GFN1_XTB.hamiltonian.xtb.kpair)
-    assert pytest.approx(ref.cpu()) == kpair.cpu()
+    torch.testing.assert_close(kpair.cpu(), ref.cpu(), atol=1e-12, rtol=1e-6)
 
     kpair = get_pair_param(symbols, GFN1_XTB.hamiltonian.xtb.kpair)
-    assert pytest.approx(ref.cpu()) == kpair.cpu()
+    torch.testing.assert_close(kpair.cpu(), ref.cpu(), atol=1e-12, rtol=1e-6)
 
 
 def test_elem_param() -> None:

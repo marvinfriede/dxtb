@@ -72,7 +72,7 @@ def test_single(
     cache = rep.get_cache(numbers, ihelp)
     e = rep.get_energy(positions, cache)
 
-    assert pytest.approx(ref.cpu(), abs=tol) == e.sum(-1).cpu()
+    torch.testing.assert_close(e.sum(-1).cpu(), ref.cpu(), atol=tol, rtol=0.0)
 
 
 # Every sample is already checked individually in `test_single`; the batched
@@ -133,4 +133,4 @@ def test_batch(
     cache = rep.get_cache(numbers, ihelp)
     e = rep.get_energy(positions, cache)
 
-    assert pytest.approx(ref.cpu(), abs=tol) == e.sum(-1).cpu()
+    torch.testing.assert_close(e.sum(-1).cpu(), ref.cpu(), atol=tol, rtol=0.0)

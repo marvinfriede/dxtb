@@ -49,7 +49,7 @@ def test_single(dtype: torch.dtype, name: str) -> None:
     ref = load_from_npz(ref_overlap, name, dtype)
 
     s = calc_overlap(numbers, positions, GFN1_XTB, dd=dd)
-    assert pytest.approx(ref.cpu(), rel=tol, abs=tol) == s.cpu()
+    torch.testing.assert_close(s.cpu(), ref.cpu(), atol=tol, rtol=tol)
 
 
 @pytest.mark.parametrize("dtype", [torch.float])
@@ -82,8 +82,8 @@ def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
     )
 
     s = calc_overlap(numbers, positions, GFN1_XTB, dd=dd)
-    assert pytest.approx(s.cpu(), abs=tol) == s.mT.cpu()
-    assert pytest.approx(ref.cpu(), abs=tol) == s.cpu()
+    torch.testing.assert_close(s.mT.cpu(), s.cpu(), atol=tol, rtol=0.0)
+    torch.testing.assert_close(s.cpu(), ref.cpu(), atol=tol, rtol=0.0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float, torch.double])
@@ -122,4 +122,6 @@ def test_overlap_higher_orbitals(dtype: torch.dtype) -> None:
                 vec,
             )
 
-            assert pytest.approx(S.cpu(), rel=1e-05, abs=1e-03) == ref.cpu()
+            torch.testing.assert_close(
+                ref.cpu(), S.cpu(), atol=1e-03, rtol=1e-05
+            )
