@@ -502,6 +502,10 @@ def solve(
             f"Unknown differentiation policy '{config.differentiation}'."
         )
 
+    # Derivatives of this result are taken through the iterations that run
+    # below; second and higher derivatives are truncated (see the docstring
+    # of SCFDifferentiation.UNROLLED).
+
     settings = setup_solver_settings(config, guess.dtype)
     x0, prob = _variable_problem(guess, inputs, config, primal=False)
     if not eager:

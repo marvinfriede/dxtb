@@ -46,10 +46,79 @@ __all__ = ["SCFDifferentiation", "SCFProblem", "SCFVariable"]
 
 
 class SCFDifferentiation(str, Enum):
-    """Derivative policy for SCF calculations."""
+    r"""
+    Derivative policy for SCF calculations.
+
+    The SCF solves the fixed-point problem :math:`x^* = G(x^*, \theta)` for the
+    iterate :math:`x` (charges, potential, or Fock matrix); :math:`\theta`
+    collects the inputs (positions, fields, parameters). The two policies
+    differ in what they differentiate.
+    """
 
     IMPLICIT = "implicit"
+    r"""
+    Differentiate the converged root. By the implicit function theorem,
+
+    .. math::
+
+        \dfrac{\mathrm{d}x^*}{\mathrm{d}\theta}
+        = (I - J)^{-1} \dfrac{\partial G}{\partial \theta} ,
+        \qquad
+        J = \dfrac{\partial G}{\partial x}\bigg|_{x^*} ,
+
+    solved by a Krylov method at the root to the response tolerances
+    (``response_rtol``, ``response_atol``). The derivative does not depend on
+    the guess or on the solver history.
+    """
+
     UNROLLED = "unrolled"
+    r"""
+    Differentiate through the :math:`K` iterations
+    :math:`x_{k+1} = G(x_k, \theta)` that ran. The tangent obeys
+    :math:`\dot{x}_{k+1} = J \dot{x}_k + \partial G / \partial \theta`, so
+    from a guess that does not depend on :math:`\theta`
+
+    .. math::
+
+        \dfrac{\mathrm{d}x_K}{\mathrm{d}\theta}
+        = \sum_{k=0}^{K-1} J^k \, \dfrac{\partial G}{\partial \theta}
+        = \left(I - J^K\right) (I - J)^{-1}
+          \dfrac{\partial G}{\partial \theta} .
+
+    This misses the implicit response by
+    :math:`J^K (I - J)^{-1} \, \partial G / \partial \theta`, an error of
+    order :math:`\rho(J)^K`. Damping and Anderson acceleration change the
+    iteration map and the rate, not the fact that the derivative converges
+    only as the iterations continue.
+
+    The loop stops when the residual :math:`\lVert G(x_K) - x_K \rVert` is
+    small. That residual starts from the error of the guess,
+    :math:`\lVert x_0 - x^* \rVert`, while the tangent starts from zero, so
+    a good guess stops the loop before the tangent has converged, and the
+    remaining error is not reported. A guess that already is the solution
+    (H2 at zero field, by symmetry) stops after two iterations, and the
+    unrolled polarizability of H2 is then 1.4 % too small.
+
+    First derivatives are unaffected to first order: the energy is
+    stationary in :math:`x`, so the error of :math:`\mathrm{d}E /
+    \mathrm{d}\theta` scales with the primal error
+    :math:`\lVert x_K - x^* \rVert`. Second and third derivatives (Hessian,
+    polarizability, dipole and polarizability derivatives,
+    hyperpolarizability) depend on :math:`\mathrm{d}x_K / \mathrm{d}\theta`
+    and carry the truncation error. The property methods of the
+    :class:`~dxtb.Calculator` and the ``System`` therefore evaluate them at
+    the converged root (the fixed-:math:`\tilde{P}` route of
+    :mod:`dxtb._src.calculators.properties.functional`) whenever that route
+    is available, also for this policy. That route needs a converged root:
+    if the SCF does not converge within ``maxiter``, these methods raise
+    :class:`~dxtb._src.exceptions.SCFConvergenceError` instead of returning
+    the derivative of the truncated trajectory. Derivatives taken directly
+    through ``System.singlepoint`` stay unrolled.
+
+    Finite differences of an unrolled calculation approach the implicit
+    derivative, not the unrolled one: the displaced calculations take a
+    different number of iterations.
+    """
 
 
 class SCFVariable(str, Enum):

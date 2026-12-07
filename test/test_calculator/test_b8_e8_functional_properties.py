@@ -42,9 +42,9 @@ def _setup_model_and_calculator(method: object, numbers: tuple[int, ...]):
             if is_gfn2
             else scf_options("linear", "charge")
         ),
-        "maxiter": 3,
-        "x_atol": 0.0,
-        "x_atol_max": 0.0,
+        "maxiter": 50,
+        "x_atol": 1.0e-10,
+        "x_atol_max": 1.0e-10,
     }
     config = Config.create(**opts)
     par = ParamModule(method, **_DD)
@@ -259,14 +259,13 @@ def _setup_converged_model_and_calculator(
 ):
     """Build Contract B genuinely converged GFN1/GFN2 System and Calculator."""
     is_gfn2 = method is GFN2_XTB
-    maxiter = 10 if numbers == (1, 1) else (15 if is_gfn2 else 12)
     opts = {
         "method": labels.GFN2_XTB if is_gfn2 else labels.GFN1_XTB,
         "int_driver": labels.INTDRIVER_PYTORCH,
         "int_level": labels.INTLEVEL_QUADRUPOLE,
         "differentiation": "unrolled",
         **scf_options("anderson", "fock" if is_gfn2 else "charge"),
-        "maxiter": maxiter,
+        "maxiter": 50,
         "x_atol": 1.0e-12,
         "x_atol_max": 1.0e-12,
     }
@@ -701,9 +700,9 @@ def test_batched_calculator_autograd_properties_after_cutover(
         "int_level": labels.INTLEVEL_QUADRUPOLE,
         "differentiation": "unrolled",
         **scf_options("linear", "charge"),
-        "maxiter": 3,
-        "x_atol": 0.0,
-        "x_atol_max": 0.0,
+        "maxiter": 50,
+        "x_atol": 1.0e-10,
+        "x_atol_max": 1.0e-10,
     }
     model = Model(par=par, config=Config.create(**opts))
     sys_a = model.setup(nums_a)
@@ -780,9 +779,9 @@ def test_batched_calculator_autograd_third_order_graph_and_terminal_modes() -> (
         "int_level": labels.INTLEVEL_DIPOLE,
         "differentiation": "unrolled",
         **scf_options("linear", "charge"),
-        "maxiter": 2,
-        "x_atol": 0.0,
-        "x_atol_max": 0.0,
+        "maxiter": 50,
+        "x_atol": 1.0e-10,
+        "x_atol_max": 1.0e-10,
         "fermi_diff_order": 0,
         "verbosity": 0,
     }
@@ -894,9 +893,9 @@ def test_calculator_third_order_graph_composition_and_terminal_contract() -> (
         "int_level": labels.INTLEVEL_DIPOLE,
         "differentiation": "unrolled",
         **scf_options("linear", "charge"),
-        "maxiter": 2,
-        "x_atol": 0.0,
-        "x_atol_max": 0.0,
+        "maxiter": 50,
+        "x_atol": 1.0e-10,
+        "x_atol_max": 1.0e-10,
         "fermi_diff_order": 3,
         "verbosity": 0,
     }

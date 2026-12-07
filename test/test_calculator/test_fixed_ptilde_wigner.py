@@ -54,6 +54,9 @@ H2O_NUMS = torch.tensor([8, 1, 1], dtype=torch.int64)
 H2O_POS = torch.tensor(
     [[0.0, 0.0, -0.72], [-1.43, 0.0, 0.36], [1.43, 0.0, 0.36]], **DD64
 )
+# Symmetric: the SCF guess is the converged solution at zero field.
+H2_NUMS = torch.tensor([1, 1], dtype=torch.int64)
+H2_POS = torch.tensor([[0.0, 0.0, -0.7], [0.0, 0.0, 0.7]], **DD64)
 CH4_NUMS = torch.tensor([6, 1, 1, 1, 1], dtype=torch.int64)
 _A = 1.19
 CH4_POS = torch.tensor(
@@ -157,6 +160,68 @@ def _assert_forces_and_hessian(
     )
 
 
+def test_unrolled_higher_order_properties_use_converged_root() -> None:
+    """
+    Second- and third-order properties of an unrolled System are taken at the
+    converged root. For H2 at zero field the guess is already the solution, so
+    the unrolled SCF stops after two iterations and derivatives through it are
+    truncated.
+    """
+    # Tight SCF tolerance for the finite differences below.
+    unrolled = _make_system(
+        GFN1_XTB, H2_NUMS, differentiation="unrolled", x_atol=1e-10
+    )
+    implicit = _make_system(GFN1_XTB, H2_NUMS, x_atol=1e-10)
+    for prop in (
+        fn.system_hessian,
+        fn.system_polarizability,
+        fn.system_dipole_deriv,
+        fn.system_pol_deriv,
+        fn.system_hyperpolarizability,
+    ):
+        torch.testing.assert_close(
+            prop(unrolled, H2_POS), prop(implicit, H2_POS), atol=1e-12, rtol=0.0
+        )
+
+    # Central finite differences of the dipole (a first derivative, exact
+    # through the unrolled SCF) give the physical polarizability.
+    step = 1.0e-4
+    fd = torch.stack(
+        [
+            (
+                fn.system_dipole(unrolled, H2_POS, field=step * e)
+                - fn.system_dipole(unrolled, H2_POS, field=-step * e)
+            )
+            / (2 * step)
+            for e in torch.eye(3, **DD64)
+        ],
+        dim=-1,
+    )
+    alpha = fn.system_polarizability(unrolled, H2_POS)
+    torch.testing.assert_close(alpha, fd, atol=1e-6, rtol=0.0)
+
+    # AD directly through the unrolled SCF is truncated here.
+    zero = torch.zeros(3, **DD64)
+    truncated = _REF_POL_FN(unrolled, H2_POS, 0, None, zero, None)
+    assert (truncated - fd).abs().max() > 1e-2
+
+
+def test_unrolled_higher_order_properties_raise_without_convergence() -> None:
+    """
+    Second-order properties of an unrolled System need the converged root and
+    raise if the SCF stops at ``maxiter``. Forces follow the unrolled
+    iterations and do not.
+    """
+    sys = _make_system(
+        GFN1_XTB, H2O_NUMS, differentiation="unrolled", maxiter=2
+    )
+    assert torch.isfinite(fn.system_forces(sys, H2O_POS)).all()
+    with pytest.raises(SCFConvergenceError):
+        fn.system_hessian(sys, H2O_POS)
+    with pytest.raises(SCFConvergenceError):
+        fn.system_polarizability(sys, H2O_POS)
+
+
 def test_eligibility_predicate_and_fallbacks() -> None:
     """Eligibility predicate routes edge configs cleanly to system_energy fallback."""
     sys_gfn1 = _make_system(GFN1_XTB, H2O_NUMS)
@@ -168,9 +233,9 @@ def test_eligibility_predicate_and_fallbacks() -> None:
     assert not fn._can_use_fixed_ptilde(
         _make_system(GFN0_XTB, H2O_NUMS), 0, None
     )
-    assert not fn._can_use_fixed_ptilde(
-        _make_system(GFN1_XTB, H2O_NUMS, differentiation="unrolled"), 0, None
-    )
+    sys_unrolled = _make_system(GFN1_XTB, H2O_NUMS, differentiation="unrolled")
+    assert not fn._can_use_fixed_ptilde(sys_unrolled, 0, None)
+    assert fn._fixed_ptilde_available(sys_unrolled, 0, None)
     assert not fn._can_use_fixed_ptilde(
         _make_system(GFN1_XTB, H2O_NUMS, maxiter=0), 0, None
     )

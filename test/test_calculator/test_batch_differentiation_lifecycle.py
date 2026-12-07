@@ -798,7 +798,7 @@ def test_batched_third_order_electric_responses_match_serial() -> None:
         "int_level": labels.INTLEVEL_DIPOLE,
         "differentiation": "unrolled",
         **scf_options("anderson"),
-        "maxiter": 2,
+        "maxiter": 50,
         "x_atol": 1e-10,
         "fermi_etemp": 0.0,
     }

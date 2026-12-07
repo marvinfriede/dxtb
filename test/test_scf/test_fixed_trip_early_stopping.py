@@ -474,43 +474,36 @@ def test_float32_single_system_early_stopping_matches_static(
 
 @pytest.mark.parametrize(
     "sample_name,method",
-    [
-        pytest.param("LiH", labels.GFN1_XTB, marks=_SLOW, id="lih-gfn1"),
-    ],
+    [pytest.param("LiH", labels.GFN1_XTB, id="lih-gfn1")],
 )
-def test_system_public_property_methods_stop_early_and_match_static(
+def test_system_forces_stop_early_and_match_static(
     monkeypatch: pytest.MonkeyPatch,
     sample_name: str,
     method: int,
 ) -> None:
-    """``System`` forces, Hessian, ``pol_deriv``, and hyperpolarizability match static."""
+    """
+    ``System.forces`` stops early and matches the static schedule.
+
+    Second- and third-order property methods are taken at the converged root
+    (fixed ``P_tilde``), not through the unrolled iterations.
+    """
     maxiter = 20
     system, positions = _build_system(
         sample_name, method=method, maxiter=maxiter
     )
 
-    def evaluate_properties() -> tuple[Tensor, Tensor, Tensor, Tensor]:
-        """Evaluate 1st, 2nd, and 3rd order ``System`` response properties."""
-        return (
-            system.forces(positions),
-            system.hessian(positions),
-            system.pol_deriv(positions),
-            system.hyperpolarizability(positions),
-        )
-
     trips = _spy_executed_trips(monkeypatch)
-    early_props = evaluate_properties()
-    assert len(trips) == 4
+    early = system.forces(positions)
+    assert len(trips) == 1
     assert all(0 < count < maxiter for count in trips)
 
     trips.clear()
     with monkeypatch.context() as m:
         m.setattr(solver_mod, "_can_stop_fixed_trip_early", _disable_early_stop)
-        static_props = evaluate_properties()
-    assert trips == [maxiter] * 4
+        static = system.forces(positions)
+    assert trips == [maxiter]
 
-    for actual, expected in zip(early_props, static_props):
-        torch.testing.assert_close(actual, expected, atol=0.0, rtol=0.0)
+    torch.testing.assert_close(early, static, atol=0.0, rtol=0.0)
 
 
 def test_vmap_and_nested_ad_stop_after_slowest_lane(

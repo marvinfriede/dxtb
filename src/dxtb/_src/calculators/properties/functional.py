@@ -21,9 +21,12 @@ Functional Properties
 Pure functional 1st-, 2nd-, and 3rd-order ``torch.func`` property evaluators
 for :class:`~dxtb._src.calculators.model.System`.
 
-For converged implicit-differentiation SCF systems, nuclear and electric-field
-derivatives use a fixed-density Cholesky formulation coupled with Wigner's
-:math:`(2n+1)` composition rule:
+For converged SCF systems, nuclear and electric-field derivatives use a
+fixed-density Cholesky formulation coupled with Wigner's :math:`(2n+1)`
+composition rule. First derivatives take this route with implicit
+differentiation only; second and third derivatives take it with either
+differentiation policy, since derivatives unrolled through the SCF iterations
+are truncated (see :class:`~dxtb._src.scf.problem.SCFDifferentiation`):
 
 .. math::
 
@@ -142,10 +145,18 @@ _GeomMeta = tuple[
 _WIGNER_PRIMAL_X_ATOL = 1.0e-8
 
 
-def _can_use_fixed_ptilde(
+def _fixed_ptilde_available(
     system: System, chrg: Scalar, spin: Scalar | None
 ) -> bool:
-    """Return whether ``system`` is eligible for fixed-``P_tilde`` Wigner AD."""
+    """
+    Return whether fixed-``P_tilde`` Wigner AD can evaluate ``system``.
+
+    Second- and third-order properties use this route whenever it is
+    available, also for ``differentiation="unrolled"``: their unrolled
+    derivatives carry a truncation error that is not bounded by the SCF
+    convergence criterion (see
+    :class:`~dxtb._src.scf.problem.SCFDifferentiation`).
+    """
     cfg = system.config
     return (
         not is_compiling()
@@ -155,10 +166,25 @@ def _can_use_fixed_ptilde(
         and system.integral_setup is not None
         and cfg.ints.level >= labels.INTLEVEL_HCORE
         and cfg.scf.requires_iterations
-        and cfg.scf.differentiation is SCFDifferentiation.IMPLICIT
         and cfg.scf.maxiter > 0
         and cfg.scf.fermi.partition == labels.FERMI_PARTITION_EQUAL
         and not inputs_track_derivatives((chrg, spin, cfg.scf.fermi.etemp))
+    )
+
+
+def _can_use_fixed_ptilde(
+    system: System, chrg: Scalar, spin: Scalar | None
+) -> bool:
+    """
+    Return whether first derivatives of ``system`` use fixed-``P_tilde`` AD.
+
+    First derivatives are exact through the unrolled SCF up to the primal
+    convergence error (variational stationarity), so they follow the
+    configured differentiation policy.
+    """
+    return (
+        system.config.scf.differentiation is SCFDifferentiation.IMPLICIT
+        and _fixed_ptilde_available(system, chrg, spin)
     )
 
 
@@ -807,7 +833,7 @@ def system_hessian(
     c, s, ft, fgt = _validate_inputs(
         system, positions, chrg, spin, field, field_grad
     )
-    if _can_use_fixed_ptilde(system, c, s):
+    if _fixed_ptilde_available(system, c, s):
         h_el = _HESS_EL_POS(system, positions, c, s, ft, fgt)
         hess = (
             (_HESS_CLS_POS(system, positions, c) + h_el).contiguous()
@@ -977,7 +1003,7 @@ def system_polarizability(
         system, positions, chrg, spin, field, field_grad, default_field=True
     )
     assert ft is not None
-    if _can_use_fixed_ptilde(system, c, s):
+    if _fixed_ptilde_available(system, c, s):
         return _JAC_DIP_FIELD_FWD(system, positions, c, s, ft, fgt).contiguous()
     return _JAC_DIP_FIELD(system, positions, c, s, ft, fgt).contiguous()
 
@@ -1025,7 +1051,7 @@ def system_dipole_deriv(
         system, positions, chrg, spin, field, field_grad, default_field=True
     )
     assert ft is not None
-    if _can_use_fixed_ptilde(system, c, s):
+    if _fixed_ptilde_available(system, c, s):
         # Classical terms are field-independent: d(mu)/dR = -d(dE_el/dR)/dF
         # needs only 3 forward field tangents via Wigner (2n+1).
         return (
@@ -1080,7 +1106,7 @@ def system_pol_deriv(
         system, positions, chrg, spin, field, field_grad, default_field=True
     )
     assert ft is not None
-    if _can_use_fixed_ptilde(system, c, s):
+    if _fixed_ptilde_available(system, c, s):
         # d(alpha)/dR = -d^2(dE_el/dR)/dF^2 needs only 3x3 field tangents.
         return (
             (-_JAC2_GRAD_EL_FIELD_FWD(system, positions, c, s, ft, fgt))
@@ -1134,7 +1160,7 @@ def system_hyperpolarizability(
         system, positions, chrg, spin, field, field_grad, default_field=True
     )
     assert ft is not None
-    if _can_use_fixed_ptilde(system, c, s):
+    if _fixed_ptilde_available(system, c, s):
         return _JAC2_DIP_FIELD_FWD(
             system, positions, c, s, ft, fgt
         ).contiguous()
@@ -1150,8 +1176,13 @@ def _grad_energy_pos(
     field: Tensor | None,
     field_grad: Tensor | None,
 ) -> Tensor:
-    """Evaluate nuclear energy gradient ``dE/dR`` at ``pos``."""
-    if _can_use_fixed_ptilde(system, chrg, spin):
+    """
+    Evaluate nuclear energy gradient ``dE/dR`` at ``pos``.
+
+    Third directional derivatives differentiate this gradient twice, so it
+    uses the fixed-``P_tilde`` route whenever available.
+    """
+    if _fixed_ptilde_available(system, chrg, spin):
         return _exact_grad_pos(system, pos, chrg, spin, field, field_grad)
     return _GRAD_E_POS(system, pos, chrg, spin, field, field_grad)
 
