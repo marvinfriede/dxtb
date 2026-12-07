@@ -166,13 +166,15 @@ def run_grad_autograd(name: str, dtype: torch.dtype):
 # FIXME: fails for LYS_xao_dist
 @pytest.mark.grad
 @pytest.mark.filterwarnings("ignore")
-@pytest.mark.parametrize("dtype", [torch.float])
+@pytest.mark.parametrize("dtype", [torch.double])
 @pytest.mark.parametrize(
     "name",
     ["LYS_xao", "C60", pytest.param("vancoh2", marks=pytest.mark.large)],
 )
 def test_grad_large(name: str, dtype: torch.dtype):
-    tol = sqrt(torch.finfo(dtype).eps) * 10
+    # The references are only float32 accurate. A float32 SCF cannot reach
+    # this x_atol (an L2 norm) for large systems because of round-off.
+    tol = sqrt(torch.finfo(torch.float).eps) * 10
     dd: DD = {"device": DEVICE, "dtype": dtype}
 
     numbers = samples[name]["numbers"].to(DEVICE)
