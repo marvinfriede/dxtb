@@ -88,6 +88,7 @@ def run_problem(
     )
     if config is None:
         config = ConfigSCF(method=labels.GFN0_XTB)
+
     if interactions is None:
         interactions = InteractionList()
 
@@ -199,6 +200,7 @@ def test_converger_and_maxiter_are_inert(maxiter: int, converger: str) -> None:
         torch.testing.assert_close(
             getattr(result, key), getattr(reference, key), rtol=0.0, atol=0.0
         )
+
     torch.testing.assert_close(
         result.charges.mono,
         reference.charges.mono,

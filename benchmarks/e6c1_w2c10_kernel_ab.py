@@ -99,6 +99,7 @@ def _root(prepared, root_file: Path) -> tuple[torch.Tensor, float]:
             torch.load(root_file, map_location="cpu", weights_only=True),
             0.0,
         )
+
     started = time.perf_counter()
     outcome, _, _ = w2c2.prepare_primal_root(prepared)
     elapsed = time.perf_counter() - started
@@ -121,6 +122,7 @@ def _time_call(function, repeats: int) -> tuple[list[float], object]:
         started = time.perf_counter()
         result = function()
         times.append(time.perf_counter() - started)
+
     return times, result
 
 
@@ -149,6 +151,7 @@ def run(mode: str, root_file: Path) -> dict[str, object]:
             activities=[ProfilerActivity.CPU], record_shapes=True
         ) as profiler:
             _observable(root, inputs)
+
         timings["operation_counts"] = {
             event.key: event.count
             for event in profiler.key_averages()

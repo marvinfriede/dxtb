@@ -64,8 +64,10 @@ def test_gauss_legendre_1d_and_casimir_polder() -> None:
     x10, w10 = gauss_legendre_1d(10, dtype=torch.float64)
     assert x10.shape == (10,)
     assert w10.shape == (10,)
+
     # Integral of 1 on [-1, 1] is 2
     torch.testing.assert_close(2.0, w10.sum().item(), atol=1e-12, rtol=1e-14)
+
     # Nodes are symmetric around 0
     assert torch.allclose(x10, -x10.flip(0), atol=1e-15)
     assert torch.allclose(w10, w10.flip(0), atol=1e-15)
@@ -73,6 +75,7 @@ def test_gauss_legendre_1d_and_casimir_polder() -> None:
     # Also test dynamic root finder for ngrid=12
     x12, w12 = gauss_legendre_1d(12, dtype=torch.float64)
     torch.testing.assert_close(2.0, w12.sum().item(), atol=1e-12, rtol=1e-14)
+
     # Integrate x^4 on [-1, 1] -> 2/5 = 0.4
     torch.testing.assert_close(
         0.4, torch.sum(w12 * (x12**4)).item(), atol=1e-12, rtol=1e-14

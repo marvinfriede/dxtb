@@ -77,6 +77,7 @@ def _build_entries(
                 component=ef, cache=build_electric_field_cache(pos, field)
             )
         )
+
     if fgrad is not None:
         efg = ElectricFieldGrad(field_grad=fgrad)
         out.append(
@@ -84,6 +85,7 @@ def _build_entries(
                 component=efg, cache=build_electric_field_grad_cache(pos, fgrad)
             )
         )
+
     return tuple(out)
 
 
@@ -129,25 +131,31 @@ def _check_tensor(
     """Validate real floating tensor type, optional shape, device, and dtype."""
     if optional and val is None:
         return None
+
     if not isinstance(val, Tensor):
         exp = "Tensor or None" if optional else "torch.Tensor"
         raise TypeError(f"{name} must be a {exp}, not {type(val).__name__}.")
+
     if val.dtype is torch.bool or val.is_complex():
         raise TypeError(
             f"{name} must be a real floating tensor, got '{val.dtype}'."
         )
+
     if shape is not None and val.shape != shape:
         raise ValueError(
             f"{name} must have shape {shape}, got {tuple(val.shape)}."
         )
+
     if val.device != device:
         raise DeviceError(
             f"Device mismatch for {name}: expected '{device}', got '{val.device}'."
         )
+
     if val.dtype != dtype:
         raise DtypeError(
             f"Dtype mismatch for {name}: expected '{dtype}', got '{val.dtype}'."
         )
+
     return val
 
 
@@ -156,22 +164,28 @@ def _as_scalar(name: str, val: Scalar, pos: Tensor) -> Tensor:
     if isinstance(val, Tensor):
         if val.dtype is torch.bool or val.is_complex():
             raise TypeError(f"{name} must be a real numeric tensor.")
+
         if val.device != pos.device:
             raise DeviceError(
                 f"Device mismatch for {name}: '{val.device}' vs '{pos.device}'."
             )
+
         if val.is_floating_point() and val.dtype != pos.dtype:
             raise DtypeError(
                 f"Dtype mismatch for {name}: '{val.dtype}' vs '{pos.dtype}'."
             )
+
         if val.ndim == 0 or val.shape == (1,):
             t = val if val.dtype == pos.dtype else val.to(dtype=pos.dtype)
             return t.reshape(1)
+
         raise ValueError(
             f"Core singlepoint expects {name} to be a scalar or a one-element tensor."
         )
+
     if isinstance(val, (int, float)) and not isinstance(val, bool):
         return torch.tensor([val], dtype=pos.dtype, device=pos.device)
+
     raise TypeError(f"{name} must be a Tensor or Python number.")
 
 
@@ -188,6 +202,7 @@ def _validate_inputs(
 ) -> tuple[Tensor, Tensor | None, Tensor | None, Tensor | None]:
     if not isinstance(sys, System) or sys.numbers.ndim != 1:
         raise ValueError("Core singlepoint accepts one 1D System at a time.")
+
     _check_tensor(
         "positions", pos, sys.device, sys.dtype, shape=(sys.numbers.shape[0], 3)
     )
@@ -210,19 +225,23 @@ def _validate_inputs(
     if ft is not None:
         if sys.config.ints.level < labels.INTLEVEL_DIPOLE:
             raise RuntimeError("An electric field requires dipole integrals.")
+
         if LABEL_EFIELD in sys.interactions.labels:
             raise ValueError(
                 f"Explicit field= conflicts with '{LABEL_EFIELD}'."
             )
+
     if fgt is not None:
         if sys.config.ints.level < labels.INTLEVEL_QUADRUPOLE:
             raise RuntimeError(
                 "An electric field gradient requires quadrupole integrals."
             )
+
         if LABEL_EFIELD_GRAD in sys.interactions.labels:
             raise ValueError(
                 f"Explicit field_grad= conflicts with '{LABEL_EFIELD_GRAD}'."
             )
+
     return c, s, ft, fgt
 
 
@@ -262,10 +281,13 @@ def _singlepoint_core(
 
     if sys.h0_setup is None:
         raise NotImplementedError("Core Hamiltonian setup is missing.")
+
     if sys.refocc is None:
         raise NotImplementedError("Reference shell occupations are missing.")
+
     if sys.integral_setup is None:
         raise NotImplementedError("Single-system integral setup is missing.")
+
     if cfg.ints.level < labels.INTLEVEL_HCORE:
         raise NotImplementedError(
             f"Core Hamiltonian missing (int_level='{cfg.ints.level}')."

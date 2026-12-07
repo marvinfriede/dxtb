@@ -73,6 +73,7 @@ def _system(name: str):
             torch.tensor(0.0, **mx.DD),
             None,
         )
+
     s = get_system(name)
     return s.numbers, s.positions, s.charge, s.spin
 
@@ -84,9 +85,11 @@ def _leaf_label(name: str) -> str:
 def _relevant(name: str, symbols: set[str]) -> bool:
     if ".element." in name:
         return name.split(".element.")[1].split(".")[0] in symbols
+
     if ".kpair." in name:
         pair = name.split(".kpair.")[1].split(".")[0]
         return set(pair.split("-")) <= symbols
+
     return ".meta." not in name
 
 
@@ -124,6 +127,7 @@ def coverage(method: str) -> dict[str, dict]:
             for store, val in ((grad_e, a), (grad_f, b)):
                 if val is None:
                     continue
+
                 prev = store[n]
                 store[n] = val.detach() if prev is None else prev + val.detach()
 
@@ -131,6 +135,7 @@ def coverage(method: str) -> dict[str, dict]:
         for n in names:
             if not _relevant(n, symbols):
                 continue
+
             v = mx.param_direction(method, n)
             p0 = leaves[n].detach().clone()
             h = 1e-5 * max(1.0, float(p0.abs().max()))
@@ -186,6 +191,7 @@ def coverage(method: str) -> dict[str, dict]:
                         cut = True
                     elif abs(c["fd"] - c["ad"]) > 1e-4 * scale + 1e-8:
                         wrong = True
+
             verdict = (
                 "gradient path cut"
                 if cut
@@ -196,12 +202,15 @@ def coverage(method: str) -> dict[str, dict]:
                 )
             )
             rec["fd_checks"] = checks
+
         rec["verdict"] = verdict
         if not checks:
             # elements outside the set: only counted, to keep the file small
             out["__not_checked__"]["count"] += 1
             continue
+
         out[_leaf_label(n)] = rec
+
     return out
 
 
@@ -223,6 +232,7 @@ def main() -> None:
         for key, rec in result.items():
             if key != "__not_checked__":
                 counts[rec["verdict"]] = counts.get(rec["verdict"], 0) + 1
+
         print(counts)
 
         # read just before writing: methods may run in parallel processes

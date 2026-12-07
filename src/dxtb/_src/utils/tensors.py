@@ -71,9 +71,11 @@ def has_batched_jvp() -> bool:
     ft = getattr(torch._C, "_functorch", None)
     if ft is None or not hasattr(ft, "get_interpreter_stack"):
         return False
+
     stack = ft.get_interpreter_stack()
     if not stack:
         return False
+
     keys = {ci.key() for ci in stack}
     return ft.TransformType.Jvp in keys and ft.TransformType.Vmap in keys
 
@@ -82,12 +84,15 @@ def has_functorch_ad() -> bool:
     """Return ``True`` when an outer ``torch.func`` AD interpreter is active."""
     if is_compiling():
         return True
+
     ft = getattr(torch._C, "_functorch", None)
     if ft is None or not hasattr(ft, "get_interpreter_stack"):
         return False
+
     stack = ft.get_interpreter_stack()
     if stack is None:
         return False
+
     ad_types = (ft.TransformType.Grad, ft.TransformType.Jvp)
     return any(ci.key() in ad_types for ci in stack)
 
@@ -98,6 +103,7 @@ def unwrap_if_dead(tensor: Tensor) -> Tensor:
     fn = getattr(ft, "unwrap_if_dead", None)
     if fn is None:
         return tensor
+
     return fn(tensor)
 
 
@@ -111,13 +117,17 @@ def tracks_derivatives(tensor: Tensor) -> bool:
     """
     if not tensor.is_floating_point():
         return False
+
     if is_compiling():
         return True
+
     if torch.is_grad_enabled() and tensor.requires_grad:
         return True
+
     ft = getattr(torch._C, "_functorch", None)
     if ft is None:
         return torch.autograd.forward_ad.unpack_dual(tensor).tangent is not None
+
     raw_stack = ft.get_interpreter_stack()
     stack = (
         {} if raw_stack is None else {ci.level(): ci.key() for ci in raw_stack}
@@ -128,13 +138,16 @@ def tracks_derivatives(tensor: Tensor) -> bool:
         if ft.is_batchedtensor(cur):
             cur = unwrap_if_dead(ft.get_unwrapped(cur))
             continue
+
         if torch.is_grad_enabled() and cur.requires_grad:
             return True
+
         lvl = ft.maybe_get_level(cur)
         if lvl == -1:
             return (
                 torch.autograd.forward_ad.unpack_dual(cur).tangent is not None
             )
+
         kind = stack.get(lvl)
         if kind == ft.TransformType.Jvp:
             # Top-level Jvp layers wrap constant tensors with tangent=None;
@@ -147,7 +160,9 @@ def tracks_derivatives(tensor: Tensor) -> bool:
                 return True
         elif not ft.is_functorch_wrapped_tensor(cur):
             return False
+
         cur = unwrap_if_dead(ft.get_unwrapped(cur))
+
     return True
 
 
@@ -191,6 +206,7 @@ def disable_functorch() -> AbstractContextManager[Any]:
     ctx_cls = getattr(torch._C, "_DisableFuncTorch", None)
     if callable(ctx_cls):
         return ctx_cls()
+
     return nullcontext()
 
 
@@ -235,28 +251,37 @@ def unwrap_functorch_tensor(
             or torch.overrides.has_torch_function_unary(tensor)
         ):
             return None
+
         if not callable(getattr(torch._C, "_DisableFuncTorch", None)):
             return None
+
         ft = getattr(torch._C, "_functorch", None)
         if ft is None:
             return None
+
         raw = tensor
         for _ in range(16):
             if ft.is_functionaltensor(raw):
                 return None
+
             if ft.is_batchedtensor(raw):
                 if not allow_vmap:
                     return None
+
                 raw = ft.get_unwrapped(raw)
                 continue
+
             if ft.is_gradtrackingtensor(raw):
                 raw = ft.get_unwrapped(raw)
                 continue
+
             break
+
         if ft.is_functorch_wrapped_tensor(raw):
             return None
     except AttributeError:
         return None
+
     return raw if type(raw) is Tensor else None
 
 
@@ -293,6 +318,7 @@ def structure_charge(charge: Tensor, numbers: Tensor) -> Tensor:
     """
     if charge.ndim >= numbers.ndim:
         return charge.reshape(numbers.shape[:-1])
+
     return charge
 
 
@@ -329,4 +355,5 @@ def normalize_device(
     if dev.type == "cuda" and dev.index is None:
         index = torch.cuda.current_device() if torch.cuda.is_available() else 0
         dev = torch.device("cuda", index)
+
     return dev

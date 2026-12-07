@@ -152,6 +152,7 @@ class Basis:
                 f"Basis requires a ParamModule instance, got "
                 f"{type(par).__name__}."
             )
+
         devices = {numbers.device, ihelp.device, par.device}
         if len(devices) > 1:
             raise ValueError(
@@ -218,6 +219,7 @@ class Basis:
                     alphas.append(zero)
                     coeffs.append(zero)
                     shell += 1
+
                 continue
 
             valence_by_angmom: dict[int, int] = {}
@@ -249,11 +251,13 @@ class Basis:
                             "no preceding valence shell of the same angular "
                             "momentum."
                         )
+
                     if angmom != 0:
                         raise NotImplementedError(
                             "Gram-Schmidt orthogonalization is only "
                             f"implemented for s shells (l=0), got l={angmom}."
                         )
+
                     alpha, coeff = orthogonalize(
                         (alphas[ref_shell], alpha),
                         (coeffs[ref_shell], coeff),
@@ -357,6 +361,7 @@ class Basis:
                     s += 1
                 else:
                     s += shells
+
                 continue
 
             txt = header
@@ -404,7 +409,6 @@ class Basis:
 
                 fpath = f"{number:02d}.nwchem"
                 file_path = Path(dpath) / fpath
-
                 if overwrite is False and file_path.exists():
                     print(
                         f"The file '{fpath}' already exists in the "
@@ -472,5 +476,4 @@ def format_contraction(shells: list[str], ngauss: Tensor) -> str:
         counts[shell_type] += 1
 
     cont_parts = [f"{counts[l]}{l}" for l in type_order if counts.get(l, 0) > 0]
-
     return f"({','.join(prim_parts)}) -> [{','.join(cont_parts)}]"

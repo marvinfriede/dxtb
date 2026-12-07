@@ -89,6 +89,7 @@ def _read_proc_status_mb(pid: int | None = None) -> tuple[float, float]:
                     hwm_kb = float(line.split()[1])
     except OSError:
         pass
+
     return rss_kb / 1024.0, hwm_kb / 1024.0
 
 
@@ -97,6 +98,7 @@ def _try_reset_hwm() -> bool:
     try:
         with open("/proc/self/clear_refs", "w", encoding="utf-8") as handle:
             handle.write("5\n")
+
         return True
     except OSError:
         return False
@@ -137,6 +139,7 @@ def _get_molecule_geometry(
             dtype=dtype,
         )
         return numbers, positions, 0.0, 0
+
     if key == "H2":
         numbers = torch_mod.tensor([1, 1], dtype=torch_mod.long)
         positions = torch_mod.tensor(
@@ -147,6 +150,7 @@ def _get_molecule_geometry(
             dtype=dtype,
         )
         return numbers, positions, 0.0, 0
+
     if key == "H2O":
         numbers = torch_mod.tensor([8, 1, 1], dtype=torch_mod.long)
         positions = torch_mod.tensor(
@@ -158,6 +162,7 @@ def _get_molecule_geometry(
             dtype=dtype,
         )
         return numbers, positions, 0.0, 0
+
     if key == "NO2":
         numbers = torch_mod.tensor([7, 8, 8], dtype=torch_mod.long)
         positions = torch_mod.tensor(
@@ -169,6 +174,7 @@ def _get_molecule_geometry(
             dtype=dtype,
         )
         return numbers, positions, 0.0, 1
+
     raise ValueError(f"Unsupported molecule '{name}'.")
 
 
@@ -299,38 +305,45 @@ def _run_worker(args: argparse.Namespace) -> int:
             return system_obj.energy(
                 positions, chrg=charge, spin=uhf, field=field
             )
+
         if case == "calculator_energy":
             assert calc_obj is not None
             return calc_obj.energy(
                 positions.clone(), chrg=charge, spin=uhf, field=field.clone()
             )
+
         if case == "system_dipole":
             assert system_obj is not None
             return system_obj.dipole(
                 positions, chrg=charge, spin=uhf, field=field
             )
+
         if case == "calculator_dipole":
             assert calc_obj is not None
             f_req = field.clone().requires_grad_(True)
             return calc_obj.dipole(
                 positions.clone(), chrg=charge, spin=uhf, field=f_req
             )
+
         if case == "system_polarizability":
             assert system_obj is not None
             return system_obj.polarizability(
                 positions, chrg=charge, spin=uhf, field=field
             )
+
         if case == "calculator_polarizability":
             assert calc_obj is not None
             f_req = field.clone().requires_grad_(True)
             return calc_obj.polarizability(
                 positions.clone(), chrg=charge, spin=uhf, field=f_req
             )
+
         if case == "system_hyperpol":
             assert system_obj is not None
             return system_obj.hyperpolarizability(
                 positions, chrg=charge, spin=uhf, field=field
             )
+
         if case == "calculator_hyperpol_autograd":
             assert calc_obj is not None
             f_req = field.clone().requires_grad_(True)
@@ -342,6 +355,7 @@ def _run_worker(args: argparse.Namespace) -> int:
                 field=f_req,
                 create_graph=True,
             )
+
         if case == "calculator_hyperpol_autograd_terminal":
             assert calc_obj is not None
             f_req = field.clone().requires_grad_(True)
@@ -353,6 +367,7 @@ def _run_worker(args: argparse.Namespace) -> int:
                 field=f_req,
                 create_graph=False,
             )
+
         if case == "calculator_hyperpol_functorch_energy":
             assert calc_obj is not None
             return calc_obj.hyperpolarizability(
@@ -363,6 +378,7 @@ def _run_worker(args: argparse.Namespace) -> int:
                 derived_quantity="energy",
                 field=field.clone(),
             )
+
         if case == "calculator_hyperpol_functorch_dipole":
             assert calc_obj is not None
             return calc_obj.hyperpolarizability(
@@ -373,6 +389,7 @@ def _run_worker(args: argparse.Namespace) -> int:
                 derived_quantity="dipole",
                 field=field.clone(),
             )
+
         if case == "calculator_hyperpol_functorch_pol":
             assert calc_obj is not None
             return calc_obj.hyperpolarizability(
@@ -383,6 +400,7 @@ def _run_worker(args: argparse.Namespace) -> int:
                 derived_quantity="pol",
                 field=field.clone(),
             )
+
         if case == "calculator_hyperpol_numerical":
             assert calc_obj is not None
             return calc_obj.hyperpolarizability_numerical(
@@ -391,6 +409,7 @@ def _run_worker(args: argparse.Namespace) -> int:
                 spin=uhf,
                 field=field.clone(),
             )
+
         if case == "system_hyperpol_numerical":
             assert system_obj is not None
             step = 1.0e-4
@@ -405,6 +424,7 @@ def _run_worker(args: argparse.Namespace) -> int:
                     positions, chrg=charge, spin=uhf, field=field - df
                 )
                 cols.append(0.5 * (pol_p - pol_m) / step)
+
             return torch.stack(cols, dim=-1)
 
         # WP2 AD composition candidates on energy_of_field
@@ -463,6 +483,7 @@ def _run_worker(args: argparse.Namespace) -> int:
 
                     _, d2g_didj = torch.func.jvp(jvp_j, (field,), (e_i,))
                     beta[:, j, i] = -d2g_didj
+
             return beta
 
         if case == "ad_D2_jvp_directional_sym6_grad":
@@ -483,6 +504,7 @@ def _run_worker(args: argparse.Namespace) -> int:
                     beta[:, j, i] = vec
                     if i != j:
                         beta[:, i, j] = vec
+
             return beta
 
         if case == "ad_D3_jvp_outer3_jacfwd_grad":
@@ -494,6 +516,7 @@ def _run_worker(args: argparse.Namespace) -> int:
                 e_k = basis[k]
                 _, dh_dk = torch.func.jvp(hess_fn, (field,), (e_k,))
                 cols.append(-dh_dk)
+
             return torch.stack(cols, dim=-1)
 
         if case == "ad_E1_chunk1_jacfwd_jacfwd_grad":
@@ -524,6 +547,7 @@ def _run_worker(args: argparse.Namespace) -> int:
     out = _invoke_case()
     if torch.cuda.is_available():
         torch.cuda.synchronize()
+
     t1 = time.perf_counter()
     ru_after = resource.getrusage(resource.RUSAGE_SELF)
 
@@ -552,6 +576,7 @@ def _run_worker(args: argparse.Namespace) -> int:
         _ = _invoke_case()
         if torch.cuda.is_available():
             torch.cuda.synchronize()
+
         t_rep1 = time.perf_counter()
         repeat_call_time_s = t_rep1 - t_rep0
         _, rep_hwm_mb = _read_proc_status_mb()
@@ -734,8 +759,10 @@ def _run_subprocess_case(
             rss_mb, hwm_mb = _read_proc_status_mb(proc.pid)
             if rss_mb > sampled_max_rss_mb:
                 sampled_max_rss_mb = rss_mb
+
             if hwm_mb > sampled_max_hwm_mb:
                 sampled_max_hwm_mb = hwm_mb
+
             stop_event.wait(0.01)
 
     sampler_thread = threading.Thread(target=_sampler, daemon=True)
@@ -853,7 +880,6 @@ def main() -> int:
     parser.add_argument("--output-json", type=str, default=None)
     parser.add_argument("--output-csv", type=str, default=None)
     args = parser.parse_args()
-
     if args.worker_case is not None:
         return _run_worker(args)
 

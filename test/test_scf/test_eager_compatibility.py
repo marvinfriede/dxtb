@@ -76,6 +76,7 @@ def test_legacy_engine_overrides_are_retired() -> None:
             case.refocc,
             fwd_options={"method": "exacteig"},  # type: ignore[call-arg]
         )
+
     with pytest.raises(TypeError):
         solve(
             case.system.numbers,
@@ -101,6 +102,7 @@ def test_invalid_scf_and_fermi_budgets() -> None:
                 case.system.config.scf, fermi=ConfigFermi(etemp=-1.0)
             ),
         )
+
     with pytest.raises(ValueError, match="Fermi maxiter must be non-negative"):
         _call_solve(
             case,
@@ -108,6 +110,7 @@ def test_invalid_scf_and_fermi_budgets() -> None:
                 case.system.config.scf, fermi=ConfigFermi(maxiter=-1)
             ),
         )
+
     with pytest.raises(ValueError, match="maxiter >= 0"):
         _call_solve(case, config=replace(case.system.config.scf, maxiter=-1))
 
@@ -154,6 +157,7 @@ def test_unrolled_nonconvergence_warns_or_raises(
     if force_convergence:
         with pytest.raises(SCFConvergenceError):
             _call_solve(case)
+
         assert OutputHandler.warnings == []
     else:
         res = _call_solve(case)
@@ -263,5 +267,6 @@ def test_gfn0_fermi_failure_eager_raises_and_non_eager_matches_vmap() -> None:
     calc2 = Calculator(nums2, GFN0_XTB, dtype=dtype, opts=opts)
     with pytest.raises(ValueError, match="exceeds the number of orbitals"):
         calc1.singlepoint(pos1, chrg=-6.5)
+
     with pytest.raises(ValueError, match="exceeds the number of orbitals"):
         calc2.singlepoint(pos2, chrg=-6.5)

@@ -60,10 +60,13 @@ class Matrices:
     def __call__(self, positions: Tensor, kind: str) -> Tensor:
         if kind == "overlap":
             return build_overlap(self.setup, positions).unsqueeze(0)
+
         if kind == "dipole":
             return build_dipole(self.setup, positions)
+
         if kind == "quadrupole":
             return build_quadrupole(self.setup, positions)
+
         raise ValueError(f"Unknown integral kind '{kind}'.")
 
 
@@ -107,6 +110,7 @@ def test_symmetry_translation_and_origin_shift(algorithm: str) -> None:
 
     for m in (s, d, q):
         assert torch.allclose(m, m.mT, atol=1e-13, rtol=0.0)
+
     assert torch.allclose(
         torch.diagonal(s[0]), torch.ones(s.shape[-1], **dd), atol=1e-13
     )

@@ -130,6 +130,7 @@ def build(system: str) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     poss = [mols[n]["positions"].to(**DD) for n in names]
     if len(names) == 1:
         return nums[0].to(DEVICE), poss[0], torch.tensor(chrg, **DD)
+
     return (
         pack(nums).to(DEVICE),
         pack(poss),
@@ -167,13 +168,17 @@ def quantity(calc, res, pos: torch.Tensor, name: str) -> torch.Tensor:
         )
     else:
         q = calc.ihelp.reduce_orbital_to_atom(res.charges.mono)
+
     if name == "q":
         return q.sum(-1)
+
     if name == "q2":
         return (q**2).sum(-1)
+
     if name == "dip":
         mu = (q.unsqueeze(-1) * pos).sum(-2)
         return mu @ torch.tensor(DIR_C, **DD)
+
     raise ValueError(name)
 
 
@@ -246,6 +251,7 @@ def compute_cell(
 
     if deriv in FIRST:
         return _try(lambda: grad(fq, wrt[deriv]))
+
     if deriv == "hvp_pos":
 
         def hvp() -> torch.Tensor:
@@ -253,6 +259,7 @@ def compute_cell(
             return grad((g * dpos).sum(), pos)
 
         return _try(hvp)
+
     if deriv == "mixed":
 
         def mixed() -> torch.Tensor:
@@ -260,6 +267,7 @@ def compute_cell(
             return grad((g * dpos).sum(), field)
 
         return _try(mixed)
+
     raise ValueError(deriv)
 
 
@@ -278,6 +286,7 @@ def _scalars(system: str, pos=None, field=None, gexp=None) -> dict:
     if gexp is not None:
         with torch.no_grad():
             par.get("charge", "effective", "gexp").fill_(gexp)
+
     calc = Calculator(numbers, par, opts=_opts(REFERENCE), **DD)
     res = calc.singlepoint(pos, chrg, field=field)
     return {
@@ -304,6 +313,7 @@ def _vec(fn: Callable[[float], dict], h: float, second: bool = False) -> dict:
     def at(t: float) -> dict:
         if t not in cache:
             cache[t] = fn(t)
+
         return cache[t]
 
     st = _stencil2 if second else _stencil1
@@ -332,6 +342,7 @@ def reference_deriv(system: str, deriv: str) -> dict[str, torch.Tensor]:
             return to_tensor_dict(
                 _vec(lambda t: _scalars(system, pos=pos0 + t * dpos), 1e-3)
             )
+
         g = {q: torch.zeros_like(pos0) for q in QUANTITIES}
         for idx in range(pos0.numel()):
             e = torch.zeros_like(pos0)
@@ -339,6 +350,7 @@ def reference_deriv(system: str, deriv: str) -> dict[str, torch.Tensor]:
             v = _vec(lambda t: _scalars(system, pos=pos0 + t * e), 1e-3)
             for q in QUANTITIES:
                 g[q].view(-1)[idx] = v[q]
+
         return to_tensor_dict(g)
 
     if deriv == "field":
@@ -349,6 +361,7 @@ def reference_deriv(system: str, deriv: str) -> dict[str, torch.Tensor]:
             v = _vec(lambda t: _scalars(system, field=field0 + t * e), 1e-4)
             for q in QUANTITIES:
                 gf[q][i] = v[q]
+
         return to_tensor_dict(gf)
 
     if deriv == "param":
@@ -386,6 +399,7 @@ def reference_deriv(system: str, deriv: str) -> dict[str, torch.Tensor]:
                 )
 
             mixed[i] = _stencil1(dt, hf)
+
         return {"E": mixed}
 
     raise ValueError(deriv)
@@ -394,6 +408,7 @@ def reference_deriv(system: str, deriv: str) -> dict[str, torch.Tensor]:
 def _tol(ref: torch.Tensor, first: bool) -> float:
     if not first:
         return TOL_SECOND
+
     return max(TOL_FIRST_ABS, TOL_FIRST_REL * ref.abs().max().item())
 
 
@@ -403,6 +418,7 @@ def project(system: str, deriv: str, val: torch.Tensor) -> torch.Tensor:
     dpos = direction(tuple(pos0.shape), numbers)
     if deriv == "hvp_pos" or (deriv == "pos" and system in BIG):
         return (val * dpos).sum()
+
     return val
 
 
@@ -452,16 +468,19 @@ def _all_cells() -> list:
                 marks = []
                 if system in LARGE:
                     marks.append(pytest.mark.large)
+
                 if system in SLOW or (
                     system not in LARGE and (system, d, q) not in ROUTINE
                 ):
                     marks.append(pytest.mark.slow)
+
                 key = (mode, system, d, q)
                 if key in KNOWN_FAILURES:
                     reason, strict = KNOWN_FAILURES[key]
                     marks.append(
                         pytest.mark.xfail(strict=strict, reason=reason)
                     )
+
                 params.append(
                     pytest.param(
                         mode,
@@ -472,6 +491,7 @@ def _all_cells() -> list:
                         id=f"{mode}-{system}-{d}-{q}",
                     )
                 )
+
     return params
 
 
@@ -497,6 +517,7 @@ def test_matrix(mode: str, system: str, deriv: str, q: str) -> None:
 def test_float32_smoke(mode: str) -> None:
     """Single precision runs and roughly agrees with the double reference."""
     numbers, pos0, chrg = build("H2O")
+
     # energy gradients are variational, hence exact in every mode
     ref_pos_e = compute_cell("unrolled", "H2O", "pos", "E")
 

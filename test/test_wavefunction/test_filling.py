@@ -282,6 +282,7 @@ def test_kt(dtype: torch.dtype, kt: float):
         fenergy = filling.get_fermi_entropy_finite(
             focc, emo[..., 0, :], kt_au, mask
         )
+
     fenergy = fenergy.sum(-1)
     ref = ref_fenergy[kt]
     torch.testing.assert_close(fenergy.cpu(), ref.cpu(), atol=tol, rtol=tol)
@@ -1017,6 +1018,7 @@ def test_maxiter_counts_updates():
             filling.get_fermi_occupation(nab, emo, kt, maxiter=maxiter)
         except RuntimeError:
             continue
+
         needed = maxiter
         break
 

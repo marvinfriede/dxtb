@@ -47,6 +47,7 @@ def _batch_quadrupole(numbers: Tensor, positions: Tensor) -> Tensor:
         nums = deflate(nums)
         setup = _setup(nums, dd)
         matrices.append(build_quadrupole(setup, pos[: nums.shape[-1]]))
+
     return pack(matrices)
 
 

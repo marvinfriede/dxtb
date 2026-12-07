@@ -69,6 +69,7 @@ def pair_term(
     kernel = damping(pairs, param)
     if width > 0.0:
         kernel = smooth_cutoff(distances, cutoff, width) * kernel
+
     return torch.where(keep, kernel, 0.0)
 
 
@@ -117,6 +118,7 @@ def _dispersion2_dense(
     if c8 is not None:
         qq = torch.where(c6 != 0, c8 / nonzero(c6), radii.qq)
         radii = radii._replace(qq=qq)
+
     c6_pairs = c6
 
     if shifts is None:
@@ -136,6 +138,7 @@ def _dispersion2_dense(
 
     if as_matrix:
         return -c6 * kernel
+
     return -0.5 * torch.sum(c6 * kernel, dim=-1)
 
 
@@ -159,6 +162,7 @@ def _molecular_distances(
     if isinstance(cut, Tensor) and cut.ndim > 0:
         while cut.ndim < distances.ndim:
             cut = cut.unsqueeze(-1)
+
     keep = mask * (distances <= cut)
     return distances, keep
 
@@ -188,7 +192,6 @@ def _periodic_distances(
     keep = images.valid & (distance_squared <= cutoff * cutoff)
 
     distances = torch.sqrt(torch.where(keep, distance_squared, 1.0))
-
     return distances, keep
 
 

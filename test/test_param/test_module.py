@@ -220,9 +220,11 @@ def test_set_differentiable_key_errors() -> None:
     Setting differentiable on invalid paths should raise KeyError or TypeError.
     """
     diff = ParamModule(GFN1_XTB.model_copy(deep=True))
+
     # wrong key type
     with pytest.raises(TypeError):
         diff.set_differentiable(1)
+
     # non-existent path
     with pytest.raises(KeyError):
         diff.set_differentiable("no", "path")
@@ -430,6 +432,7 @@ def test_convert_list_of_strings_returns_modulelist() -> None:
 def test_revert_raw_tensor_and_wrapped_tensor() -> None:
     """Raw tensor and NonNumericValue-wrapped tensor revert correctly."""
     t = torch.tensor([[1, 2], [3, 4]])
+
     # Raw tensor should convert to nested lists
     out_raw = _revert(t)
     assert out_raw == [[1, 2], [3, 4]]

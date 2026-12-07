@@ -101,8 +101,10 @@ class ClassicalList(ComponentList[Classical]):
             cache = classical.get_cache(numbers=numbers, ihelp=ihelp)
             if type(classical) not in BUILTIN_CLASSICALS:
                 validate_custom_cache(classical, cache, dd)
+
             if cache is not None:
                 caches[classical.label] = cache
+
             timer.stop(classical.label)
 
         return ClassicalListCache(caches=caches)

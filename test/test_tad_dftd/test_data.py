@@ -92,6 +92,7 @@ def test_tanh_parameters() -> None:
     for t in (a, b, c, d):
         assert t.shape == (4,)
         assert t[0].item() == 0.0
+
     # Hydrogen (Z=1) has non-zero parameters
     assert a[1].item() > 0.0
     assert c[1].item() > 0.0

@@ -266,6 +266,7 @@ def _compile_physical_solver(name: str, budget: int) -> dict[str, object]:
         result["compile_error"] = f"{type(exc).__name__}: {exc}"
     else:
         result["supported"] = True
+
     return result
 
 
@@ -337,6 +338,7 @@ def _compile_transition(name: str) -> dict[str, object]:
             torch.testing.assert_close(
                 actual_leaf, expected_leaf, rtol=0.0, atol=1.0e-12
             )
+
     return {
         "method": name,
         "variable": "fock",

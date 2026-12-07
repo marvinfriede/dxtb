@@ -113,6 +113,7 @@ def _run_anderson(
     }
     if extra_options is not None:
         options.update(extra_options)
+
     functional = _prepare_case(method, scf_options=options)
     settings = setup_anderson_solver_settings(
         functional.system.config.scf, functional.positions.dtype
@@ -120,6 +121,7 @@ def _run_anderson(
     actual = solve_scf_anderson(functional.x, functional.inputs, settings)
     if functional.inputs.fermi_settings is None:
         assert torch.count_nonzero(actual.fenergy) == 0
+
     return SimpleNamespace(
         functional=functional,
         actual=actual,
@@ -160,6 +162,7 @@ def test_anderson_transition_preserves_prior_state_immutability(
             assert prior_x is not None and prior_f is not None
             torch.testing.assert_close(previous_state.x_hist, prior_x)
             torch.testing.assert_close(previous_state.f_hist, prior_f)
+
         old = actual
 
 
@@ -219,6 +222,7 @@ def test_anderson_initial_map_history_semantics(
         assert calls[0][3] == 1
         assert calls[0][2] is None
         torch.testing.assert_close(calls[0][0], guess)
+
     assert calls[-1][3] == (2 if mix_guess else 1)
     if not mix_guess:
         assert len(calls) == 1
@@ -314,6 +318,7 @@ def test_anderson_converged_accelerated_step_does_not_advance_history(
             solver_module, "_can_stop_fixed_trip_early", disable_early_stop
         )
         static_outcome = solve_common(guess, settings, constant_residual)
+
     assert static_outcome.executed_trips == 3
     assert [step for step, _, _ in calls] == [1, 2, 3, 4]
     torch.testing.assert_close(
@@ -458,6 +463,7 @@ def test_anderson_history_freezes_after_two_active_transitions(
             solver_module, "_can_stop_fixed_trip_early", disable_early_stop
         )
         static_outcome = solve_common(guess, settings, affine)
+
     assert static_outcome.executed_trips == 4
     assert [step for step, _, _ in states] == [1, 2, 3, 4]
     assert all(mask.item() for _, mask, _ in states[:2])
@@ -613,6 +619,7 @@ def test_anderson_settings_rejects_broyden_and_resolves_damping() -> None:
         setup_anderson_solver_settings(
             replace(config, mixer="broyden"), torch.float64
         )
+
     dynamic = setup_anderson_solver_settings(
         replace(config, damp_dynamic=True), torch.float64
     )
@@ -722,6 +729,7 @@ def test_anderson_solver_mixed_convergence_vmap() -> None:
     )
     for actual, expected in zip(mapped, looped):
         torch.testing.assert_close(actual, expected)
+
     assert mapped[1].tolist() == [2, 8, 9]
     assert torch.any(~mapped[2])
 

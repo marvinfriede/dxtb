@@ -299,6 +299,7 @@ def test_ket_centered_moments_parity_and_translation_invariance(
         torch.testing.assert_close(d_sh, d_new, atol=1e-13, rtol=1e-13)
     else:
         assert d_new is None and d_sh is None
+
     if intlevel >= labels.INTLEVEL_QUADRUPOLE:
         assert q_sh is not None and q_new is not None
         torch.testing.assert_close(q_sh, q_new, atol=1e-13, rtol=1e-13)
@@ -472,6 +473,7 @@ def test_pair_local_all_ad_modes_parity_against_unwrapped() -> None:
         dual_u = unwrapped_obj(dual_p)
         _, tang_w = torch.autograd.forward_ad.unpack_dual(dual_w)
         _, tang_u = torch.autograd.forward_ad.unpack_dual(dual_u)
+
     assert tang_w is not None and tang_u is not None
     torch.testing.assert_close(tang_w, tang_u, atol=tol, rtol=tol)
 
@@ -532,6 +534,7 @@ def test_pair_local_basis_slater_grad_and_hessian_parity() -> None:
         )
 
     tol = 1e-12
+
     # d(obj)/d(slater)
     grad_s_w = grad(wrapped_obj, argnums=0)
     grad_s_u = grad(unwrapped_obj, argnums=0)

@@ -186,6 +186,7 @@ def _dense_lu_or_gmres(
         torch.arange(1, n + 1, dtype=pivots.dtype, device=pivots.device),
         pivots,
     )
+
     # Solve A X^T = B^T for all k right-hand sides at once, then verify ||B - A X||.
     sol_2d = torch.linalg.lu_solve(safe_lu, safe_piv, rhs_2d.mT).mT
     sol_2d = torch.where(bad, float("nan"), sol_2d)
@@ -284,6 +285,7 @@ def _partition_scf_inputs(
         if not isinstance(leaf, Tensor):
             static_leaves.append(leaf)
             continue
+
         if compiling:
             dynamic = leaf.is_floating_point()
             static_val: Any = leaf
@@ -316,6 +318,7 @@ def _partition_scf_inputs(
             )
         else:
             static_leaves.append(static_val)
+
     return (
         tuple(dynamic_params),
         spec,
@@ -340,6 +343,7 @@ class _ImplicitPotentialMap:
         leaves = list(self.static_leaves)
         for idx, value in zip(self.dynamic_indices, parameters):
             leaves[idx] = value
+
         return pytree.tree_unflatten(leaves, self.spec)
 
     def evaluate(self, x: Tensor, *parameters: Any) -> SCFStep:

@@ -260,6 +260,7 @@ def test_fresh_setup_parameter_gradient_and_mixed_derivative() -> None:
         energy = _energy(setup, positions, interaction, charges, ihelp)
         (gradient,) = torch.autograd.grad(energy, leaf)
         gradients.append(gradient)
+
     torch.testing.assert_close(gradients[0], gradients[1])
 
     interaction = new_aes2(torch.unique(numbers), parameters, **DD)
@@ -294,6 +295,7 @@ def test_exact_aes2_update_reset_and_setup_authority() -> None:
 
     with torch.no_grad():
         interaction.dmp3.fill_(20.0)
+
     energy_after_mutation = _energy(
         setup, positions, interaction, _charges(ihelp, numbers), ihelp
     )
@@ -432,12 +434,14 @@ def test_singlepoint_uses_setup_after_component_and_parameter_mutation() -> (
     initial = system.singlepoint(positions).energy
     with torch.no_grad():
         system.interactions.get_interaction("AES2").dmp3.fill_(20.0)
+
     after_component_mutation = system.singlepoint(positions.clone()).energy
     torch.testing.assert_close(after_component_mutation, initial)
 
     parameter_leaf = parameters.get("multipole.damped.dmp3")
     with torch.no_grad():
         parameter_leaf.add_(0.5)
+
     fresh_system = Model(
         par=parameters, config=config, auto_int_level=False
     ).setup(numbers)

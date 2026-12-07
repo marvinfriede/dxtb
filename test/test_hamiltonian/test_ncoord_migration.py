@@ -130,6 +130,7 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
             assert type(core.cn) is type(expected_cn)
             assert isinstance(core.cn, CNModel)
             cn_model = core.cn
+
         assert isinstance(cn_model, CNModel)
         assert isinstance(cn_model.cutoff, float)
         if method == "gfn0":
@@ -266,6 +267,7 @@ def test_cn_model_integration_and_batched_geometry_differentiation() -> None:
 
     with pytest.raises(ValueError, match="different structure"):
         stack((ies_setup, ies_setup.replace(cutoff=ies_setup.cutoff + 1.0)))
+
     with pytest.raises(ValueError, match="different structure"):
         stack(
             (

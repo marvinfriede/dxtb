@@ -146,23 +146,31 @@ def test_es2_es3_reused_system_random_call_history() -> None:
     def evaluate(calc: Calculator, operation: str, shared_leaf) -> object:
         if operation == "energy_a":
             return calc.get_energy(positions_a)
+
         if operation == "singlepoint_a":
             return calc.singlepoint(positions_a)
+
         if operation == "force_new_a":
             return calc.get_forces(shared_leaf)
+
         if operation == "singlepoint_b":
             return calc.singlepoint(positions_b)
+
         if operation == "force_same_leaf_a":
             return calc.get_forces(shared_leaf)
+
         if operation == "energy_clone_a":
             return calc.get_energy(positions_a.clone())
+
         if operation == "singlepoint_clone_a":
             return calc.singlepoint(positions_a.clone())
+
         if operation == "backward_then_singlepoint_a":
             leaf = positions_a.clone().requires_grad_(True)
             energy = calc.get_energy(leaf)
             torch.autograd.grad(energy.sum(), leaf)
             return calc.singlepoint(positions_a)
+
         raise AssertionError(f"Unknown operation: {operation}")
 
     def assert_same(actual: object, expected: object) -> None:
@@ -170,6 +178,7 @@ def test_es2_es3_reused_system_random_call_history() -> None:
             assert isinstance(expected, torch.Tensor)
             torch.testing.assert_close(actual, expected)
             return
+
         assert hasattr(actual, "energy") and hasattr(expected, "energy")
         for field in (
             "energy",
@@ -184,6 +193,7 @@ def test_es2_es3_reused_system_random_call_history() -> None:
             if field in ("charges", "potential"):
                 first_value = first_value.mono
                 second_value = second_value.mono
+
             if first_value is not None:
                 torch.testing.assert_close(first_value, second_value)
 

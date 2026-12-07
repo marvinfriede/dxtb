@@ -97,6 +97,7 @@ def _package(name: str) -> dict[str, str | None]:
         dist = distribution(name)
     except PackageNotFoundError:
         return {"version": None, "wheel": None}
+
     direct_url = dist.read_text("direct_url.json")
     return {"version": version(name), "wheel": direct_url}
 
@@ -109,6 +110,7 @@ def _cpu_model() -> str | None:
                 return line.split(":", maxsplit=1)[1].strip()
     except OSError:
         return None
+
     return None
 
 
@@ -120,6 +122,7 @@ def _available_memory_mb() -> float | None:
                 return float(line.split()[1]) / 1024.0
     except OSError:
         return None
+
     return None
 
 
@@ -160,6 +163,7 @@ def _build(
             device="cpu",
             auto_int_level=True,
         )
+
     return system, calculator
 
 
@@ -173,9 +177,11 @@ def _evaluate(
     if args.route == "legacy":
         assert calculator is not None
         return calculator.singlepoint(positions, charges)
+
     if args.route == "mapped":
         assert system is not None
         return torch.func.vmap(system.singlepoint, in_dims=(0,))(positions)
+
     assert system is not None
     return tuple(system.singlepoint(position) for position in positions)
 
@@ -183,6 +189,7 @@ def _evaluate(
 def _total_energy(results: Any, route: str) -> torch.Tensor:
     if route == "serial":
         return torch.stack([result.energy.sum() for result in results]).sum()
+
     assert results is not None
     return results.energy.sum()
 
@@ -198,6 +205,7 @@ def _physical_summary(result: Any, lane: int, route: str) -> dict[str, Any]:
     def leaf(tensor: torch.Tensor | None) -> Any:
         if tensor is None:
             return None
+
         item = (
             tensor
             if index is ... or (index is not ... and tensor.ndim == 0)
@@ -208,6 +216,7 @@ def _physical_summary(result: Any, lane: int, route: str) -> dict[str, Any]:
     def norm(tensor: torch.Tensor | None) -> dict[str, Any] | None:
         if tensor is None:
             return None
+
         item = tensor if index is ... or tensor.ndim == 0 else tensor[index]
         item = item.detach()
         return {
@@ -224,6 +233,7 @@ def _physical_summary(result: Any, lane: int, route: str) -> dict[str, Any]:
     classical = []
     for label, energy in value.classical:
         classical.append([label, leaf(energy)])
+
     return {
         "energy_total": float(
             (value.energy if index is ... else value.energy[index])
@@ -330,6 +340,7 @@ def main() -> None:
         warm_energy, warm_gradient, warm_result, _, _ = _full_call(
             args, system, calculator, positions
         )
+
     cold_energy_force_seconds = time.perf_counter() - cold_start
     del warm_result, warm_gradient
 
@@ -356,6 +367,7 @@ def main() -> None:
                 parity_result = results
                 parity_energy = energy.detach()
                 parity_gradient = gradient.detach()
+
         profile_rows.append({"repetition": repetition})
 
     profiler: list[dict[str, Any]] = []
@@ -365,6 +377,7 @@ def main() -> None:
         with profile(activities=[ProfilerActivity.CPU]) as prof:
             with torch.enable_grad():
                 _full_call(args, system, calculator, positions)
+
         profiler = [
             {
                 "operation": row.key,
@@ -385,6 +398,7 @@ def main() -> None:
     cpu_affinity = None
     if hasattr(os, "sched_getaffinity"):
         cpu_affinity = sorted(os.sched_getaffinity(0))
+
     result = {
         "workload": "E6c1-W2",
         "route": args.route,

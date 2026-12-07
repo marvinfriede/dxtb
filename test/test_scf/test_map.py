@@ -109,6 +109,7 @@ def _prepare_case(
     numbers = sample["numbers"].to(device="cpu")
     if positions is None:
         positions = sample["positions"].to(device="cpu", dtype=dtype).clone()
+
     if par is None:
         if method is GFN1_XTB:
             parameter_model = "gfn1"
@@ -116,17 +117,20 @@ def _prepare_case(
             parameter_model = "gfn2"
         else:
             raise ValueError(f"Unknown parameter model {method!r}.")
+
         par = get_param_module(
             parameter_model,
             device="cpu",
             dtype=dtype,
         )
+
     if int_level is None:
         int_level = (
             labels.INTLEVEL_DIPOLE
             if field is not None
             else labels.INTLEVEL_QUADRUPOLE
         )
+
     opts: dict[str, object] = {
         "verbosity": 0,
         "differentiation": "unrolled",
@@ -137,6 +141,7 @@ def _prepare_case(
     }
     if scf_options is not None:
         opts.update(scf_options)
+
     calc = Calculator(
         numbers,
         par,
@@ -151,6 +156,7 @@ def _prepare_case(
         )
     else:
         charge_tensor = positions.new_tensor([charge])
+
     spin_tensor = positions.new_tensor([spin])
     assert system.refocc is not None
     refocc = system.refocc
@@ -172,6 +178,7 @@ def _prepare_case(
                 ElectricField(field=field),
             )
         )
+
     entries = _build_entries(system, positions, field, None)
     guess = get_guess(
         numbers,
@@ -192,6 +199,7 @@ def _prepare_case(
             system.ihelp,
             system.config.scf,
         )
+
     if inputs is not None:
         lay = inputs.charge_layout
         initial_charges = Charges(
@@ -216,6 +224,7 @@ def _prepare_case(
             raise ValueError(f"Unknown variable {rep!r}.")
     else:
         x = guess
+
     return SimpleNamespace(
         method=method,
         sample_name=sample_name,
@@ -255,6 +264,7 @@ def _assert_directional_fd(
     """Check one response direction against a detected central-FD window."""
     if direction is None:
         direction = gradient.detach()
+
     direction = direction / torch.linalg.vector_norm(direction)
     automatic = torch.sum(gradient.detach() * direction)
     steps = (1.0e-3, 5.0e-4, 2.0e-4, 1.0e-4, 5.0e-5)
@@ -272,7 +282,9 @@ def _assert_directional_fd(
                 point.detach() + one_sided * delta * direction
             ) - function(point.detach())
             denominator = one_sided * delta
+
         finite_differences.append(difference / denominator)
+
     windows = [
         torch.stack(finite_differences[index : index + 3])
         for index in range(len(finite_differences) - 2)
@@ -296,13 +308,17 @@ def _snapshot_tree(value: object, seen: dict[int, int] | None = None) -> object:
     """Copy tensor values through a small persistent-state object graph."""
     if isinstance(value, torch.Tensor):
         return value.clone()
+
     if value is None or isinstance(value, (str, int, float, bool, torch.dtype)):
         return value
+
     if seen is None:
         seen = {}
+
     identity = id(value)
     if identity in seen:
         return ("cycle", seen[identity])
+
     seen[identity] = len(seen)
     if is_dataclass(value) and not isinstance(value, type):
         return (
@@ -312,6 +328,7 @@ def _snapshot_tree(value: object, seen: dict[int, int] | None = None) -> object:
                 for field in fields(value)
             ),
         )
+
     if isinstance(value, dict):
         return tuple(
             (key, _snapshot_tree(item, seen))
@@ -319,12 +336,15 @@ def _snapshot_tree(value: object, seen: dict[int, int] | None = None) -> object:
                 value.items(), key=lambda pair: str(pair[0])
             )
         )
+
     if isinstance(value, (tuple, list)):
         return tuple(_snapshot_tree(item, seen) for item in value)
+
     slots: list[str] = []
     for cls in type(value).__mro__:
         declared = getattr(cls, "__slots__", ())
         slots.extend((declared,) if isinstance(declared, str) else declared)
+
     if slots:
         return (
             type(value).__qualname__,
@@ -335,11 +355,13 @@ def _snapshot_tree(value: object, seen: dict[int, int] | None = None) -> object:
                 and hasattr(value, name)
             ),
         )
+
     if hasattr(value, "__dict__"):
         return (
             type(value).__qualname__,
             _snapshot_tree(vars(value), seen),
         )
+
     return value
 
 
@@ -348,12 +370,15 @@ def _assert_snapshot_equal(actual: object, expected: object) -> None:
         assert isinstance(expected, torch.Tensor)
         torch.testing.assert_close(actual, expected, rtol=0.0, atol=0.0)
         return
+
     if isinstance(actual, tuple):
         assert isinstance(expected, tuple)
         assert len(actual) == len(expected)
         for current, original in zip(actual, expected):
             _assert_snapshot_equal(current, original)
+
         return
+
     assert actual == expected
 
 
@@ -363,11 +388,14 @@ def _tensor_leaves(
     """Collect tensor values from call-local interaction data."""
     if isinstance(value, torch.Tensor):
         return (value,)
+
     if seen is None:
         seen = set()
+
     identity = id(value)
     if identity in seen:
         return ()
+
     seen.add(identity)
     if is_dataclass(value) and not isinstance(value, type):
         return tuple(
@@ -375,20 +403,24 @@ def _tensor_leaves(
             for field in fields(value)
             for leaf in _tensor_leaves(getattr(value, field.name), seen)
         )
+
     if isinstance(value, dict):
         return tuple(
             leaf
             for item in value.values()
             for leaf in _tensor_leaves(item, seen)
         )
+
     if isinstance(value, (tuple, list)):
         return tuple(
             leaf for item in value for leaf in _tensor_leaves(item, seen)
         )
+
     slots: list[str] = []
     for cls in type(value).__mro__:
         declared = getattr(cls, "__slots__", ())
         slots.extend((declared,) if isinstance(declared, str) else declared)
+
     if slots:
         return tuple(
             leaf
@@ -396,8 +428,10 @@ def _tensor_leaves(
             if name not in ("__dict__", "__weakref__") and hasattr(value, name)
             for leaf in _tensor_leaves(getattr(value, name), seen)
         )
+
     if hasattr(value, "__dict__"):
         return _tensor_leaves(vars(value), seen)
+
     return ()
 
 
@@ -439,6 +473,7 @@ def test_charge_layout_round_trip(
     if charges.dipole is not None:
         assert unpacked.dipole is not None
         _assert_tensor_equal(unpacked.dipole, charges.dipole)
+
     if charges.quadrupole is not None:
         assert unpacked.quadrupole is not None
         _assert_tensor_equal(unpacked.quadrupole, charges.quadrupole)
@@ -457,6 +492,7 @@ def _check_raw_map_invariants(case: SimpleNamespace, x: torch.Tensor) -> None:
     if unpacked.dipole is not None:
         assert actual.charges.dipole is not None
         _assert_tensor_equal(actual.charges.dipole, unpacked.dipole)
+
     if unpacked.quadrupole is not None:
         assert actual.charges.quadrupole is not None
         _assert_tensor_equal(actual.charges.quadrupole, unpacked.quadrupole)
@@ -768,6 +804,7 @@ def test_physical_scf_outputs_do_not_depend_on_reporting_coefficients(
             energies, coefficients = original(hamiltonian, inputs)
             if detach_coefficients:
                 coefficients = coefficients.detach()
+
             return energies, coefficients
 
         monkeypatch.setattr(
@@ -848,6 +885,7 @@ def test_free_energy_does_not_depend_on_reporting_coefficients(
             NotImplementedError, match="fermi_partition='atomic'"
         ):
             torch.autograd.grad(first, parameter)
+
     reverse = torch.autograd.grad(evaluate(parameter, False), parameter)[0]
     detached_parameter = parameter.detach().requires_grad_()
     detached_value = evaluate(detached_parameter, True)
@@ -1038,6 +1076,7 @@ def test_potential_layout_round_trip_and_transforms(
     if potential.dipole is not None:
         assert unpacked.dipole is not None
         _assert_tensor_equal(unpacked.dipole, potential.dipole)
+
     if potential.quadrupole is not None:
         assert unpacked.quadrupole is not None
         _assert_tensor_equal(unpacked.quadrupole, potential.quadrupole)
@@ -1066,16 +1105,20 @@ def test_potential_layout_rejects_incompatible_components() -> None:
     dipole = torch.zeros((2, 3), dtype=torch.double)
     with pytest.raises(ValueError, match="Unexpected dipole"):
         Potential(mono=mono, dipole=dipole).pack(mono_layout)
+
     with pytest.raises(ValueError, match="Dipole component is required"):
         Potential(mono=mono).pack(
             MultipoleLayout(nao=5, nat=2, has_dipole=True)
         )
+
     with pytest.raises(ValueError, match="Dipole shape"):
         Potential(
             mono=mono, dipole=torch.zeros((3, 2), dtype=torch.double)
         ).pack(MultipoleLayout(nao=5, nat=2, has_dipole=True))
+
     with pytest.raises(ValueError, match="non-negative"):
         MultipoleLayout(nao=-1)
+
     with pytest.raises(ValueError, match="layout size"):
         Potential.unpack(torch.zeros(4, dtype=torch.double), mono_layout)
 
@@ -1287,6 +1330,7 @@ def test_core_has_no_legacy_mutation_owners(
             raise AssertionError(
                 f"Legacy mutable owner retained in core input: {type(value)}"
             )
+
         if is_dataclass(value) and not isinstance(value, type):
             for field in fields(value):
                 reject_legacy_owner(getattr(value, field.name))
@@ -1480,6 +1524,7 @@ def test_b6a_functional_interaction_boundary_is_history_independent() -> None:
         assert len(leaves_a) == len(leaves_b) == len(leaves_a_again)
         for first, repeated in zip(leaves_a, leaves_a_again):
             _assert_tensor_equal(first, repeated)
+
         assert len(leaves_a) == len(leaves_a_fresh)
         if label == "ES3":
             for first, changed in zip(leaves_a, leaves_b):
@@ -1586,6 +1631,7 @@ def test_interaction_aggregates_match_legacy() -> None:
     # the aggregate row also protects composition and optional multipoles.
     for interaction in all_interactions.components:
         compare(InteractionList(components=(interaction,)))
+
     compare(all_interactions)
 
 
@@ -1606,5 +1652,6 @@ def test_map_inputs_are_not_mutated_and_values_are_frozen() -> None:
     _assert_snapshot_equal(_snapshot_tree(case.integrals), integrals_before)
     with pytest.raises((FrozenInstanceError, AttributeError)):
         case.inputs.n0 = case.inputs.n0  # type: ignore[misc]
+
     with pytest.raises(FrozenInstanceError):
         out.mapped_x = out.mapped_x  # type: ignore[misc]

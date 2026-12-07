@@ -76,6 +76,7 @@ class RationalTwoBody(TwoBodyDamping):
             res = res + param.s10 * (49.0 / 40.0) * (pairs.qq * pairs.qq) / (
                 r8 * r2 + r0_8 * r0_2
             )
+
         return res
 
 
@@ -116,6 +117,7 @@ class CallableTwoBodyDamping(TwoBodyDamping):
         if hasattr(self.fn, "radius_type"):
             kw = p if isinstance(p, Mapping) else p.to_dict()
             return self.fn(distances, radii, order, **kw)
+
         return self.fn(order, distances, radii, p)
 
     def __call__(self, pairs: PairData, param: DampingParam) -> Tensor:
@@ -130,6 +132,7 @@ class CallableTwoBodyDamping(TwoBodyDamping):
         if param.s10 is not None:
             t10 = self._eval_order(10, pairs.distances, radii, p)
             res = res + param.s10 * (49.0 / 40.0) * (pairs.qq * pairs.qq) * t10
+
         return res
 
 
@@ -152,6 +155,7 @@ class RationalThreeBody(ThreeBodyDamping):
             rpoly = scaled_radius3(self, param, rdamp)
             rpoly3 = rpoly * rpoly * rpoly
             damp = damp * (r3 / (r3 + rpoly3))
+
         return self.value(param, "s9") * damp
 
 
@@ -174,11 +178,15 @@ def rational_damping(
     if param is not None:
         if a1 is None:
             a1 = param.get("a1", torch.tensor(defaults.A1, **dd))
+
         if a2 is None:
             a2 = param.get("a2", torch.tensor(defaults.A2, **dd))
+
     if a1 is None:
         a1 = torch.tensor(defaults.A1, **dd)
+
     if a2 is None:
         a2 = torch.tensor(defaults.A2, **dd)
+
     r0 = a1 * torch.sqrt(qq) + a2
     return 1.0 / (distances.pow(order) + r0.pow(order))

@@ -156,7 +156,6 @@ def test_electron_response_guard_matches_always_response_reference(
         alpha_leaf = torch.tensor(0.0, dtype=torch.float64, requires_grad=True)
         compiled_val = compiled_obs(alpha_leaf)
         compiled_grad = torch.autograd.grad(compiled_val, alpha_leaf)[0]
-
         return (
             value,
             grad_h,
@@ -423,6 +422,7 @@ def test_fermi_float64_near_cutoff_is_finite_and_projector_limited() -> None:
     expected = torch.tensor(-0.5, dtype=torch.float64)
     for item in (value, value.trace(), reverse, tangent_density):
         assert torch.isfinite(item).all()
+
     torch.testing.assert_close(
         value.trace(), torch.tensor(1.0, dtype=torch.float64)
     )
@@ -574,6 +574,7 @@ def test_aufbau_small_gap_has_analytic_and_energy_shift_invariant_response() -> 
             )
             torch.testing.assert_close(forward, expected, atol=2e-8, rtol=2e-9)
             responses.append((density.detach(), reverse.detach()))
+
         for density, derivative in responses[1:]:
             torch.testing.assert_close(
                 density, responses[0][0], atol=2e-10, rtol=2e-10
@@ -725,6 +726,7 @@ def test_fermi_exact_degeneracy_has_shared_reverse_forward_response() -> None:
             )
             / (2.0 * delta)
         )
+
     plateau = torch.stack(finite_differences[-3:])
     assert plateau.max() - plateau.min() < 3.0e-4
     torch.testing.assert_close(
@@ -1379,6 +1381,7 @@ def test_fermi_matrix_scaling_thresholds_preserve_nested_derivatives() -> None:
     frontier = 0.4 * kt
     active = torch.ones(2, dtype=torch.bool)
     high_energies = []
+
     # The accepted 70.1-Eh spectrum at 300 K selects at most power 15.
     # The low-temperature wide-spectrum oracle follows the fixed power-22
     # schedule and is covered separately below.
@@ -1386,6 +1389,7 @@ def test_fermi_matrix_scaling_thresholds_preserve_nested_derivatives() -> None:
         threshold = float(2 ** (power + 2)) * float(kt)
         delta = threshold * 1.0e-10
         high_energies.extend((threshold - delta, threshold, threshold + delta))
+
     high = torch.tensor(high_energies, dtype=torch.float64)
     parameters = torch.zeros_like(high)
 
@@ -1706,6 +1710,7 @@ def test_fermi_matrix_scaling_is_bounded_through_power_30() -> None:
     )
     required = torch.ceil(torch.log2(induced_bounds / 4.0)).to(torch.long)
     assert torch.equal(required, powers)
+
     # For this construction exp_argument has norm in (4, 8), so the inner
     # expm1 helper uses five halvings. The outer Cayley reconstruction uses
     # one fewer doubling than its scale power.
@@ -1859,6 +1864,7 @@ def test_fermi_invalid_range_propagates_through_density_and_free_energy() -> (
         maxiter=300,
         diff_order=3,
     )
+
     # Suppress the explicit wide-gap closure for this low-level propagation
     # check so the intentionally invalid matrix-Fermi lane reaches entropy.
     state = replace(state, gap=torch.zeros_like(state.gap))
@@ -2043,6 +2049,7 @@ def test_fermi_temperature_response_matches_physical_fd() -> None:
         finite_differences.append(
             (observable(kt0 + delta) - observable(kt0 - delta)) / (2.0 * delta)
         )
+
     values = torch.stack(finite_differences)
     plateau = values[:3]
     assert values.abs().max() > 0.1
@@ -2165,8 +2172,10 @@ def test_fermi_density_generalized_response_matches_physical_fd(
             )
             / (2.0 * delta)
         )
+
     values = torch.stack(finite_differences)
     assert torch.isfinite(values).all()
+
     # The final three central differences form the independently recomputed
     # fixed-electron physical-density window for this smooth finite-T case.
     plateau = values[-3:]
@@ -2323,6 +2332,7 @@ def test_cold_gap_newton_step_is_bounded_against_roundoff_division() -> None:
         diff_order=3,
     )
     assert not bool(state.gap.any())
+
     # Perturb the chemical potential offset by a tiny roundoff-scale amount
     # (5e-15) to mimic rotated matrix roundoff in target - count.
     perturbed_state = replace(
@@ -2339,6 +2349,7 @@ def test_cold_gap_newton_step_is_bounded_against_roundoff_division() -> None:
             None,
             diff_steps=2,
         )
+
     assert bool(torch.isfinite(setup_spectral.shift).all())
     assert bool(setup_spectral.gap_mask.all())
     assert float(setup_spectral.shift.abs().max()) <= float(3.0 * kt)
@@ -2461,6 +2472,7 @@ def _make_degenerate_problem(
     gen = torch.Generator().manual_seed(seed)
     n = 7
     q, _ = torch.linalg.qr(torch.randn((n, n), dtype=dtype, generator=gen))
+
     # 3-fold degenerate HOMO (-0.42), 2-fold degenerate LUMO (+0.18)
     evals = torch.tensor(
         [-0.95, -0.42, -0.42, -0.42, 0.18, 0.18, 1.30], dtype=dtype
@@ -2575,6 +2587,7 @@ def test_matrix_fermi_dk_orders_0_to_4_at_degeneracies(
     with monkeypatch.context() as m:
         m.setattr(spectral_module, "_eigen_tanh_step_count", fallback_steps)
         d3_fallback = fn3(t0)
+
     torch.testing.assert_close(
         d3_fallback / scale3, d3_fff / scale3, atol=1.0e-12, rtol=1.0e-12
     )
@@ -2586,6 +2599,7 @@ def test_matrix_fermi_dk2_crossover_and_shared_basis_parity() -> None:
     gen = torch.Generator().manual_seed(99)
     n = 6
     q, _ = torch.linalg.qr(torch.randn((n, n), dtype=dtype, generator=gen))
+
     # Spans exact degeneracy, near-degenerate crossover (1e-5, 2e-5), and separated
     evals = torch.tensor(
         [-2.0, -0.3, -0.3 + 1.0e-5, 0.0, 2.0e-5, 2.0], dtype=dtype

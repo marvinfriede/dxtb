@@ -91,10 +91,13 @@ __all__ = [
 def _raise_failure_code(code: Tensor) -> None:
     if bool((code == FERMI_FAILURE_INVALID_TEMPERATURE).any()):
         raise ValueError("Electronic Temperature must be non-negative.")
+
     if bool((code == FERMI_FAILURE_TOO_MANY_ELECTRONS).any()):
         raise ValueError("Number of electrons exceeds the number of orbitals.")
+
     if bool((code == FERMI_FAILURE_NONCONVERGENCE).any()):
         raise RuntimeError("Fermi energy failed to converge.")
+
     if bool((code == FERMI_FAILURE_ELECTRON_COUNT).any()):
         raise RuntimeError("Number of electrons changed during Fermi smearing.")
 
@@ -132,6 +135,7 @@ def _check_mask(
     raw_ok = _host_view(ok)
     if raw_ok is None:
         return
+
     raw_codes = [rc for c in codes if (rc := _host_view(c)) is not None]
     with disable_functorch():
         checks = [
@@ -140,14 +144,18 @@ def _check_mask(
         ]
         if bool(torch.stack(checks).all()):
             return
+
         for rc in raw_codes:
             _raise_failure_code(rc)
+
         for k, bad in enumerate((~raw_ok).reshape(-1).tolist()):
             if not bad:
                 continue
+
             text = msg if isinstance(msg, str) else msg(k)
             if not warn:
                 raise SCFConvergenceError(text)
+
             OutputHandler.warn(text, SCFConvergenceWarning)
 
 
@@ -165,15 +173,18 @@ def _variable_problem(
         return init.pack(lay), SCFProblem(
             inputs, SCFVariable.CHARGE, primal=primal
         )
+
     if config.variable is SCFVariable.POTENTIAL:
         x0, p_lay = potential_initial_guess(init, inputs)
         return x0, SCFProblem(
             inputs, SCFVariable.POTENTIAL, p_lay, primal=primal
         )
+
     if config.variable is SCFVariable.FOCK:
         return fock_initial_guess(init, inputs), SCFProblem(
             inputs, SCFVariable.FOCK, primal=primal
         )
+
     raise ValueError(f"Unsupported SCF variable {config.variable!r}.")
 
 
@@ -189,7 +200,9 @@ def _solve_noniterative(inputs: SCFInputs, *, eager: bool = True) -> SCFResult:
     if step.fermi_status is not None:
         if eager:
             _check_codes(code)
+
         conv = conv & (code == FERMI_FAILURE_NONE)
+
     ch = step.charges
     assert ch.mono is not None
     pot = Potential(
@@ -223,9 +236,11 @@ def _unwrap_tree_no_vmap(tree: Any) -> Any | None:
             raw = unwrap_functorch_tensor(lf, allow_vmap=False)
             if raw is None:
                 return None
+
             raw_leaves.append(raw)
         else:
             raw_leaves.append(lf)
+
     return pytree.tree_unflatten(raw_leaves, spec)
 
 
@@ -305,6 +320,7 @@ def solve_primal_fixed_point(
             fermi_ok = fermi_ok & (
                 fermi_failure_code(p_st, like=converged) == FERMI_FAILURE_NONE
             )
+
         user_ok = (
             user_pred.converged(user_res)
             & torch.isfinite(primal.residual).all(dim=-1)
@@ -371,6 +387,7 @@ def _solve_implicit(
         raise SCFConvergenceError(
             "Implicit differentiation requires maxiter > 0."
         )
+
     conv_charges, iters, p_conv, res_l2, settings, p_status = (
         solve_primal_fixed_point(guess, inputs, config)
     )
@@ -384,6 +401,7 @@ def _solve_implicit(
     energy, fenergy, valid, post_status = _validate_post_solve(
         step, inputs, settings.x_atol
     )
+
     # A Fermi failure of the primal solve takes precedence over the one of
     # the attached step, so the status keeps at most one Fermi bit.
     fermi = int(SCFStatus.FERMI)
@@ -468,6 +486,7 @@ def solve(
     n0, occ, nel = get_refocc(
         refocc, chrg, spin, ihelp, validate_spin=check_spin
     )
+
     # The alpha and beta occupations sum to the uncorrected electron count;
     # an explicit spin that does not fit it is corrected and reported.
     spin_bit = (
@@ -491,12 +510,15 @@ def solve(
                 "Non-self-consistent GFN0 does not support charge-dependent "
                 f"Interaction components (received: {names})."
             )
+
         return _with_spin(_solve_noniterative(inputs, eager=eager))
+
     guess = get_guess(
         numbers, positions, chrg, ihelp, config.guess, validate=eager
     )
     if config.differentiation is SCFDifferentiation.IMPLICIT:
         return _with_spin(_solve_implicit(guess, inputs, config))
+
     if config.differentiation is not SCFDifferentiation.UNROLLED:
         raise ValueError(
             f"Unknown differentiation policy '{config.differentiation}'."
@@ -505,7 +527,6 @@ def solve(
     # Derivatives of this result are taken through the iterations that run
     # below; second and higher derivatives are truncated (see the docstring
     # of SCFDifferentiation.UNROLLED).
-
     settings = setup_solver_settings(config, guess.dtype)
     x0, prob = _variable_problem(guess, inputs, config, primal=False)
     if not eager:
@@ -529,6 +550,7 @@ def solve(
 
     def _message(k: int) -> str:
         d = _damping()
+
         # The damping is shared by all elements when it is not batched.
         d_str = f", damping {d[k] if k < len(d) else d[0]:.2f}" if d else ""
         return (
@@ -546,6 +568,7 @@ def solve(
             *final_ff,
             warn=not config.force_convergence,
         )
+
     return _with_spin(res)
 
 
@@ -590,6 +613,7 @@ def get_refocc(
             f"SCF 'chrg' shape {tuple(getattr(chrg, 'shape', ()))} incompatible "
             f"with electron count shape {tuple(ref_nel.shape)}."
         )
+
     spin_in = (
         spin.reshape(nel.shape)
         if isinstance(spin, Tensor) and spin.ndim == 0 and nel.shape == (1,)

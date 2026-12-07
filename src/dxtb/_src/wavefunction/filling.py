@@ -211,10 +211,12 @@ def _diff_steps(diff_order: int) -> int:
         raise TypeError(
             f"The derivative order must be an integer (got {diff_order!r})."
         )
+
     if diff_order < 0:
         raise ValueError(
             f"The derivative order must not be negative ({diff_order})."
         )
+
     return int(diff_order).bit_length()
 
 
@@ -252,6 +254,7 @@ def _check_spin(nel: Tensor, uhf: Tensor) -> None:
     """
     with torch.no_grad():
         too_many, parity_mismatch = spin_electron_violations(nel, uhf)
+
         # One row per lane and element: too_many, parity_mismatch, nel, uhf.
         rows = torch.stack(
             (too_many.to(nel.dtype), parity_mismatch.to(nel.dtype), nel, uhf),
@@ -357,7 +360,6 @@ def get_alpha_beta_occupation(
     diff = torch.minimum(nuhf, nel)
     nb = (nel - diff) / 2.0
     na = nb + diff
-
     return torch.cat([na, nb], dim=-1)
 
 
@@ -431,7 +433,6 @@ def get_aufbau_occupation(norb: Tensor, nel: Tensor) -> Tensor:
         # Check if the total number of electrons matches the sum of occupation
         print(all(nel == occ.sum(-1)))  # True
     """
-
     # electrons fill the available orbitals, orbitals of smaller Structures in a
     # batch (`norb` per system) are padding
     nmax = int(torch.max(norb).item())
@@ -498,6 +499,7 @@ def get_fermi_energy(
     # some atoms (e.g., He) do not have a LUMO because of the valence basis and
     # the LUMO index becomes larger than No. MOs
     lumo_missing = occ.sum(-1, keepdim=True) - 1 <= homo
+
     # indices of HOMO and LUMO ([b, 2, 2])
     gap = torch.where(
         lumo_missing,
@@ -721,17 +723,21 @@ def get_fermi_occupation(
     # the temperature is a single value for all Lanes and channels
     if not isinstance(kt, Tensor):
         raise TypeError("Electronic temperature must be `Tensor`.")
+
     if kt.numel() != 1:
         raise ValueError(
             f"Electronic temperature must be a scalar (shape {kt.shape})."
         )
+
     if maxiter < 0:
         raise ValueError("Fermi maxiter must be non-negative.")
+
     # a CPU scalar would be mixed with the tensors on the device of `emo`
     kt = kt.reshape(()).to(emo.device)
 
     if diff_order is None:
         diff_order = defaults.FERMI_DIFF_ORDER
+
     steps = _diff_steps(diff_order)
     if diff_order > _MAX_SINGLE_DIFF_ORDER and emo.dtype != torch.double:
         warnings.warn(
@@ -745,11 +751,13 @@ def get_fermi_occupation(
     if thr is None:
         # 1e-4 keeps a margin to the tolerance of the SCF (5e-4, float32)
         thr = min(eps**0.5, 1e5 * eps, 1e-4)
+
     thresh = any_to_tensor(thr, device=emo.device, dtype=emo.dtype)
 
     # `nel` ([b, 2]) gets a trailing dimension for the subtraction from the
     # sum over the orbitals ([b, 2, 1]); it keeps its graph
     target = nel.unsqueeze(-1)
+
     # existing orbitals, padding is never occupied ([b, 2, n])
     valid = None if mask is None else (mask != 0)
 
@@ -757,6 +765,7 @@ def get_fermi_occupation(
     # channels with zero or negative temperature are not optimized.
     kt_pos = kt > 0.0
     occupied = target > eps  # [b, 2, 1]
+
     # dummy value to not divide by zero (or a negative value) in the search,
     # which returns immediately without active channels
     safe_kt = torch.where(kt_pos, kt, 1.0)
@@ -804,6 +813,7 @@ def get_fermi_occupation(
 
     if negative:
         raise ValueError(f"Electronic Temperature must be non-negative ({kt}).")
+
     if too_many:
         raise ValueError(
             f"Number of electrons ({nel}) exceeds the number of orbitals."
@@ -875,6 +885,7 @@ def _get_fermi_occupation_core_state(
     """
     if diff_order is None:
         diff_order = defaults.FERMI_DIFF_ORDER
+
     steps = _diff_steps(diff_order)
     if diff_order > _MAX_SINGLE_DIFF_ORDER and emo.dtype != torch.double:
         warnings.warn(
@@ -888,6 +899,7 @@ def _get_fermi_occupation_core_state(
     eps = torch.finfo(emo.dtype).eps
     if thr is None:
         thr = min(eps**0.5, 1e5 * eps, 1e-4)
+
     thresh = any_to_tensor(thr, device=emo.device, dtype=emo.dtype)
     target = nel.unsqueeze(-1)
     valid = None if mask is None else (mask != 0)
@@ -990,6 +1002,7 @@ def _get_fermi_occupation_core_state(
             above,
             polish_mask,
         )
+
     if collapse_s:
         n0 = n0.expand_as(target)
         below = below.expand_as(emo)
@@ -1074,14 +1087,18 @@ def primal_fermi_occupation(
     if pre_unwrapped:
         if emo.ndim != 1 or nel.shape != (2,):
             return None
+
         return _primal_fermi_unwrapped(emo, nel, kt, thr, maxiter)
+
     if emo.device.type != "cpu" or emo.ndim != 1 or nel.shape != (2,):
         return None
+
     emo_raw = unwrap_functorch_tensor(emo, allow_vmap=False)
     nel_raw = unwrap_functorch_tensor(nel, allow_vmap=False)
     kt_raw = unwrap_functorch_tensor(kt, allow_vmap=False)
     if emo_raw is None or nel_raw is None or kt_raw is None:
         return None
+
     with disable_functorch(), torch.no_grad():
         return _primal_fermi_unwrapped(emo_raw, nel_raw, kt_raw, thr, maxiter)
 
@@ -1096,6 +1113,7 @@ def _primal_fermi_unwrapped(
     nao = int(emo_raw.shape[0])
     if nao == 0 or maxiter < 0:
         return None
+
     kt_val = float(kt_raw.item())
     tol = _integer_tol(emo_raw.dtype)
     eps = torch.finfo(emo_raw.dtype).eps
@@ -1121,8 +1139,10 @@ def _primal_fermi_unwrapped(
     def solve_channel(nel_c: float) -> Tensor | None:
         if nel_c <= eps:
             return torch.zeros_like(emo_raw)
+
         if abs(nel_c - nao) <= tol:
             return torch.ones_like(emo_raw)
+
         n_int = min(max(int(round(nel_c)), 0), nao)
         delta = nel_c - n_int
         homo = min(max(int(math.ceil(nel_c - tol)) - 1, 0), nao - 1)
@@ -1132,6 +1152,7 @@ def _primal_fermi_unwrapped(
             )
         else:
             mu = float(emo64[homo].item())
+
         lo = e_min - 60.0 * kt_val
         hi = e_max + 60.0 * kt_val
         mu = min(max(mu, lo), hi)
@@ -1149,20 +1170,25 @@ def _primal_fermi_unwrapped(
             ):
                 converged = True
                 break
+
             if step == maxiter:
                 break
+
             if resid > 0.0:
                 lo = mu
             elif resid < 0.0:
                 hi = mu
+
             df = (
                 float((tb * (1.0 - tb)).sum().item())
                 + float((ta * (1.0 - ta)).sum().item())
             ) * inv_kt
             cand = (mu + resid / df) if df > sq_tiny else 0.5 * (lo + hi)
             mu = cand if (lo < cand < hi) else 0.5 * (lo + hi)
+
         if not converged:
             return None
+
         tb_dt = tb.to(emo_raw.dtype)
         ta_dt = ta.to(emo_raw.dtype)
         tb_dt = torch.where(tb_dt < flush, 0.0, tb_dt)
@@ -1170,16 +1196,20 @@ def _primal_fermi_unwrapped(
         occ_c = torch.cat((1.0 - tb_dt, ta_dt), dim=0)
         if abs(float(occ_c.sum().item()) - nel_c) > 1.0e-4:
             return None
+
         return occ_c
 
     occ0 = solve_channel(n0_f)
     if occ0 is None:
         return None
+
     if abs(n0_f - n1_f) <= 1.0e-14:
         return torch.stack((occ0, occ0), dim=0)
+
     occ1 = solve_channel(n1_f)
     if occ1 is None:
         return None
+
     return torch.stack((occ0, occ1), dim=0)
 
 
@@ -1215,6 +1245,7 @@ def _fermi_energy_search_fixed(
         )
         if step < maxiter:
             e_fermi, lo, hi = next_e, next_lo, next_hi
+
     return (ref, e_fermi), resid, done
 
 
@@ -1229,8 +1260,10 @@ def _can_collapse_primal_spin_search(
         or emo.shape[-2] != 2
     ):
         return False
+
     if mask is not None and (mask.ndim != emo.ndim or mask.shape[-2] != 2):
         return False
+
     t_raw = unwrap_functorch_tensor(target, allow_vmap=True)
     e_raw = unwrap_functorch_tensor(emo, allow_vmap=True)
     m_raw = (
@@ -1238,19 +1271,23 @@ def _can_collapse_primal_spin_search(
     )
     if t_raw is None or e_raw is None or (mask is not None and m_raw is None):
         return False
+
     with disable_functorch():
         t_eq = t_raw.stride(-2) == 0 or bool(
             torch.equal(t_raw.select(-2, 0), t_raw.select(-2, 1))
         )
         if not t_eq:
             return False
+
         e_eq = e_raw.stride(-2) == 0 or bool(
             torch.equal(e_raw.select(-2, 0), e_raw.select(-2, 1))
         )
         if not e_eq:
             return False
+
         if m_raw is None or m_raw.stride(-2) == 0:
             return True
+
         return bool(torch.equal(m_raw.select(-2, 0), m_raw.select(-2, 1)))
 
 
@@ -1291,6 +1328,7 @@ def _all_done_host(done: Tensor) -> bool:
     raw = unwrap_functorch_tensor(done, allow_vmap=True)
     if raw is None:
         return False
+
     with disable_functorch():
         return bool(raw.all().item())
 
@@ -1335,9 +1373,11 @@ def _fermi_energy_search_until_done(
         )
         if step == maxiter:
             break
+
         e_fermi, lo, hi = next_e, next_lo, next_hi
         if _all_done_host(done):
             break
+
     return (ref, e_fermi), resid, done
 
 
@@ -1364,6 +1404,7 @@ def _fermi_search_start(
         inf = torch.full_like(emo, torch.inf)
         emin = torch.where(valid, emo, inf).amin(-1, keepdim=True)
         emax = torch.where(valid, emo, -inf).amax(-1, keepdim=True)
+
         # channels without orbitals are never active, keep them finite
         emin = torch.where(torch.isfinite(emin), emin, 0.0)
         emax = torch.where(torch.isfinite(emax), emax, 0.0)
@@ -1519,7 +1560,6 @@ def get_fermi_entropy_finite(
         gap, (mu - emo) * (occupation - occupation.detach()), 0.0
     )
     g = torch.where(gap, g.detach(), g)
-
     return (g * kt + restore).sum(-2)
 
 
@@ -1962,6 +2002,7 @@ def _fermi_energy_search(
 
         if it == maxiter:
             break
+
         e_fermi, lo, hi = next_e, next_lo, next_hi
 
     msg = "Fermi energy failed to converge"
@@ -1975,6 +2016,7 @@ def _fermi_energy_search(
             f" within {maxiter} iterations (entries {bad}, largest deviation "
             f"of the number of electrons {worst:.3e}, threshold {limit:.3e})"
         )
+
     raise RuntimeError(f"{msg}.")
 
 
@@ -2047,6 +2089,7 @@ def _attach_implicit_derivative(
     shift = torch.zeros_like(ref)  # Fermi energy relative to the converged
 
     floor = _diff_floor(emo.dtype, steps)
+
     # channels in a gap too wide to divide by the derivative of the number of
     # electrons; they get the linear response instead (`_gap_response`)
     gap = torch.zeros_like(active)
@@ -2055,6 +2098,7 @@ def _attach_implicit_derivative(
         _, change, ok = _newton_step(delta, tail, dfermi, below, floor)
         if i == 0:
             gap = active & ~ok
+
         # keep the Fermi energy where the step is meaningless (see above)
         take = ok & active & (torch.abs(change) <= _MAX_DIFF_STEP_KT * kt)
         shift = shift + torch.where(take, change, 0.0)
@@ -2121,7 +2165,6 @@ def _gap_response(
     w_below, has_below = softmax(rel / kt, below)
     norm = has_above.to(rel.dtype) + has_below.to(rel.dtype)
     weights = (w_above + w_below) / torch.where(norm > 0, norm, 1.0)
-
     return torch.where(gap, weights * (delta - delta.detach()), 0.0)
 
 

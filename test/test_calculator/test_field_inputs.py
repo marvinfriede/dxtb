@@ -350,16 +350,20 @@ def test_explicit_field_validation_and_integral_level() -> None:
     system = _calc(numbers).system
     with pytest.raises(ValueError, match=r"shape \(3,\)"):
         system.singlepoint(positions, field=torch.zeros(2, dtype=torch.double))
+
     with pytest.raises(ValueError, match=r"shape \(3, 3\)"):
         system.singlepoint(
             positions, field_grad=torch.zeros((3, 2), dtype=torch.double)
         )
+
     with pytest.raises(DtypeError, match="Dtype mismatch"):
         system.singlepoint(positions, field=torch.zeros(3, dtype=torch.float32))
+
     with pytest.raises(RuntimeError, match="Device mismatch"):
         system.singlepoint(
             positions, field=torch.empty(3, device="meta", dtype=torch.double)
         )
+
     with pytest.raises(RuntimeError, match="requires dipole integrals"):
         Calculator(
             numbers,
@@ -369,6 +373,7 @@ def test_explicit_field_validation_and_integral_level() -> None:
         ).system.singlepoint(
             positions, field=torch.zeros(3, dtype=torch.double)
         )
+
     with pytest.raises(RuntimeError, match="requires quadrupole integrals"):
         Calculator(
             numbers,
@@ -450,6 +455,7 @@ def test_field_subclasses_work_as_custom_interactions_and_guard_label_conflicts(
         ext_field_calc.energy(
             positions, field=torch.zeros(3, dtype=torch.double)
         )
+
     with pytest.raises(ValueError, match="ElectricFieldGrad"):
         ext_grad_calc.energy(
             positions, field_grad=torch.zeros((3, 3), dtype=torch.double)

@@ -140,6 +140,7 @@ def _case_problem(case_name: str, variable: SCFVariable):
     else:
         guess, layout = potential_initial_guess(charges, case.inputs)
         problem = SCFProblem(case.inputs, variable, layout)
+
     return case, problem, guess
 
 
@@ -188,12 +189,14 @@ def condition_case(case_name: str) -> dict[str, object]:
                 "maximum_singular_value": float(singular_values.max()),
             }
         )
+
     return {"case": case_name, "conditioning": records}
 
 
 def _method(case, name: str):
     if name == "broyden":
         return BroydenConverger()
+
     if name == "anderson":
         return AndersonConverger(
             setup_anderson_converger_settings(
@@ -203,8 +206,10 @@ def _method(case, name: str):
                 )
             )
         )
+
     if name == "cdiis":
         return CDIISConverger()
+
     raise ValueError(f"Unknown method {name!r}.")
 
 
@@ -241,6 +246,7 @@ def run_case(
         )
     else:
         stages = (SCFStage(first_method, variable=variable),)
+
     strategy = SCFStrategy(stages)
     settings = SCFSolverSettings(120, False, 0.5, 1.0e-7, 1.0e-7)
     start = time.perf_counter()

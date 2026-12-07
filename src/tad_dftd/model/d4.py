@@ -137,6 +137,7 @@ def _charges(environment: Environment) -> Tensor:
     """The charges of `environment`, zero if it has none."""
     if environment.q is not None:
         return environment.q
+
     return torch.zeros_like(environment.cn)
 
 
@@ -201,9 +202,11 @@ class _D4Base(DispersionModel):
             c6_3: Tensor | AtomicC6 = self._coefficients(structure, env3, ref)
             if isinstance(pairs, DensePairs):
                 c6_3 = _matrix(c6_3)
+
             energy = energy + self.dispersion3(
                 structure, param, c6_3, pairs.disp3, damping.three
             )
+
         return energy
 
     def environment(
@@ -266,6 +269,7 @@ class _D4Base(DispersionModel):
         structure = self._checked(structure)
         if not with_dc6dq:
             return self._coefficients(structure, environment, ref).dense()
+
         gw, dgwdq = self._weights(structure, environment, ref, with_dgwdq=True)
         c6_f = self._coefficients(structure, gw, ref)
         dc6_f = self._coefficients(structure, dgwdq, ref)
@@ -293,7 +297,9 @@ class _D4Base(DispersionModel):
         if weights is None:
             if environment is None:
                 environment = self._environment(structure, None)
+
             weights = self._alpha_weights(structure, environment, ref)
+
         return self._alpha(structure, weights, ref)
 
     def get_properties(
@@ -362,8 +368,10 @@ class _D4Base(DispersionModel):
     ) -> Environment:
         if cn is None:
             cn = self._coordination_number(structure, pairs)
+
         if q is None:
             q = _eeq_charges(structure, self.qmodel, self.cutoff)
+
         return Environment(cn=cn, q=q)
 
     def _weights(
@@ -414,6 +422,7 @@ class _D4Base(DispersionModel):
     def _reference(self, structure: Structure) -> D4Reference:
         if self.ref is not None:
             return self.ref
+
         return _default_reference_d4(
             structure.positions, qmod=self.qmodel, ga=self.ga, gc=self.gc
         )
@@ -543,6 +552,7 @@ class D4Model(_D4Base):
             weights = self._weights(structure, environment_or_weights, ref)
         else:
             weights = environment_or_weights
+
         return factored_c6(structure.numbers, weights, ref)
 
     def _alpha_weights(
@@ -655,6 +665,7 @@ class _D4SmoothBase(_D4Base):
                 is_srev=self._is_srev,
                 **self._scaling(structure),
             )
+
         z = torch.zeros_like(structure.positions[..., 0])
         return factored_c6_d4s(
             structure.numbers,
@@ -684,12 +695,14 @@ class _D4SmoothBase(_D4Base):
     def _wfpair(self, structure: Structure) -> Tensor:
         if self.wfpair_table is None:
             return resolve_table(WFPAIR_D4S, structure.positions)
+
         out = resolve_table(self.wfpair_table, structure.positions)
         if out.shape != (119, 119):
             raise ValueError(
                 f"'wfpair_table' for {self._label} must have shape "
                 f"(119, 119), got {tuple(out.shape)}."
             )
+
         return out
 
 
@@ -788,11 +801,13 @@ class D4SrevModel(_D4SmoothBase):
     def _reference(self, structure: Structure) -> D4Reference:
         if self.ref is not None:
             return self.ref
+
         return _default_reference_d4srev(structure.positions, qmod=self.qmodel)
 
     def _tanh(self, structure: Structure) -> Tensor:
         if self.tanh_table is None:
             return resolve_table(TANH_PARAMS, structure.positions)
+
         return resolve_table(self.tanh_table, structure.positions)
 
 
@@ -851,6 +866,7 @@ def d4sc_dispersion_matrix(
                 "s8": s8_val,
             }
         )
+
     damp = RationalTwoBody() if damping is None else damping
     unit_c6 = torch.ones(
         (*numbers.shape, numbers.shape[-1]),

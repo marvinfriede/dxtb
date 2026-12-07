@@ -181,10 +181,13 @@ def identify_damping(
         for name_3b, cls_3b in THREE_BODY_DAMPINGS:
             if isinstance(damping, cls_3b):
                 return name_3b
+
         return None
+
     for name_2b, cls_2b in TWO_BODY_DAMPINGS:
         if isinstance(damping, cls_2b):
             return name_2b
+
     return None
 
 

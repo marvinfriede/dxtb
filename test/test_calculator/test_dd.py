@@ -121,6 +121,7 @@ def test_autograd_rejects_invalid_field_and_field_grad(
 
     with pytest.raises(expected_exc):
         calc.dipole(positions, field=torch.zeros(f_shape, dtype=bad_dtype))
+
     with pytest.raises(expected_exc):
         calc.quadrupole(
             positions, field_grad=torch.zeros(fg_shape, dtype=bad_dtype)
@@ -146,12 +147,15 @@ def test_autograd_rejects_invalid_field_type_and_device() -> None:
 
     with pytest.raises(TypeError):
         calc.dipole(positions, field=[0.0, 0.0, 0.0])  # type: ignore[arg-type]
+
     with pytest.raises(DeviceError):
         calc.dipole(
             positions, field=torch.empty(3, device="meta", dtype=torch.float64)
         )
+
     with pytest.raises(DtypeError):
         calc.system.dipole(positions, field=torch.zeros(3, dtype=torch.float32))
+
     with pytest.raises(DtypeError):
         calc.system.quadrupole(
             positions, field_grad=torch.zeros((3, 3), dtype=torch.float32)
@@ -190,12 +194,16 @@ def test_autograd_rejects_invalid_positions_before_ad(
 
     with pytest.raises(DtypeError):
         calc.forces(positions.to(torch.int64))
+
     with pytest.raises(TypeError):
         calc.forces(positions.to(torch.bool))
+
     with pytest.raises(TypeError):
         calc.forces(positions.to(torch.complex128))
+
     with pytest.raises(DeviceError):
         calc.forces(positions.to("meta"))
+
     if not batched:
         with pytest.raises(TypeError):
             calc.forces([[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]])  # type: ignore[arg-type]

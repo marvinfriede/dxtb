@@ -36,8 +36,10 @@ def test_frozen() -> None:
 
     with pytest.raises(dataclasses.FrozenInstanceError):
         cfg.grad = True  # type: ignore[misc]
+
     with pytest.raises(dataclasses.FrozenInstanceError):
         cfg.scf.mixer = "linear"  # type: ignore[misc]
+
     with pytest.raises(dataclasses.FrozenInstanceError):
         cfg.scf.fermi.etemp = 1.0  # type: ignore[misc]
 
@@ -67,6 +69,7 @@ def test_batch_mode_follows_numbers() -> None:
 
     batch = torch.tensor([[1, 1], [1, 1]])
     assert Calculator(batch, GFN1_XTB).batch_mode == 1
+
     # conformers without padding are requested by the option
     calc = Calculator(batch, GFN1_XTB, opts={"batch_mode": 2})
     assert calc.batch_mode == 2

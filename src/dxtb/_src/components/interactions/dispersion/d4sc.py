@@ -89,7 +89,9 @@ def _cached_d4_reference(
             ref = load_d4(
                 qmod=ref_charges, ga=ga, gc=gc, device=device, dtype=dtype
             )
+
         _D4_REF_CACHE[key] = ref
+
     return ref
 
 
@@ -134,6 +136,7 @@ def _d4sc_reference_tables(
         or model.gam_table is not None
     ):
         return None
+
     dev = numbers.device
     dtype = ref.q.dtype
     refn = ref.refn[numbers]
@@ -247,6 +250,7 @@ def _model_reference(model: D4Model, like: Tensor) -> D4Reference:
     """Reference data of ``model`` on the device and dtype of ``like``."""
     if model.ref is not None:
         return model.ref
+
     if isinstance(model.ga, Tensor) or isinstance(model.gc, Tensor):
         return load_d4(
             qmod=model.qmodel,
@@ -255,6 +259,7 @@ def _model_reference(model: D4Model, like: Tensor) -> D4Reference:
             device=like.device,
             dtype=like.dtype,
         )
+
     return _cached_d4_reference(
         model.qmodel, float(model.ga), float(model.gc), like.device, like.dtype
     )
@@ -301,6 +306,7 @@ def _d4sc_cn_and_gwk(
     )
     if tables is None:
         return cn, None
+
     refcn = tables.refcn
     dcn = cn.to(torch.float64).unsqueeze(-1) - refcn.to(torch.float64)
     wf = setup.model.wf
@@ -355,6 +361,7 @@ def build_d4sc_cache(
         setup.rc6,
         cutoff=d4_defaults.D4_DISP2_CUTOFF,
     )
+
     # (..., nat, nat, nref, nref) -> (..., nat * nref, nat * nref) for matmuls
     nat, nref = dispmat.shape[-3], dispmat.shape[-1]
     dispmat = (
@@ -362,7 +369,6 @@ def build_d4sc_cache(
         .contiguous()
         .reshape(*dispmat.shape[:-4], nat * nref, nat * nref)
     )
-
     return DispersionD4SCCache(
         cn=cn,
         dispmat=dispmat,
@@ -486,8 +492,10 @@ class DispersionD4SC(Interaction):
             raise ValueError(
                 "Atomic numbers are required for DispersionD4SC data."
             )
+
         if positions is None:
             raise ValueError("Positions are required for D4SC data.")
+
         return self.build_cache(self.get_setup(numbers, ihelp), positions)
 
     @override
@@ -540,6 +548,7 @@ class DispersionD4SC(Interaction):
             raise ValueError(
                 "Positions are required for the DispersionD4SC cache."
             )
+
         return build_d4sc_cache(setup, positions)
 
     @override
@@ -667,6 +676,7 @@ def new_d4sc(
             f"Passed device ({device}) and device of `numbers` tensor "
             f"({numbers.device}) do not match."
         )
+
     resolved_dtype = dtype or par.dtype
     assert target_device is not None
     dd: DD = {"device": target_device, "dtype": resolved_dtype}

@@ -52,7 +52,6 @@ NONDET_TOL = 1e-7
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     """Set up additional command line options."""
-
     parser.addoption(
         "--cuda",
         action="store_true",
@@ -131,6 +130,7 @@ def pytest_configure(config: pytest.Config) -> None:
 
     if config.getoption("--fast"):
         FAST_MODE = True
+
     if config.getoption("--slow"):
         FAST_MODE = False
 
@@ -178,7 +178,6 @@ def pytest_configure(config: pytest.Config) -> None:
 
 def pytest_runtest_setup(item: pytest.Function) -> None:
     """Custom marker for tests requiring CUDA."""
-
     for _ in item.iter_markers(name="cuda"):
         if not torch.cuda.is_available():
             pytest.skip(
@@ -270,6 +269,7 @@ def _libc_malloc_trim():
     name = ctypes.util.find_library("c")
     if name is None:
         return None
+
     try:
         return ctypes.CDLL(name).malloc_trim
     except (OSError, AttributeError):

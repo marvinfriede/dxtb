@@ -130,6 +130,7 @@ def test_integral_matrices_are_history_independent(driver: int) -> None:
             structural_snapshot,
         ):
             assert torch.equal(current, original)
+
         for grp, snapshot in zip(
             core_setup.pair_plan.groups, structural_ids[5]
         ):
@@ -364,6 +365,7 @@ def test_integral_levels_match_quadrupole_level(
         torch.testing.assert_close(matrices.dipole, ref_matrices.dipole)
     else:
         assert matrices.dipole is None
+
     if level >= labels.INTLEVEL_QUADRUPOLE:
         assert matrices.quadrupole is not None
         assert ref_matrices.quadrupole is not None
@@ -477,6 +479,7 @@ def test_fresh_system_rebuild_preserves_basis_parameter_gradients(
         assert torch.isfinite(gradient).all()
         assert gradient.abs().sum() > 0
         gradients.append(gradient)
+
     torch.testing.assert_close(gradients[0], gradients[1])
 
 
@@ -510,6 +513,7 @@ def test_autograd_properties_after_pure_singlepoint(
             (3, 3), dtype=positions.dtype, requires_grad=True
         )
         opts["int_level"] = labels.INTLEVEL_QUADRUPOLE
+
     calc = Calculator(
         samples["H2"]["numbers"],
         GFN1_XTB if property_name == "forces" else GFN2_XTB,
@@ -529,6 +533,7 @@ def test_autograd_properties_after_pure_singlepoint(
         value = calc.dipole(positions, field=field)
     else:
         value = calc.quadrupole(positions, field_grad=field_grad)
+
     assert torch.isfinite(value).all()
 
 
@@ -620,6 +625,7 @@ def test_batched_calculator_uses_1d_integral_setups(
         separate.append(
             single.singlepoint(geometry, chrg=float(charge)).energy.sum()
         )
+
     torch.testing.assert_close(result.energy.sum(-1), torch.stack(separate))
 
     geometry = positions[0]

@@ -295,6 +295,7 @@ def test_setup_nodes_device_dtype_and_frozen_semantics() -> None:
         for leaf in _pytree.tree_leaves(dtype_converted):
             if leaf.dtype == torch.bool:
                 assert leaf.dtype is torch.bool
+
         if isinstance(setup, ES2Setup):
             assert (
                 dtype_converted.shells_to_atom.dtype

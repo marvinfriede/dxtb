@@ -219,6 +219,7 @@ def setup_libcint(
     """
     if ihelp.batch_mode != 0:
         raise ValueError("Libcint setup requires one single System.")
+
     if numbers.ndim != 1 or numbers.shape != ihelp.shells_per_atom.shape:
         raise ValueError(
             "Libcint setup requires 1D atomic numbers matching IndexHelper."
@@ -238,7 +239,6 @@ def setup_libcint(
     shell_layout = _build_shell_layout(
         torch.unique(numbers), ihelp.ushells_per_unique, ihelp.unique_angular
     )
-
     return LibcintIntegralSetup(
         numbers=numbers,
         alphas=alphas,

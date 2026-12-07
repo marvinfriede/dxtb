@@ -146,7 +146,6 @@ def setup_dispersion_d3(
     damping_function = kwargs.pop(
         "damping_function", d3.damping.rational_damping
     )
-
     return DispersionD3Setup(
         numbers=numbers,
         param={key: value.clone() for key, value in dispersion.param.items()},
@@ -190,7 +189,6 @@ def dispersion_d3_energy(setup: DispersionD3Setup, positions: Tensor) -> Tensor:
         setup.numbers, cn, setup.ref, setup.weighting_function
     )
     c6 = d3.model.atomic_c6(setup.numbers, weights, setup.ref)
-
     return d3.disp.dispersion(
         setup.numbers,
         positions,
@@ -259,4 +257,5 @@ class DispersionD3(Dispersion):
             raise TypeError(
                 f"Cache in {self.label} is not of type 'DispersionD3Setup'."
             )
+
         return dispersion_d3_energy(cache, positions)

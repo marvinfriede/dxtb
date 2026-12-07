@@ -42,6 +42,7 @@ def _round_numbers(data: list[str]) -> list[str | float]:
             rounded_data.append(rounded_item)
         except ValueError:
             rounded_data.append(item)
+
     return rounded_data
 
 

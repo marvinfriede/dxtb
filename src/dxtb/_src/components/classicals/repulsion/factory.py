@@ -102,8 +102,8 @@ def new_repulsion(
             if "cutoff" in effective
             else xtb.DEFAULT_REPULSION_CUTOFF
         )
-    cutoff = any_to_tensor(cutoff, **dd)
 
+    cutoff = any_to_tensor(cutoff, **dd)
     return Repulsion(
         arep=arep.to(**dd),
         zeff=zeff.to(**dd),

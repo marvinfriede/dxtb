@@ -32,6 +32,7 @@ def run_prepared_implicit_scf(
         raise SCFConvergenceError(
             "Implicit differentiation requires maxiter > 0."
         )
+
     inputs = setup_scf_inputs(
         numbers,
         integrals,
@@ -56,6 +57,7 @@ def _scalar_primal(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
         x = torch.zeros_like(b)
         for _ in range(200):
             x = _scalar_map(x, a, b)
+
     return x
 
 
@@ -103,6 +105,7 @@ def _scalar_primal_unrolled(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     x = torch.zeros_like(b)
     for _ in range(200):
         x = _scalar_map(x, a, b)
+
     return x
 
 
@@ -513,6 +516,7 @@ def test_prepared_h2_implicit_route_matches_direct_energy_fd(
         energies.append(
             perturbed_result.energy.sum() + perturbed_result.fenergy.sum()
         )
+
     finite_difference = (energies[1] - energies[0]) / (2.0 * step)
     torch.testing.assert_close(
         gradient, finite_difference, atol=2.0e-5, rtol=2.0e-4
@@ -772,6 +776,7 @@ def test_implicit_reference_occupation_parameter_matches_tight_unroll_fd() -> (
             eager=True,
         )
         energies.append(record.finalized_energy.sum())
+
     finite_difference = (energies[1] - energies[0]) / (2.0 * step)
     torch.testing.assert_close(
         response, finite_difference, atol=2.0e-5, rtol=3.0e-4
@@ -906,6 +911,7 @@ def test_public_singlepoint_uses_functional_implicit_route() -> None:
         field_responses.append(
             torch.autograd.grad(perturbed.energy.sum(), perturbed_field)[0][1]
         )
+
     geometry_fd = (energy_values[1] - energy_values[0]) / (2.0 * step)
     mixed_fd = (field_responses[1] - field_responses[0]) / (2.0 * step)
     torch.testing.assert_close(
@@ -955,6 +961,7 @@ def test_public_functional_implicit_h2_float32_response() -> None:
             assert result.residual is not None
         else:
             assert result.converged is not None and bool(result.converged)
+
         response = torch.autograd.grad(result.energy.sum(), field)[0][1]
         assert torch.isfinite(result.energy).all()
         assert torch.isfinite(response)
@@ -1445,6 +1452,7 @@ def test_no2_potential_implicit_response_matches_dense_ift_and_physical_fd(
             eager=True,
         )
         energies.append(perturbed_root.finalized_energy)
+
     physical_fd = (energies[1] - energies[0]) / (2.0 * step)
     torch.testing.assert_close(
         implicit_energy_response, physical_fd, atol=2.0e-4, rtol=2.0e-3

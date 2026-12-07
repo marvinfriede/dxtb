@@ -78,6 +78,7 @@ def _parameter_names(module: nn.Module) -> dict[str, str]:
             len(matches) == 1
         ), f"Expected one ParamModule leaf ending in {suffix}"
         found[suffix] = matches[0]
+
     return found
 
 
@@ -181,6 +182,7 @@ def test_parameter_training_invariant() -> None:
     for name, snapshot in snapshots.items():
         assert torch.equal(originals[name].detach(), snapshot)
         assert originals[name].grad is None
+
     assert torch.equal(module(positions, charge, spin), original_energy)
     assert not torch.equal(final_energy, original_energy)
 

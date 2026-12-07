@@ -120,10 +120,12 @@ class ComponentList(Node, Generic[C]):
                     f"{name} components must inherit from {name}; got "
                     f"{type(c).__module__}.{type(c).__qualname__}."
                 )
+
             if c.label in seen:
                 raise ValueError(
                     f"Distinct {name} components share the label '{c.label}'."
                 )
+
             seen.add(c.label)
 
     @property
@@ -153,6 +155,7 @@ class ComponentList(Node, Generic[C]):
         for component in self.components:
             if name == component.label:
                 return component
+
         raise ValueError(f"The component named '{name}' is not in the list.")
 
     def __len__(self) -> int:

@@ -52,9 +52,11 @@ def _small_active_case(
     charges = Charges.unpack(case.x, case.inputs.charge_layout)
     if variable is SCFVariable.CHARGE:
         return SCFProblem(case.inputs, variable), case.x
+
     if variable is SCFVariable.POTENTIAL:
         guess, layout = potential_initial_guess(charges, case.inputs)
         return SCFProblem(case.inputs, variable, layout), guess
+
     return SCFProblem(case.inputs, variable), fock_initial_guess(
         charges, case.inputs
     )

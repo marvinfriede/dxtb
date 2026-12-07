@@ -106,10 +106,10 @@ def _build_pyscf_mol(numbers: torch.Tensor, positions: torch.Tensor):
                     for ai, ci in zip(a.tolist(), unnorm_c)
                 ]
             )
+
         basis_dict[sym] = entries
 
     spin = int(numbers.sum().item()) % 2
-
     return gto.M(atom=atom_lines, basis=basis_dict, unit="Bohr", spin=spin)
 
 
@@ -140,6 +140,7 @@ def test_overlap_matches_pyscf_after_ao_reorder(name: str) -> None:
         local = PERM_BY_L[momentum]
         for target, source in enumerate(local):
             permutation[offset + target, offset + source] = 1.0
+
         offset += n_orbitals
 
     s_pyscf = permutation.cpu().numpy() @ s_pyscf @ permutation.cpu().numpy().T
@@ -168,6 +169,7 @@ def test_pytorch_matches_libcint_and_pyscf() -> None:
         perm = PERM_BY_L[l]
         for k, pk in enumerate(perm):
             p[off + k, off + pk] = 1.0
+
         off += nao
 
     mol = _build_pyscf_mol(numbers, positions)
@@ -184,6 +186,7 @@ def test_pytorch_matches_libcint_and_pyscf() -> None:
         par,
         driver=INTDRIVER_LIBCINT,
     ).to(DEVICE)
+
     # tad-libcint 0.4 and the PyTorch backend both use py, pz, px. Only the
     # PySCF reference uses px, py, pz and receives this permutation.
     s_lib_reordered = s_lib
@@ -231,6 +234,7 @@ def test_os_multipoles_match_pyscf(
         ref = mol.intor(
             "int1e_r" if kind == "dipole" else "int1e_rr", comp=ncomp
         )
+
     ref = torch.from_numpy(ref).to(**dd)
 
     angular = ihelp.angular.tolist()
@@ -241,6 +245,7 @@ def test_os_multipoles_match_pyscf(
     for l, nao in zip(angular, orbs):
         for k, pk in enumerate(PERM_BY_L[l]):
             p[off + k, off + pk] = 1.0
+
         off += nao
 
     assert torch.allclose(mine, p @ ref @ p.mT, atol=1e-12, rtol=0.0)

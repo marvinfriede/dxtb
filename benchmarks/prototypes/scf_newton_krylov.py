@@ -63,8 +63,10 @@ class NewtonKrylovSettings:
     def __post_init__(self) -> None:
         if self.max_linear_iterations < 1:
             raise ValueError("Newton--Krylov iteration limit must be positive.")
+
         if not isfinite(self.linear_rtol) or not 0.0 < self.linear_rtol < 1.0:
             raise ValueError("Newton--Krylov linear_rtol must be in (0, 1).")
+
         if (
             not isfinite(self.linear_atol_factor)
             or self.linear_atol_factor < 0.0
@@ -72,12 +74,15 @@ class NewtonKrylovSettings:
             raise ValueError(
                 "Newton--Krylov linear_atol_factor must be finite and nonnegative."
             )
+
         if not isfinite(self.max_step_ratio) or self.max_step_ratio <= 0.0:
             raise ValueError("Newton--Krylov max_step_ratio must be positive.")
+
         if not isfinite(self.step_scale_floor) or self.step_scale_floor <= 0.0:
             raise ValueError(
                 "Newton--Krylov step_scale_floor must be positive."
             )
+
         if (
             not isfinite(self.fallback_damp)
             or not 0.0 < self.fallback_damp <= 1.0
@@ -115,6 +120,7 @@ def _project_direction(problem: SCFProblem, value: Tensor) -> Tensor:
     if problem.variable is SCFVariable.FOCK:
         projected = 0.5 * (projected + projected.transpose(-2, -1))
         projected = problem.project_residual(projected)
+
     return projected
 
 
@@ -179,6 +185,7 @@ def _bicgstab(
     for index in range(max_iterations):
         if not bool(finite) or bool(converged):
             break
+
         rho = torch.dot(shadow, r)
         rho_scale = torch.linalg.vector_norm(shadow) * torch.linalg.vector_norm(
             r
@@ -187,12 +194,14 @@ def _bicgstab(
             rho.abs() <= torch.maximum(eps * rho_scale, rho.new_tensor(tiny))
         ):
             break
+
         if index == 0:
             p = r
         else:
             beta = (rho / rho_old) * (alpha / omega)
             if not bool(torch.isfinite(beta)):
                 break
+
             p = r + beta * (p - omega * v)
 
         v = operator(p.reshape(shape)).reshape(-1)
@@ -200,6 +209,7 @@ def _bicgstab(
         finite = torch.isfinite(v).all()
         if not bool(finite):
             break
+
         vdot = torch.dot(shadow, v)
         vdot_scale = torch.linalg.vector_norm(
             shadow
@@ -208,6 +218,7 @@ def _bicgstab(
             vdot.abs() <= torch.maximum(eps * vdot_scale, vdot.new_tensor(tiny))
         ):
             break
+
         alpha = rho / vdot
         s = r - alpha * v
         s_norm = torch.linalg.vector_norm(s)
@@ -225,15 +236,18 @@ def _bicgstab(
         finite = torch.isfinite(t).all()
         if not bool(finite):
             break
+
         t_dot_t = torch.dot(t, t)
         t_scale = torch.linalg.vector_norm(t).square()
         if bool(
             t_dot_t <= torch.maximum(eps * t_scale, t_dot_t.new_tensor(tiny))
         ):
             break
+
         omega = torch.dot(t, s) / t_dot_t
         if not bool(torch.isfinite(omega)):
             break
+
         x = x + alpha * p.reshape(-1) + omega * s
         r = s - omega * t
         residual_norm = torch.linalg.vector_norm(r)
@@ -244,12 +258,14 @@ def _bicgstab(
         converged = finite & (residual_norm <= threshold)
         if bool(converged):
             break
+
         omega_scale = torch.linalg.vector_norm(s) * torch.linalg.vector_norm(t)
         if bool(
             omega.abs()
             <= torch.maximum(eps * omega_scale, omega.new_tensor(tiny))
         ):
             break
+
         rho_old = rho
 
     return _KrylovResult(
@@ -298,6 +314,7 @@ class NewtonKrylovConverger:
                 "NewtonKrylovConverger currently requires Fermi smearing at nonzero "
                 "electronic temperature."
             )
+
         if not bool(context.transition_active):
             return SCFConvergerProposal(physical_state.x, converger_state)
 

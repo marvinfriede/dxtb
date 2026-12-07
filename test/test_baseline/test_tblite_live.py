@@ -144,6 +144,7 @@ def test_gfn1_live_4sp_fe_co_5() -> None:
         spin=sys.spin,
         x_atol=1.0e-10,
     )
+
     # Tolerances accommodating the 11-atom transition-metal complex
     fe_tolerances = {
         **TIGHT_LIVE_TOLERANCES,
@@ -404,6 +405,7 @@ def test_tblite_live_failure_reporting() -> None:
             computed=corrupted,
             tolerances=strict_tol,
         )
+
     msg = str(excinfo.value)
     assert "0.8.0" in msg
     assert "dxtb[energy]" in msg
@@ -534,6 +536,7 @@ def test_tblite_interface_dtype_temperature_uhf_and_immutability() -> None:
 
     with pytest.raises(ValueError, match="Specify at most one"):
         Options(temperature=temp_au, temperature_kelvin=temp_k)
+
     with pytest.raises(ValueError, match="Specify at most one"):
         get_tblite_energy(
             mctc_mol,
@@ -558,8 +561,10 @@ def test_tblite_interface_dtype_temperature_uhf_and_immutability() -> None:
 
     with pytest.raises(ValueError, match="Conflicting"):
         Structure(no2.numbers, no2.positions, uhf=1, spin=2)
+
     with pytest.raises(ValueError, match="integer number of unpaired electrons"):
         Structure(no2.numbers, no2.positions, uhf=0.5)
+
     with pytest.raises(ValueError, match="non-negative"):
         Structure(no2.numbers, no2.positions, uhf=-1)
 

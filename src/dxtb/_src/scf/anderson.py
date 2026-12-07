@@ -134,9 +134,11 @@ def anderson_mix(
             a = a * torch.where(
                 eye != 0, eye + settings.diagonal_offset**2, 1.0
             )
+
         if transition_active is not None:
             a = torch.where(transition_active, a, eye)
             b = torch.where(transition_active, b, 0.0)
+
         theta = torch.linalg.solve(a, b.unsqueeze(-1)).squeeze(-1)
         x_bar = x_cur[0] + torch.einsum(
             "h,hv->v", theta, x_cur[1 : n + 1] - x_cur[0]
@@ -156,4 +158,5 @@ def anderson_mix(
             x_hist=torch.where(transition_active, nxt.x_hist, prev.x_hist),
             f_hist=torch.where(transition_active, nxt.f_hist, prev.f_hist),
         )
+
     return mixed.reshape_as(mapped), nxt

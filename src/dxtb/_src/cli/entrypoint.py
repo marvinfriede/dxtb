@@ -98,9 +98,7 @@ def entry_point_wrapper(argv: Sequence[str] | None = None) -> int:
     SystemExit
         Exits if `--version` flag found or no file given.
     """
-
     args = parser().parse_args(argv)
-
     if args.file is None or len(args.file) == 0:
         logger.info("No coordinate file given.")
         raise SystemExit(1)

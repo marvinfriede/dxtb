@@ -75,10 +75,12 @@ class CDIISConvergerSettings:
     def __post_init__(self) -> None:
         if self.max_history < 2:
             raise ValueError("CDIIS history must contain at least two slots.")
+
         if self.condition_limit is not None and (
             not isfinite(self.condition_limit) or self.condition_limit <= 1.0
         ):
             raise ValueError("CDIIS condition limit must be finite and > 1.")
+
         if self.relative_regularization is not None and (
             not isfinite(self.relative_regularization)
             or self.relative_regularization <= 0.0
@@ -136,6 +138,7 @@ class CDIISConverger:
         """Extrapolate the next AO Fock matrix from Pulay commutator history."""
         if problem is None or problem.variable is not SCFVariable.FOCK:
             raise ValueError("CDIIS requires a Fock working variable.")
+
         old = cast(CDIISState | None, converger_state) or _empty_state(
             x, self.settings.max_history
         )
@@ -296,9 +299,11 @@ def _no_drop_host(drop: Tensor) -> bool:
     """Return ``True`` on CPU when unwrapped ``drop`` is all ``False``."""
     if drop.device.type != "cpu":
         return False
+
     raw = unwrap_functorch_tensor(drop, allow_vmap=True)
     if raw is None:
         return False
+
     with disable_functorch():
         return not bool(raw.any())
 
@@ -321,9 +326,11 @@ def _prune_history_with_gram(
         drop = (count > 2) & ~(ok & (c <= lim))
         if _no_drop_host(drop):
             break
+
         count = torch.where(drop, count - 1, count)
         pruned = pruned + drop.to(torch.int64)
         c, ok = _condition_from_norm_gram(norm_gram, count)
+
     return (
         _truncate(history, count),
         count,
@@ -347,6 +354,7 @@ def _solve_pulay_coefficients(
         c, c_ok = _condition_from_norm_gram(norm_gram, count)
     else:
         g_raw, c, c_ok = _precomputed
+
     m = g_raw.shape[0]
     dt, dev = g_raw.dtype, g_raw.device
     gram = torch.where(torch.isfinite(g_raw), g_raw, 0.0)

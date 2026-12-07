@@ -201,6 +201,7 @@ def _cells() -> list[Cell]:
                             out.append(
                                 Cell(quantity, path, method, driver, scf, inp)
                             )
+
     return out
 
 
@@ -219,14 +220,17 @@ def single_system(name: str) -> tuple[Tensor, Tensor, Tensor]:
         numbers = mols["H2O"]["numbers"].clone()
         positions = mols["H2O"]["positions"].to(**DD).clone()
         return numbers, positions, torch.tensor(0.0, **DD)
+
     if name == "H2O*":
         numbers, positions, charge = single_system("H2O")
         gen = torch.Generator().manual_seed(7)
         disp = torch.randn(positions.shape, generator=gen, **DD)
         return numbers, positions + 0.05 * disp, charge
+
     if name == "OH-":
         s = get_system("OH-")
         return s.numbers.clone(), s.positions.clone(), s.charge.clone()
+
     raise KeyError(name)
 
 
@@ -274,6 +278,7 @@ def calculator(
     if in_field:
         # field perturbations need (at least) dipole integrals
         opts["int_level"] = labels.INTLEVEL_DIPOLE
+
     return Calculator(
         numbers,
         PARAMS[method] if par is None else par,
@@ -355,14 +360,18 @@ def param_leaves(method: str, numbers: Tensor) -> list[str]:
     for name, p in param_module(method).named_parameters():
         if not p.is_floating_point() or ".meta." in name:
             continue
+
         if ".element." in name:
             if name.split(".element.")[1].split(".")[0] not in symbols:
                 continue
+
         if ".kpair." in name:
             pair = name.split(".kpair.")[1].split(".")[0]
             if not set(pair.split("-")) <= symbols:
                 continue
+
         out.append(name)
+
     return out
 
 
@@ -374,6 +383,7 @@ def _direction(shape: torch.Size, seed: int) -> Tensor:
 
 def param_direction(method: str, name: str) -> Tensor:
     p = dict(param_module(method).named_parameters())[name]
+
     # not `hash()`, which is randomized per process
     return _direction(p.shape, zlib.crc32(name.encode()))
 
@@ -386,6 +396,7 @@ def _set_param(par: ParamModule, name: str, value: Tensor) -> None:
     mod = par.get_submodule(name.rsplit(".", 1)[0])
     if "param" in mod._parameters:  # pylint: disable=protected-access
         del mod._parameters["param"]  # pylint: disable=protected-access
+
     mod.param = value
 
 
@@ -450,6 +461,7 @@ def _pad_atoms(v: np.ndarray, quantity: str, nat: int) -> np.ndarray:
     pad = [(0, 0)] * v.ndim
     for ax in atom_axes:
         pad[ax] = (0, nat - v.shape[ax])
+
     return np.pad(v, pad)
 
 
@@ -486,6 +498,7 @@ def _block_diag(x: Tensor, nb: int, lead: int) -> Tensor:
     """
     if nb == 0:
         return x
+
     return torch.stack(
         [x[(b,) + (slice(None),) * lead + (b,)] for b in range(nb)]
     )
@@ -509,12 +522,15 @@ def _run(cell: Cell) -> Tensor | dict[str, Tensor]:
     if q == "forces":
         if path == "autograd":
             return calc().forces(pos_grad(), charge)
+
         if path == "functorch":
             c = calc()
             return -jacrev(_func_energy(c, charge))(positions.clone())
+
         if path == "forward":
             c = calc()
             return -jacfwd(_func_energy(c, charge))(positions.clone())
+
         if path == "numerical":
             return calc().forces_numerical(positions.clone(), charge)
 
@@ -525,10 +541,12 @@ def _run(cell: Cell) -> Tensor | dict[str, Tensor]:
                 charge,
                 field=zero_field(path == "autograd"),
             )
+
         if path == "forward":
             c = calc(True)
             f = _func_field_energy(c, positions.clone(), charge)
             return -jacfwd(f)(zero_field(False))
+
         if path == "numerical":
             return calc(True).dipole_numerical(
                 positions.clone(), charge, field=zero_field(False)
@@ -537,10 +555,12 @@ def _run(cell: Cell) -> Tensor | dict[str, Tensor]:
     if q == "hessian":
         if path in ("autograd", "functorch"):
             return calc().hessian(pos_grad(), charge)
+
         if path == "forward":
             c = calc()
             h = jacfwd(jacrev(_func_energy(c, charge)))(positions.clone())
             return _block_diag(h, nb, 2) if nb else h
+
         if path == "numerical":
             return calc().hessian_numerical(positions.clone(), charge)
 
@@ -551,10 +571,12 @@ def _run(cell: Cell) -> Tensor | dict[str, Tensor]:
                 charge,
                 field=zero_field(path == "autograd"),
             )
+
         if path == "forward":
             c = calc(True)
             f = _func_field_energy(c, positions.clone(), charge)
             return -jacfwd(jacrev(f))(zero_field(False))
+
         if path == "numerical":
             return calc(True).polarizability_numerical(
                 positions.clone(), charge, field=zero_field(False)
@@ -567,6 +589,7 @@ def _run(cell: Cell) -> Tensor | dict[str, Tensor]:
                 charge,
                 field=zero_field(path == "autograd"),
             )
+
         if path == "forward":
             c = calc(True)
 
@@ -576,6 +599,7 @@ def _run(cell: Cell) -> Tensor | dict[str, Tensor]:
 
             out = jacfwd(mu)(positions.clone())
             return _block_diag(out, nb, 1) if nb else out
+
         if path == "numerical":
             return calc(True).dipole_deriv_numerical(
                 positions.clone(), charge, field=zero_field(False)
@@ -588,10 +612,12 @@ def _run(cell: Cell) -> Tensor | dict[str, Tensor]:
                 charge,
                 field=zero_field(path == "autograd"),
             )
+
         if path == "forward":
             c = calc(True)
             f = _func_field_energy(c, positions.clone(), charge)
             return -jacfwd(jacfwd(jacrev(f)))(zero_field(False))
+
         if path == "numerical":
             return calc(True).hyperpolarizability_numerical(
                 positions.clone(), charge, field=zero_field(False)
@@ -604,6 +630,7 @@ def _run(cell: Cell) -> Tensor | dict[str, Tensor]:
                 charge,
                 field=zero_field(path == "autograd"),
             )
+
         if path == "forward":
             c = calc(True)
 
@@ -613,6 +640,7 @@ def _run(cell: Cell) -> Tensor | dict[str, Tensor]:
 
             out = jacfwd(alpha)(positions.clone())
             return _block_diag(out, nb, 2) if nb else out
+
         if path == "numerical":
             return calc(True).pol_deriv_numerical(
                 positions.clone(), charge, field=zero_field(False)
@@ -627,6 +655,7 @@ def _run(cell: Cell) -> Tensor | dict[str, Tensor]:
             (hv,) = torch.autograd.grad((g * v).sum(), pos, create_graph=True)
             (t,) = torch.autograd.grad((hv * w).sum(), pos)
             return t
+
         c = calc()
         grad = jacrev(_func_energy(c, charge))
 
@@ -635,6 +664,7 @@ def _run(cell: Cell) -> Tensor | dict[str, Tensor]:
 
         if path == "functorch":
             return jacrev(whv)(positions.clone())
+
         if path == "forward":
             return jacfwd(whv)(positions.clone())
 
@@ -680,6 +710,7 @@ def _param_derivatives(
             e = calc.energy(pos, charge)
             (g,) = torch.autograd.grad(e, pos, create_graph=True)
             out = (-g * u).sum()
+
         grads = torch.autograd.grad(
             out, list(leaves.values()), allow_unused=True
         )
@@ -687,6 +718,7 @@ def _param_derivatives(
         for name, g in zip(names, grads):
             v = param_direction(m, name)
             result[name] = torch.zeros((), **DD) if g is None else (g * v).sum()
+
         return result
 
     if cell.path == "forward":
@@ -708,6 +740,7 @@ def _param_derivatives(
                 return (-torch_grad(e)(positions) * u).sum()
 
             result[name] = jvp(f, (p0,), (v,))[1]
+
         return result
 
     raise NotImplementedError(cell.id)
@@ -745,6 +778,7 @@ def _compare(
     max_abs = float(diff.max()) if diff.size else 0.0
     with np.errstate(divide="ignore", invalid="ignore"):
         rel = np.where(scale > 1e-8, diff / scale, 0.0)
+
     max_rel = float(rel.max()) if rel.size else 0.0
 
     msg = ""
@@ -755,6 +789,7 @@ def _compare(
             if not o
         ]
         msg = "leaves: " + ", ".join(bad)
+
     return ("pass" if ok.all() else "fail"), max_abs, max_rel, msg
 
 
@@ -785,6 +820,7 @@ def run_cell(cell: Cell) -> CellResult:
             peak_rss_mb=_peak_rss_mb(),
             message=msg,
         )
+
     seconds = time.perf_counter() - start
     status, max_abs, max_rel, msg = _compare(cell, value)
     return CellResult(status, max_abs, max_rel, seconds, _peak_rss_mb(), msg)

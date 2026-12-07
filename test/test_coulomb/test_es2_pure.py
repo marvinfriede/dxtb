@@ -134,6 +134,7 @@ def test_setup_builder_history_and_named_resolution(
             legacy_cache, charges
         )
         energy = interaction.get_monopole_atom_energy(legacy_cache, charges)
+
     torch.testing.assert_close(potential, matrix1 @ charges)
     torch.testing.assert_close(energy, 0.5 * charges * potential)
 
@@ -303,6 +304,7 @@ def test_setup_has_only_gathered_values_and_core_bypasses_es2_cache(
     )
     for field in fields(setup):
         assert not isinstance(getattr(setup, field.name), forbidden_values)
+
     assert not {"positions", "matrix", "coulomb"} & {
         field.name for field in fields(setup)
     }
@@ -311,6 +313,7 @@ def test_setup_has_only_gathered_values_and_core_bypasses_es2_cache(
         value = getattr(setup, field.name)
         assert not isinstance(value, forbidden_values)
         assert field.name not in {"positions", "matrix", "coulomb"}
+
     assert setup.shells_to_atom is not None
     assert torch.unique(setup.hubbard).numel() > 1
 

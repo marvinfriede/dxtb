@@ -305,7 +305,6 @@ def run_installed_wheel_ase_verification(
         ase_res = json.loads(
             [line for line in ase_proc.stdout.strip().splitlines() if line][-1]
         )
-
         return {
             "wheel_path": str(wheel_path),
             "install_target": str(install_target),

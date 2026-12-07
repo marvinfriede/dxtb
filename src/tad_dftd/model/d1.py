@@ -124,11 +124,13 @@ class _FixedC6Model(DispersionModel):
     def _c6_table(self, like: Tensor) -> Tensor:
         if self.c6_table is None:
             return resolve_table(self._default_c6, like)
+
         out = resolve_table(self.c6_table, like)
         if out.shape != (119,):
             raise ValueError(
                 f"'c6_table' must have shape (119,), got {tuple(out.shape)}."
             )
+
         return out
 
     def _rdamp_table(self) -> Tensor | TableFunction:
@@ -209,6 +211,7 @@ class _FixedC6Model(DispersionModel):
         param = as_damping_param(param)
         if damping is None:
             damping = default_damping(param, model=self._name).two
+
         return _eval_dispersion2(
             structure,
             param,
@@ -235,6 +238,7 @@ class _FixedC6Model(DispersionModel):
         param = as_damping_param(param)
         if damping is None:
             damping = ZeroThreeBodyD4()
+
         return _eval_dispersion3(
             structure,
             param,
@@ -262,6 +266,7 @@ class _FixedC6Model(DispersionModel):
         if damping is None:
             if param.damping is not None:
                 validate_model_damping(self._name, param.damping)
+
             damping = default_damping(param, model=self._name)
         else:
             validate_model_damping(self._name, damping.two)
@@ -289,6 +294,7 @@ class _FixedC6Model(DispersionModel):
                     "'pairs' was built with 'three_body=False', but 'damping' "
                     "has a three-body term."
                 )
+
             energy = energy + self.dispersion3(
                 structure, param, c6, pairs.disp3, damping=damping.three
             )

@@ -327,6 +327,7 @@ def test_default_vmap_returns_complete_result_and_maps_every_leaf() -> None:
     assert len(single_leaves) == len(mapped_leaves)
     for single_leaf, mapped_leaf in zip(single_leaves, mapped_leaves):
         assert mapped_leaf.shape == (xs.shape[0],) + single_leaf.shape
+
     assert all(isinstance(leaf, torch.Tensor) for leaf in mapped_leaves)
 
 
@@ -447,10 +448,13 @@ def test_direct_constructors_and_frozen_values_remain_compatible() -> None:
     assert result.charges is None
     with pytest.raises(FrozenInstanceError):
         result.energy = _tensor(9)  # type: ignore[misc]
+
     with pytest.raises(FrozenInstanceError):
         charge.mono = _tensor(3)  # type: ignore[misc]
+
     with pytest.raises(FrozenInstanceError):
         potential.mono = _tensor(3)  # type: ignore[misc]
+
     with pytest.raises(FrozenInstanceError):
         multipoles.dipole = _tensor(3)  # type: ignore[misc]
 

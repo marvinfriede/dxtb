@@ -132,6 +132,7 @@ def check_param_modules() -> None:
     modified = []
     for key in _PARAM_MODULES_USED:
         _, params, meta, snapshot = _PARAM_MODULES[key]
+
         # Device and dtype are compared first, because comparing values
         # across devices raises instead of returning False.
         if (
@@ -241,6 +242,7 @@ def load_from_tblite_grad(
             line = line.strip()
             if not line:
                 continue
+
             # Identify header lines by checking for ":real:"
             if ":real:" in line:
                 # If processing a previous field, convert collected data into a tensor.
@@ -250,10 +252,13 @@ def load_from_tblite_grad(
                     if current_shape:
                         # Convert shape string (e.g. "3,39") to a tuple of ints.
                         shape = tuple(int(s) for s in current_shape.split(","))
+
                         # Invert the shape if there is more than one dimension.
                         if len(shape) > 1:
                             shape = tuple(reversed(shape))
+
                         tensor = tensor.view(shape)
+
                     tensor_dict[current_key] = tensor
 
                 # Parse header using simple splitting.
@@ -261,6 +266,7 @@ def load_from_tblite_grad(
                 parts = line.split()
                 current_key = parts[0]
                 header_parts = line.split(":")
+
                 # header_parts[3] is the shape information (if any)
                 current_shape = (
                     header_parts[3].strip() if len(header_parts) > 3 else ""
@@ -278,7 +284,9 @@ def load_from_tblite_grad(
                 shape = tuple(int(s) for s in current_shape.split(","))
                 if len(shape) > 1:
                     shape = tuple(reversed(shape))
+
                 tensor = tensor.view(shape)
+
             tensor_dict[current_key] = tensor
 
     return tensor_dict
@@ -339,6 +347,7 @@ def reshape_fortran(x: Tensor, shape: Size) -> Tensor:
     """
     if len(x.shape) > 0:
         x = x.permute(*reversed(range(len(x.shape))))
+
     return x.reshape(*reversed(shape)).permute(*reversed(range(len(shape))))
 
 
@@ -390,6 +399,7 @@ def get_elem_param(
                 raise KeyError(
                     f"The key '{key}' is not in the element parameterization"
                 )
+
             vals = getattr(p, key)
 
             # convert to list so that we can use the same function
@@ -401,7 +411,6 @@ def get_elem_param(
                 raise ValueError(
                     f"The key '{key}' contains the non-numeric values '{vals}'."
                 )
-
         else:
             vals = [pad_val]
 
@@ -446,6 +455,7 @@ def scf_options(
     if anderson:
         if converger.casefold() != "anderson":
             raise ValueError("Anderson settings need the Anderson converger.")
+
         mixer_val = AndersonConverger(
             replace(
                 AndersonConvergerSettings(
@@ -457,9 +467,11 @@ def scf_options(
                 **anderson,
             )
         )
+
     out: dict[str, Any] = {"mixer": mixer_val}
     if variable is not None:
         out["variable"] = variable
+
     return out
 
 

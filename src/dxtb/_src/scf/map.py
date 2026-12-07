@@ -97,6 +97,7 @@ class _AtomicFermiGuard(torch.autograd.Function):
     def backward(ctx: Any, grad_output: Tensor) -> tuple[Tensor, None]:  # type: ignore[override]
         if ctx.order >= 1:
             raise NotImplementedError(_ATOMIC_ERR)
+
         return _AtomicFermiGuard.apply(grad_output, 1), None
 
     @staticmethod
@@ -108,12 +109,14 @@ class _AtomicFermiGuard(torch.autograd.Function):
         (x,) = ctx.saved_for_forward
         if tangent is None:
             return None
+
         if (
             ctx.order >= 1
             or tracks_derivatives(x)
             or tracks_derivatives(tangent)
         ):
             raise NotImplementedError(_ATOMIC_ERR)
+
         return _AtomicFermiGuard.apply(tangent, 1)
 
     @staticmethod
@@ -166,12 +169,15 @@ def _raw_potential_to_hamiltonian(
     h = hcore
     if vmono is not None:
         h = h - 0.5 * overlap * (vmono.unsqueeze(-1) + vmono.unsqueeze(-2))
+
     if vdip is not None and dipole_integrals is not None:
         h = _add_multipole_h(h, dipole_integrals, vdip, index, fast_1d=fast_1d)
+
     if vquad is not None and quadrupole_integrals is not None:
         h = _add_multipole_h(
             h, quadrupole_integrals, vquad, index, fast_1d=fast_1d
         )
+
     return h
 
 
@@ -217,6 +223,7 @@ def potential_from_charges(charges: Charges, inputs: SCFInputs) -> Potential:
         return inputs.potential_plan.eval_potential(
             inputs.interactions, charges, inputs.index
         )
+
     return accumulate_interaction_potentials(
         inputs.interactions, charges, inputs.index
     )
@@ -240,6 +247,7 @@ def _reduce_mp_orbital_to_atom(
         return density.new_zeros((nat, orb_mp.shape[-1])).index_add(
             0, orb_to_at, orb_mp
         )
+
     return inputs.index.reduce_orbital_to_atom(orb_mp, extra=True, dim=-2)
 
 
@@ -373,6 +381,7 @@ def _primal_spectrum(
             if fast_occ is not None:
                 d = (coeffs * fast_occ.sum(-2).unsqueeze(-2)) @ coeffs.mT
                 return 0.5 * (d + d.mT), emo, coeffs, fast_occ, None
+
         pair: Tensor | None = None
     else:
         pair = active.unsqueeze(-1) & active.unsqueeze(-2)
@@ -529,6 +538,7 @@ def _evaluate_hamiltonian_raw(
             need_d, need_q = interactions_multipole_flags(inputs.interactions)
     else:
         need_d, need_q = True, True
+
     charges, orb_e = density_to_charges_and_core_energy(
         d,
         inputs,
@@ -697,6 +707,7 @@ def _eval_raw_pot_tensors(
         return plan.eval_tensors(
             inputs.interactions, mono, dip, quad, inputs.index
         )
+
     pot = accumulate_interaction_potentials(
         inputs.interactions,
         Charges(mono=mono, dipole=dip, quadrupole=quad),
@@ -817,6 +828,7 @@ def primal_map_raw(
             vq_o,
             fast_1d=True,
         )
+
     f_status = None if f_state is None else f_state.result.status
     return mx, RawPrimalStep(
         mapped_x=mx,
@@ -870,6 +882,7 @@ def interaction_energy_from_charges(
         return inputs.index.reduce_orbital_to_atom(
             torch.zeros_like(charges.mono)
         )
+
     terms = [
         e.component.get_energy(e.cache, charges, inputs.index)
         for e in inputs.interactions
@@ -951,11 +964,13 @@ def free_energy_from_spectral(step: SCFStep, inputs: SCFInputs) -> Tensor:
     """
     if inputs.fermi_settings is None:
         return inputs.integrals.hcore.new_zeros(inputs.numbers.shape)
+
     cfg = inputs.fermi_settings
     if cfg.smear and step.fermi_state is None:
         raise RuntimeError(
             "A smeared spectral result must retain its authoritative Fermi state."
         )
+
     if cfg.partition == labels.FERMI_PARTITION_EQUAL:
         if not cfg.smear:
             tot = _aufbau_free_energy_trace(inputs, step.hamiltonian.dtype)
@@ -987,11 +1002,14 @@ def free_energy_from_spectral(step: SCFStep, inputs: SCFInputs) -> Tensor:
                 torch.where(vch.all(-1, keepdim=True), raw, 0.0),
                 float("nan"),
             )
+
         real = real_atoms(inputs.numbers)
         n_real = real.count_nonzero(dim=-1).unsqueeze(-1)
         return torch.where(real, (tot / n_real).expand_as(real), 0.0)
+
     if cfg.partition == labels.FERMI_PARTITION_ATOMIC:
         return _atomic_free_energy(step, inputs)
+
     raise ValueError(f"Unknown Fermi free-energy partition {cfg.partition}.")
 
 

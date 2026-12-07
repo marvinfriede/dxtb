@@ -46,6 +46,7 @@ def _parse_fortran_column_data(inc_text: str, max_elem: int) -> torch.Tensor:
             raise ValueError(
                 f"Expected {max_elem} values in column {col}, got {len(vals)}"
             )
+
         table[1 : max_elem + 1, col] = torch.tensor(vals, dtype=torch.float64)
         found_cols.add(col)
 
@@ -53,6 +54,7 @@ def _parse_fortran_column_data(inc_text: str, max_elem: int) -> torch.Tensor:
         raise ValueError(
             f"Expected {max_elem} columns, found {len(found_cols)}"
         )
+
     return table
 
 
@@ -104,6 +106,7 @@ def generate_d3s_legacy_c6(dftd_root: Path, ref_dir: Path) -> None:
         match = pattern.search(smooth_inc)
         if match is None:
             raise ValueError(f"Could not find legacy_c6_0{iz} in smooth.inc")
+
         vals = [
             float(v)
             for v in re.findall(
@@ -115,12 +118,14 @@ def generate_d3s_legacy_c6(dftd_root: Path, ref_dir: Path) -> None:
             raise ValueError(
                 f"Expected {expected_len} values for Z={iz}, got {len(vals)}"
             )
+
         prefix_sum = 0
         for jz in range(1, iz + 1):
             for ir in range(nref[iz]):
                 for jr in range(nref[jz]):
                     flat_idx = prefix_sum * nref[iz] + ir * nref[jz] + jr
                     legacy_c6[idx_z, jz, ir, jr] = vals[flat_idx]
+
             prefix_sum += nref[jz]
 
     torch.save(legacy_c6, ref_dir / "d3s-legacy-c6.pt")
@@ -167,6 +172,7 @@ def _parse_d4_inc(inc_text: str, *, include_gxtb: bool) -> dict[str, torch.Tenso
         ]
         if len(vals) != ngrid:
             raise ValueError(f"Expected {ngrid} secaiw values for {isec}")
+
         secaiw[isec] = torch.tensor(vals, dtype=torch.float64)
 
     refn = torch.zeros((max_elem + 1,), dtype=torch.long)
@@ -226,6 +232,7 @@ def _parse_d4_inc(inc_text: str, *, include_gxtb: bool) -> dict[str, torch.Tenso
             raise ValueError(
                 f"Expected {ngrid} alphaiw values for Z={iz}, ir={ir + 1}"
             )
+
         alphaiw[iz, ir] = torch.tensor(vals, dtype=torch.float64)
 
     # Precompute `ngw` using Fortran `set_refgw` logic
@@ -237,6 +244,7 @@ def _parse_d4_inc(inc_text: str, *, include_gxtb: bool) -> dict[str, torch.Tenso
         for ir in range(n):
             icn = min(_fortran_nint(float(refcn[iz, ir].item())), max_cn)
             cnc[icn] += 1
+
         for ir in range(n):
             icn = min(_fortran_nint(float(refcn[iz, ir].item())), max_cn)
             ngw[iz, ir] = cnc[icn] * (cnc[icn] + 1) // 2
@@ -312,6 +320,7 @@ def compute_fortran_periodic_fixtures(dftd_root: Path) -> dict[str, dict[str, di
     lib_path = dftd_root / "_build/libdftd.so"
     if not lib_path.exists():
         raise FileNotFoundError(f"Fortran shared library not found at {lib_path}")
+
     lib = ctypes.CDLL(str(lib_path))
 
     c_vp = ctypes.c_void_p
@@ -513,6 +522,7 @@ def compute_fortran_periodic_fixtures(dftd_root: Path) -> dict[str, dict[str, di
             lib.dftd_delete_param(ctypes.byref(par))
             lib.dftd_delete_damping(ctypes.byref(damp))
             lib.dftd_delete_model(ctypes.byref(mod))
+
         lib.dftd_delete_structure(ctypes.byref(mol))
         lib.dftd_delete_error(ctypes.byref(err))
 
@@ -533,7 +543,6 @@ def main() -> None:
         help="Verify _FORTRAN_PERIODIC_REFS against Fortran libdftd.so without overwriting assets.",
     )
     args = parser.parse_args()
-
     if args.verify_periodic_fixtures:
         import sys
 
@@ -558,6 +567,7 @@ def main() -> None:
                     for a, b in zip(row_r, row_g)
                 )
                 max_diff = max(max_diff, e_diff, g_diff, s_diff)
+
         print(
             f"Verified all 21 _FORTRAN_PERIODIC_REFS fixtures against "
             f"{args.dftd_root / '_build/libdftd.so'}: max abs diff = {max_diff:.3e}"

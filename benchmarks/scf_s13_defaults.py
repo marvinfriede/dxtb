@@ -150,11 +150,15 @@ def _build_method(name: str, config):
         configured = config.strategy.stages[0].converger
         if isinstance(configured, AndersonConverger):
             return AndersonConverger(configured.settings)
+
         return AndersonConverger(AndersonConvergerSettings())
+
     if name == "Broyden":
         return BroydenConverger()
+
     if name == "CDIIS":
         return CDIISConverger()
+
     raise ValueError(f"Unknown method {name!r}.")
 
 
@@ -169,6 +173,7 @@ def _state_bytes(method, problem, guess: torch.Tensor) -> int:
     state = method.propose(problem, physical, None, context).state
     if state is None:
         return 0
+
     leaves, _ = torch.utils._pytree.tree_flatten(state)
     return sum(
         leaf.numel() * leaf.element_size()
@@ -194,6 +199,7 @@ def _run(spec: dict[str, object], method_name: str, maxiter: int) -> dict:
         maxiter=maxiter,
         temperature=float(spec["temperature"]),
     )
+
     # Match the extant public default pair, rather than the helper's single
     # tolerance convenience parameter.
     config = replace(
@@ -227,6 +233,7 @@ def _run(spec: dict[str, object], method_name: str, maxiter: int) -> dict:
             guess = guess + perturbation
         else:
             guess = 3.0 * guess
+
     method = _build_method(method_name, config)
     strategy = SCFStrategy((SCFStage(method),))
     settings = setup_solver_settings(config, guess.dtype)

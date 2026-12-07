@@ -429,6 +429,7 @@ def test_same_position_leaf_can_be_differentiated_repeatedly() -> None:
     for _ in range(2):
         (gradient,) = torch.autograd.grad(_energy(setup, leaf, charges), leaf)
         gradients.append(gradient)
+
     fresh_leaf = positions.clone().requires_grad_(True)
     (fresh_gradient,) = torch.autograd.grad(
         _energy(
@@ -559,9 +560,11 @@ def test_setup_converts_parameters_and_keeps_static_context() -> None:
     )
     for name in ("keps", "born_scale", "born_offset", "descreening"):
         assert getattr(core, name).dtype == torch.float64
+
     converted = core.to(dtype=torch.float32)
     for name in ("keps", "born_scale", "born_offset", "descreening"):
         assert getattr(converted, name).dtype == torch.float32
+
     charges = torch.tensor([0.2, -0.2], **DD)
     energy = _energy(core, positions, charges)
     grads = torch.autograd.grad(energy, (scale, offset, descreening))

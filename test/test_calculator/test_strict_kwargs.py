@@ -38,6 +38,7 @@ def _calc(batched: bool = False) -> tuple[Calculator, torch.Tensor]:
         positions = torch.stack([H2_POS, H2_POS + 0.1])
     else:
         numbers, positions = H2, H2_POS
+
     return Calculator(numbers, GFN1_XTB, opts=OPTS, **DD), positions
 
 

@@ -97,6 +97,7 @@ class VibResult(BaseResult):
         """
         if value == "freqs":
             return self._convert(self.freqs, unit, self.converter_freqs)
+
         raise ValueError(f"Unsupported value for conversion: {value}")
 
     def use_common_units(self) -> None:

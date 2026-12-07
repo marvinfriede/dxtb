@@ -58,6 +58,7 @@ def _xtb_comparison(system: System, method: str, values: dict) -> dict | None:
     ref = XTB_SCF_ENERGIES.get(system.name, {}).get(method)
     if ref is None or "energy.scf" not in values:
         return None
+
     e = float(np.ravel(values["energy.scf"])[0])
     return {
         "quantity": "energy.scf" + ("[0]" if system.batched else ""),

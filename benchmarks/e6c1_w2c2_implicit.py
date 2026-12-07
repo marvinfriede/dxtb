@@ -131,6 +131,7 @@ def current_rss_mb() -> float | None:
                 return float(line.split()[1]) / 1024.0
     except OSError:
         return None
+
     return None
 
 
@@ -142,6 +143,7 @@ def cpu_model() -> str | None:
                 return line.split(":", maxsplit=1)[1].strip()
     except OSError:
         return None
+
     return None
 
 
@@ -150,6 +152,7 @@ def peak_rss_mb() -> float:
     value = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     if sys.platform == "darwin":
         return value / (1024.0 * 1024.0)
+
     return value / 1024.0
 
 
@@ -273,6 +276,7 @@ def construct_workload(
     numbers, positions = frozen_conformers("tmpda", 8, sigma=0.1, seed=0)
     if not 0 <= conformer_index < positions.shape[0]:
         raise ValueError("The requested conformer is outside the W2 workload.")
+
     return numbers[conformer_index], positions[conformer_index]
 
 
@@ -346,6 +350,7 @@ def setup_shared_parameter_system(
         raise RuntimeError(
             "Serial reference changed Model parameter ownership."
         )
+
     return serial_model, serial_system
 
 
@@ -417,6 +422,7 @@ def prepare_primal_root(prepared: PreparedInputs) -> tuple[Any, int, float]:
         map_evaluations += 1
         if map_evaluations == 1 or map_evaluations % 10 == 0:
             emit("primal_map_progress", map_evaluations=map_evaluations)
+
         return scf_map(state, prepared.inputs)
 
     map_start = time.perf_counter()
@@ -428,6 +434,7 @@ def prepare_primal_root(prepared: PreparedInputs) -> tuple[Any, int, float]:
             eager=True,
             strategy=strategy,
         )
+
     return outcome, map_evaluations, time.perf_counter() - map_start
 
 
@@ -441,6 +448,7 @@ def validate_physical_root(
     with torch.no_grad():
         independent_map = adapter.evaluate(outcome.root_x, *parameters)
         raw_residual = independent_map.mapped_x - outcome.root_x
+
     residual_l2 = torch.linalg.vector_norm(raw_residual)
     residual_max = raw_residual.abs().amax()
     fermi_status = independent_map.fermi_status
@@ -497,6 +505,7 @@ def validate_physical_root(
             "The tmpda primal root did not pass independent physical-root "
             "validation; implicit differentiation is not attached."
         )
+
     validated = _prepare_scf_root(
         outcome,
         maxiter=prepared.case.system.config.scf.maxiter,
@@ -538,6 +547,7 @@ def finalize_physical_result(
     core = prepared.case.system._active_exact_core()
     if core is None:
         raise RuntimeError("The W2 System has no active exact core.")
+
     classical = tuple(
         (
             term.label,
@@ -554,6 +564,7 @@ def finalize_physical_result(
             "The W2 physical classical composition is not fully represented "
             "by the captured exact descriptors."
         )
+
     classical_energy = (
         torch.stack(tuple(value for _, value in classical)).sum(0)
         if classical
@@ -620,6 +631,7 @@ def _instrument_linear_response():
             count = sum(item["operator"] == name for item in records)
             if count == 1 or count % 25 == 0:
                 emit("response_operator_progress", name=name, count=count)
+
             return output
 
         return measured
@@ -649,6 +661,7 @@ def _instrument_linear_response():
                     measured = torch.linalg.vector_norm(value)
             else:
                 measured = torch.linalg.vector_norm(value)
+
             return measured.cpu().tolist()
 
         input_lane_count = rhs.shape[0] if rhs.ndim >= 3 else None
@@ -656,6 +669,7 @@ def _instrument_linear_response():
             rhs_norm: Any = response_norms(rhs, input_lane_count)
         except (RuntimeError, NotImplementedError, TypeError, ValueError):
             rhs_norm = {"shape": list(rhs.shape), "batched_transform": True}
+
         entry = {
             "rhs_norm": rhs_norm,
             "rhs_shape": list(rhs.shape),
@@ -670,8 +684,10 @@ def _instrument_linear_response():
         )
         if kwargs.get("linearize") is None:
             kwargs["linearize"] = None
+
         if kwargs.get("rlinearize") is None:
             kwargs["rlinearize"] = None
+
         result = original(
             instrument_operator(matvec, "matvec"),
             rhs,
@@ -694,6 +710,7 @@ def _instrument_linear_response():
                     "shape": list(value.shape),
                     "batched_transform": True,
                 }
+
         try:
             residual_norm = response_norms(result.residual, lane_count)
             entry["residual_norm"] = residual_norm
@@ -711,6 +728,7 @@ def _instrument_linear_response():
             )
         except (RuntimeError, NotImplementedError):
             entry["residual_norm"] = {"batched_transform": True}
+
         emit("implicit_response_solver_completed", **entry)
         return result
 
@@ -744,6 +762,7 @@ def differentiate_positions(
         )
     finally:
         response_module.implicit_solve = original
+
     emit(
         "backward_completed",
         observable=observable,
@@ -834,6 +853,7 @@ def run_mapped_diagnostic(
     lane_indices = list(range(conformer_count))
     if args.reverse_order:
         lane_indices.reverse()
+
     lane_geometries = [construct_workload(index)[1] for index in lane_indices]
     positions = torch.stack(lane_geometries).requires_grad_(True)
 
@@ -841,6 +861,7 @@ def run_mapped_diagnostic(
         lane_numbers, _ = construct_workload(conformer_index)
         if not torch.equal(lane_numbers, numbers):
             raise RuntimeError("The frozen conformers have different atoms.")
+
         lane_positions = positions[lane_index]
         case = PhysicalCase(
             model=model,
@@ -883,6 +904,7 @@ def run_mapped_diagnostic(
         item.parameter_paths != adapter.parameter_paths for item in adapters
     ):
         raise RuntimeError("Mapped lane SCF tensor structures differ.")
+
     for lane_index, validated in enumerate(validated_roots):
         if validated.raw_map is not adapters[lane_index]:
             raise RuntimeError("A validated root lost its lane adapter.")
@@ -898,6 +920,7 @@ def run_mapped_diagnostic(
     statuses = [outcome.trajectory_status for outcome in outcomes]
     if any(status is None for status in statuses):
         raise RuntimeError("A mapped primal root lacks trajectory status.")
+
     status_values = tuple(
         torch.stack([getattr(status, name) for status in statuses])
         for name in (
@@ -912,6 +935,7 @@ def run_mapped_diagnostic(
     core = system._active_exact_core()
     if core is None:
         raise RuntimeError("The mapped W2 System has no active exact core.")
+
     classical_terms = core.classical_terms
     charges = torch.stack([prepared.case.charge for prepared in prepared_lanes])
 
@@ -1030,6 +1054,7 @@ def run_mapped_diagnostic(
                     free_energy=float(physical_result.fenergy.sum()),
                     grad_enabled=torch.is_grad_enabled(),
                 )
+
         torch.testing.assert_close(
             mapped_energy,
             torch.stack(serial_energy),
@@ -1074,6 +1099,7 @@ def run_mapped_diagnostic(
                 raise RuntimeError(
                     "Mapped lane position gradients are nonfinite."
                 )
+
             position_jacobian.append(lane_position_gradient.detach())
             diagonal = lane_position_gradient[lane_index]
             off_diagonal = torch.cat(
@@ -1102,6 +1128,7 @@ def run_mapped_diagnostic(
             )
     finally:
         response_module.implicit_solve = original_solve
+
     position_jacobian_tensor = torch.stack(position_jacobian)
     emit(
         "mapped_backward_completed",
@@ -1123,6 +1150,7 @@ def run_mapped_diagnostic(
             )
         finally:
             response_module.implicit_solve = original_solve
+
         if not all(
             value is None or bool(torch.isfinite(value).all())
             for value in mapped_parameter_gradients
@@ -1130,6 +1158,7 @@ def run_mapped_diagnostic(
             raise RuntimeError(
                 "Mapped Model parameter gradients are nonfinite."
             )
+
         emit(
             "mapped_shared_model_parameter_response",
             parameter_count=len(model_parameter_items),
@@ -1201,6 +1230,7 @@ def run_mapped_diagnostic(
             serial_position_gradient = serial_gradients[0]
             if serial_position_gradient is None:
                 raise RuntimeError("Serial position response is disconnected.")
+
             torch.testing.assert_close(
                 position_jacobian_tensor[lane_index, lane_index],
                 serial_position_gradient[lane_index],
@@ -1225,6 +1255,7 @@ def run_mapped_diagnostic(
                         for value in serial_gradients[1:]
                     )
                 )
+
             emit(
                 "serial_lane_position_response",
                 lane=lane_index,
@@ -1262,6 +1293,7 @@ def run_mapped_diagnostic(
                     else torch.zeros_like(parameter[1])
                 )
                 summed_serial.append(serial_sum)
+
             parameter_max_abs_difference = 0.0
             parameter_difference_square_sum = torch.zeros((), dtype=DTYPE)
             mapped_gradient_square_sum = torch.zeros((), dtype=DTYPE)
@@ -1279,13 +1311,16 @@ def run_mapped_diagnostic(
                             f"Mapped parameter {name} is disconnected, but "
                             "serial gradients are nonzero."
                         )
+
                     mapped_value = torch.zeros_like(serial_gradient)
                 else:
                     mapped_value = mapped_gradient
+
                 if mapped_value.shape != serial_gradient.shape:
                     raise RuntimeError(
                         f"Parameter gradient shape mismatch: {name}"
                     )
+
                 if (
                     mapped_value.device != serial_gradient.device
                     or mapped_value.dtype != serial_gradient.dtype
@@ -1293,6 +1328,7 @@ def run_mapped_diagnostic(
                     raise RuntimeError(
                         f"Parameter gradient device/dtype mismatch: {name}"
                     )
+
                 difference = mapped_value - serial_gradient
                 parameter_max_abs_difference = max(
                     parameter_max_abs_difference,
@@ -1303,6 +1339,7 @@ def run_mapped_diagnostic(
                 serial_gradient_square_sum += serial_gradient.square().sum()
                 if mapped_gradient is None:
                     continue
+
                 torch.testing.assert_close(
                     mapped_gradient,
                     serial_gradient,
@@ -1310,6 +1347,7 @@ def run_mapped_diagnostic(
                     rtol=2.0e-7,
                     msg=f"Shared Model parameter gradient mismatch: {name}",
                 )
+
             parameter_difference_norm = float(
                 torch.sqrt(parameter_difference_square_sum)
             )
@@ -1329,6 +1367,7 @@ def run_mapped_diagnostic(
                 ),
                 assertions_passed=True,
             )
+
     emit(
         "mapped_diagnostic_complete",
         conformers=conformer_count,
@@ -1402,13 +1441,17 @@ def run_diagnostic(args: argparse.Namespace) -> None:
     )
     if not torch.equal(numbers, frozen_numbers[args.conformer_index]):
         raise RuntimeError("Atomic ordering differs from frozen W2 workload.")
+
     if not torch.equal(base_positions, frozen_positions[args.conformer_index]):
         raise RuntimeError("Geometry differs from frozen W2 workload.")
+
     if args.displace_atom is not None:
         if not 0 <= args.displace_atom < numbers.numel():
             raise ValueError("--displace-atom is outside the tmpda geometry.")
+
         if args.displace_axis not in (0, 1, 2):
             raise ValueError("--displace-axis must be 0, 1, or 2.")
+
         base_positions = base_positions.clone()
         base_positions[
             args.displace_atom, args.displace_axis
@@ -1485,6 +1528,7 @@ def run_diagnostic(args: argparse.Namespace) -> None:
             duration_s=time.perf_counter() - started,
         )
         raise
+
     emit(
         "primal_root_preparation_completed",
         duration_s=root_seconds,
@@ -1513,6 +1557,7 @@ def run_diagnostic(args: argparse.Namespace) -> None:
             error=str(error),
         )
         raise
+
     emit(
         "root_gate_passed",
         map_evaluations=map_evaluations,
@@ -1526,6 +1571,7 @@ def run_diagnostic(args: argparse.Namespace) -> None:
             outcome,
             adapter.evaluate(outcome.root_x, *tensor_parameters),
         )
+
     emit(
         "primal_result_finalized",
         energy_atomwise=primal_result.energy.detach().cpu().tolist(),
@@ -1547,6 +1593,7 @@ def run_diagnostic(args: argparse.Namespace) -> None:
     )
     if not torch.isfinite(primal_result.energy).all():
         raise RuntimeError("The primal physical Result energy is nonfinite.")
+
     if args.stage == "root":
         emit("diagnostic_complete", completed_stage="root")
         _MEMORY_STOP.set()
@@ -1602,6 +1649,7 @@ def run_diagnostic(args: argparse.Namespace) -> None:
     )
     if gradients[0] is None or not torch.isfinite(gradients[0]).all():
         raise RuntimeError("The implicit position gradient is not finite.")
+
     emit(
         "physical_forces",
         observable=args.observable,

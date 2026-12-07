@@ -199,6 +199,7 @@ class ZeroProductThreeBody(ThreeBodyDamping):
             rpoly = scaled_radius3(self, param, rdamp)
             t3 = (rs9 * rpoly / torch.sqrt(r2)) ** alp
             damp = damp * (1.0 / (1.0 + 6.0 * t3))
+
         return self.value(param, "s9") * damp
 
 

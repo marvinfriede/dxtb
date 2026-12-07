@@ -120,6 +120,7 @@ def compute_1d_os(
     def step(base: Tensor, n: int, prev: Tensor | None) -> Tensor:
         if prev is None or n == 0:
             return base
+
         return torch.addcmul(base, xk[n], prev)
 
     def mul(r: Tensor, key: tuple[int, int, int]) -> Tensor:

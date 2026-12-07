@@ -63,6 +63,7 @@ def _guarded(fn: Callable[[], Any]) -> dict[str, Any]:
         with warnings.catch_warnings():
             warnings.filterwarnings("error", message=".*fallback.*")
             fn()
+
         status, msg = "works", ""
     except Exception as e:  # pylint: disable=broad-except
         tb = traceback.extract_tb(e.__traceback__)
@@ -72,12 +73,14 @@ def _guarded(fn: Callable[[], Any]) -> dict[str, Any]:
                 where = frame.filename.split("site-packages/")[-1]
                 where = where.split("/src/")[-1] + f":{frame.lineno}"
                 break
+
         first = str(e).strip().splitlines()[0][:250] if str(e).strip() else ""
         fallback = "fallback" in str(e).lower()
         status = "falls back" if fallback else "error"
         msg = f"{type(e).__name__}: {first}" + (f" [{where}]" if where else "")
     finally:
         torch._C._functorch._set_vmap_fallback_warning_enabled(False)
+
     return {
         "status": status,
         "seconds": time.perf_counter() - start,
@@ -148,6 +151,7 @@ def _compile(fn: Callable, x: torch.Tensor) -> dict[str, Any]:
         if getattr(br, "user_stack", None):
             top = br.user_stack[-1]
             frame = f"{top.filename.split('/src/')[-1]}:{top.lineno}"
+
         reasons[f"{reason} @ {frame}"] += 1
 
     return {
@@ -171,6 +175,7 @@ def main() -> None:
                 print(
                     f"{key:14s} {name:30s} {r['status']:10s} {r['message'][:150]}"
                 )
+
     STATUS_DIR.mkdir(exist_ok=True)
     (STATUS_DIR / "transforms.json").write_text(
         json.dumps(results, indent=1, default=str) + "\n"

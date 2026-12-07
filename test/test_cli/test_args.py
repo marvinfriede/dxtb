@@ -167,7 +167,6 @@ def test_torch_device(value: str) -> None:
 
 def test_fail_type():
     """Test behavior if wrong data type is given."""
-
     f = StringIO()
     with redirect_stderr(f):
         with pytest.raises(SystemExit):

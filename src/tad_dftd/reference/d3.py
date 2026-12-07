@@ -45,6 +45,7 @@ def _load_cn(
     """
     if device is None:
         device = get_default_device()
+
     # fmt: off
     return torch.tensor(
         [
@@ -171,7 +172,9 @@ def _load_cn_d3s(
     """
     if device is None:
         device = get_default_device()
+
     cn = _load_cn(dtype=dtype, device=device)
+
     # fmt: off
     legacy_cn = torch.tensor(
         [
@@ -187,6 +190,7 @@ def _load_cn_d3s(
         device=device,
         dtype=dtype,
     )
+
     # fmt: on
     cn = cn.clone()
     cn[87:95] = legacy_cn
@@ -209,6 +213,7 @@ def _build_c6_d3s() -> Tensor:
             block = _LEGACY_C6_D3S[idx_z, jz]  # (3, 7)
             c6[iz, jz, :3, :] = block
             c6[jz, iz, :, :3] = block.transpose(0, 1)
+
     return c6
 
 
@@ -221,6 +226,7 @@ def _load_c6(
     """Get D3 reference C6 coefficients (always a copy)."""
     if device is None:
         device = get_default_device()
+
     return _C6.to(device=device, dtype=dtype, copy=True)
 
 
@@ -230,6 +236,7 @@ def _load_c6_d3s(
     """Get D3S reference C6 coefficients (always a copy)."""
     if device is None:
         device = get_default_device()
+
     return _C6_D3S.to(device=device, dtype=dtype, copy=True)
 
 

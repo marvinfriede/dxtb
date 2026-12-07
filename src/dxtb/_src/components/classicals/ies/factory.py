@@ -79,7 +79,6 @@ def new_ies(
     elements = torch.arange(
         max_element + 1, dtype=numbers.dtype, device=numbers.device
     )
-
     return IES(
         chi=any_to_tensor(
             par.get_elem_param(elements, "eeq_chi", pad_val=0), **dd

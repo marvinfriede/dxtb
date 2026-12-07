@@ -151,6 +151,7 @@ def _matrix_fermi_with_rhs(
             doubled = 2.0 * dense_solve(denominator, tangent)
         else:
             doubled = 2.0 * tangent @ dense_solve(denominator, eye)
+
         update = index < (scale_power - 1)
         tangent = torch.where(update[..., None, None], doubled, tangent)
 
@@ -195,8 +196,10 @@ def _fixture(dimension: int, power: int) -> tuple[torch.Tensor, ...]:
     values[0] = -0.17
     if dimension > 1:
         values[1] = 0.13
+
     if dimension > 3:
         values[2:-1] = torch.linspace(-0.31, 0.29, dimension - 3)
+
     values[-1] = 0.0
     projector = rotation[:, -1:] @ rotation[:, -1:].T
     base = rotation @ torch.diag(values) @ rotation.T
@@ -216,6 +219,7 @@ def _fixture(dimension: int, power: int) -> tuple[torch.Tensor, ...]:
         raise AssertionError(
             f"Fixture selected power {selected_power}; requested {power}"
         )
+
     return matrix, shift, kt, active
 
 
@@ -267,6 +271,7 @@ def _density_correction(
         )
         shift = shift + correction
         density = function(matrix, shift, kt, active)
+
     return density
 
 
@@ -282,6 +287,7 @@ def _cpu_model() -> str:
         for line in cpuinfo.read_text(encoding="utf-8").splitlines():
             if line.lower().startswith(("model name", "hardware")):
                 return line.split(":", maxsplit=1)[-1].strip()
+
     return platform.processor() or platform.machine() or "unknown"
 
 
@@ -308,6 +314,7 @@ def _measure(
         started = time.perf_counter()
         function()
         timings.append(time.perf_counter() - started)
+
     return {
         "median_s": statistics.median(timings),
         "min_s": min(timings),
@@ -321,6 +328,7 @@ def _profile_counts(function: Callable[[], torch.Tensor]) -> dict[str, int]:
 
     with profile(activities=[ProfilerActivity.CPU]) as profiler:
         function()
+
     counts = {event.key: event.count for event in profiler.key_averages()}
     selected = {
         key: count
@@ -336,10 +344,12 @@ def _run(args: argparse.Namespace) -> None:
     for name, expected in THREAD_ENV.items():
         if os.environ.get(name) != expected:
             raise RuntimeError(f"{name} must be explicitly set to {expected}")
+
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     if (torch.get_num_threads(), torch.get_num_interop_threads()) != (1, 1):
         raise RuntimeError("Expected one intra-op and inter-op thread")
+
     if (
         Path(dxtb.__file__).resolve()
         != (ROOT / "src/dxtb/__init__.py").resolve()
@@ -349,6 +359,7 @@ def _run(args: argparse.Namespace) -> None:
     if args.capture is None:
         if args.dimension is None:
             raise ValueError("--dimension is required without --capture")
+
         matrix, shift, kt, active = _fixture(args.dimension, args.power)
         input_source = "synthetic-rotated-spectrum"
         requested_power = args.power
@@ -366,8 +377,10 @@ def _run(args: argparse.Namespace) -> None:
         diff_mask = captured["diff_mask"]
         if args.dimension is not None and args.dimension != matrix.shape[-1]:
             raise ValueError("--dimension does not match the captured matrix")
+
         input_source = str(args.capture.resolve())
         requested_power = None
+
     selected_powers = _selected_powers(matrix, shift, kt, active)
     source_revision, source_dirty = _source_revision()
     functions = {
@@ -385,6 +398,7 @@ def _run(args: argparse.Namespace) -> None:
             return _density_correction(
                 function, value, target, kt, active, diff_mask
             )
+
         return function(value, shift, kt, active)
 
     direction = torch.randn_like(matrix)
@@ -485,6 +499,7 @@ def _run(args: argparse.Namespace) -> None:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(record, sort_keys=True) + "\n")
+
     print(json.dumps(record, sort_keys=True), flush=True)
 
 

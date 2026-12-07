@@ -70,6 +70,7 @@ def test_core_matches_eager_and_independent_vmap_loops() -> None:
                 electrons[index], spectra[index], kt, mask=mask
             ),
         )
+
     assert torch.all(actual.occupation[..., -1] == 0)
 
 
@@ -333,6 +334,7 @@ def _assert_states_equal(actual, expected) -> None:
             getattr(actual.result.status, name),
             getattr(expected.result.status, name),
         ), name
+
     assert torch.equal(
         actual.chemical_potential_ref, expected.chemical_potential_ref
     )
@@ -366,6 +368,7 @@ def test_eager_search_stop_is_bitwise_equal_to_all_trips(
             patch.setattr(filling, "_fermi_search_stops_early", lambda _: False)
             trips[0] = 0
             full = _core_state(*args)
+
         assert trips[0] == maxiter + 1
 
         if bool(early.result.status.converged.all()):
@@ -373,6 +376,7 @@ def test_eager_search_stop_is_bitwise_equal_to_all_trips(
         else:
             unconverged += 1
             assert early_trips == maxiter + 1
+
         _assert_states_equal(early, full)
 
     assert unconverged == (0 if maxiter == 200 else 2)
@@ -414,6 +418,7 @@ def test_eager_search_stop_matches_full_trips_for_invalid_and_boundary_inputs(
             patch.setattr(filling, "_fermi_search_stops_early", lambda _: False)
             trips[0] = 0
             full = _core_state(nel, emo, temp, msk, maxiter)
+
         assert trips[0] == maxiter + 1
         assert early_trips <= maxiter + 1
         _assert_states_equal(early, full)
@@ -427,6 +432,7 @@ def test_eager_search_stop_multi_channel_different_iteration_counts_and_derivati
     bitwise.
     """
     spectra, _, mask, kt = _case()
+
     # Channel 0 has integer electrons (1.0) in a wide gap and converges in 1
     # trip; channel 1 has fractional electrons (0.75) and requires multiple
     # safeguarded Newton/bisection trips.
@@ -453,6 +459,7 @@ def test_eager_search_stop_multi_channel_different_iteration_counts_and_derivati
         patch.setattr(filling, "_fermi_search_stops_early", lambda _: False)
         trips[0] = 0
         full = _core_state(nel_base, emo_base, kt, mask, maxiter=50)
+
     assert trips[0] == 51
     _assert_states_equal(early, full)
 
@@ -545,6 +552,7 @@ def test_search_stops_early_under_cpu_transforms(
     with monkeypatch.context() as patch:
         patch.setattr(filling, "_fermi_search_stops_early", lambda _: False)
         vmap_full = vmap(map_fn)(spectra, electrons)
+
     assert torch.equal(vmap_out.occupation, vmap_full.occupation)
 
     trips[0] = 0

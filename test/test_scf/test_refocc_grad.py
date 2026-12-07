@@ -108,6 +108,7 @@ def test_refocc_gradient(
         minus = _energy(
             method, differentiation, name, symbol, ref - STEP * direction, dd
         )
+
     numerical = (plus - minus) / (2 * STEP)
 
     torch.testing.assert_close(

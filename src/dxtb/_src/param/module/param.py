@@ -73,6 +73,7 @@ def _clone_param_tree(module: nn.Module) -> nn.Module:
                     for v in val
                 ]
             )
+
         return NonNumericValue(val)
 
     if cls is nn.ModuleDict:
@@ -80,6 +81,7 @@ def _clone_param_tree(module: nn.Module) -> nn.Module:
         for k, v in module._modules.items():
             assert v is not None
             out_dict._modules[k] = _clone_param_tree(v)
+
         return out_dict
 
     if cls is nn.ModuleList:
@@ -107,6 +109,7 @@ def _collect_leaf_modules(
         for sub in module._modules.values():
             if sub is not None:
                 _collect_leaf_modules(sub, out)
+
         return
 
     if cls is NonNumericValue:
@@ -114,6 +117,7 @@ def _collect_leaf_modules(
             for item in module.value:
                 if isinstance(item, nn.Module):
                     _collect_leaf_modules(item, out)
+
         return
 
     for sub in module.children():
@@ -158,6 +162,7 @@ def as_param_module(
     """
     if isinstance(par, ParamModule):
         return par
+
     return ParamModule(par, device=device, dtype=dtype)
 
 
@@ -230,6 +235,7 @@ class ParamModule(nn.Module, ParamElementsPairsMixin):
                         copy.deepcopy(par),
                         _clone_param_tree(tree),
                     )
+
                 self.parameter_tree = tree
 
             # Dummy tensor to get the device and dtype.
@@ -254,6 +260,7 @@ class ParamModule(nn.Module, ParamElementsPairsMixin):
                 _leaf_param_tensor(pm).requires_grad
                 for pm in self._leaf_param_modules
             )
+
         return any(p.requires_grad for p in self.parameters())
 
     def state_signature(self) -> tuple[tuple[int, bool, int | None], ...]:
@@ -329,7 +336,6 @@ class ParamModule(nn.Module, ParamElementsPairsMixin):
         dict[str, Any]
             A dictionary representation of the differentiable parameters.
         """
-
         return _revert(self.parameter_tree)
 
     def to_pydantic(self) -> Param:
@@ -453,6 +459,7 @@ def _convert(
         out = nn.ModuleDict()
         for key, v in value.items():
             out[key] = _convert(v, device, dtype)
+
         return out
 
     # If value is a list...
@@ -472,6 +479,7 @@ def _convert(
             conv_item = _convert(item, device, dtype)
             if not isinstance(conv_item, nn.Module):
                 all_modules = False
+
             converted.append(conv_item)
 
         if all_modules:
@@ -525,11 +533,13 @@ def _revert(module: Any) -> Any:
     if isinstance(module, ParameterModule):
         if module.param.dim() == 0:
             return module.param.item()
+
         return module.param.tolist()
 
     # If module is NonNumericValue, try to recursively revert its value.
     if isinstance(module, NonNumericValue):
         value = module.value
+
         # If underlying value is nn.Module, process it recursively.
         if isinstance(
             value,
@@ -541,12 +551,14 @@ def _revert(module: Any) -> Any:
             ),
         ):
             return _revert(value)
+
         return value
 
     # If it is tensor (unexpected), convert it.
     if torch.is_tensor(module):
         if module.dim() == 0:
             return module.item()
+
         return module.tolist()
 
     # Otherwise, assume it is already a plain Python type.

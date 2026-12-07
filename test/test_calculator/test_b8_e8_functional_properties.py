@@ -354,6 +354,7 @@ def test_contract_b_converged_water_properties_symmetries_and_mixed_derivatives(
         torch.testing.assert_close(
             chi_sys, calc.pol_deriv(pos_req, field=field0), atol=1e-7, rtol=1e-7
         )
+
     torch.testing.assert_close(
         beta_sys,
         calc.hyperpolarizability(pos_req, field=field0),
@@ -374,6 +375,7 @@ def test_contract_b_converged_water_properties_symmetries_and_mixed_derivatives(
         torch.testing.assert_close(
             beta_sys, beta_sys.permute(*perm), atol=1e-9, rtol=1e-9
         )
+
     # Polarizability derivative symmetry in its two field indices: chi_{ab,ic} == chi_{ba,ic}
     torch.testing.assert_close(
         chi_sys, chi_sys.transpose(0, 1), atol=1e-9, rtol=1e-9
@@ -428,6 +430,7 @@ def test_contract_b_converged_water_properties_symmetries_and_mixed_derivatives(
             system_polarizability(system, pos, field=f_p)
             - system_polarizability(system, pos, field=f_m)
         ) / (2.0 * eps_f)
+
     torch.testing.assert_close(alpha_sys, fd_alpha, atol=1e-7, rtol=1e-7)
     torch.testing.assert_close(beta_sys, fd_beta, atol=1e-6, rtol=1e-6)
 
@@ -439,6 +442,7 @@ def test_contract_b_equilibrium_vibrations_ir_raman_and_third_order(
 ) -> None:
     """Contract B: Converged equilibrium H2 and H2O vibrational zero modes, IR, Raman, and 3rd-order FD."""
     is_gfn2 = method is GFN2_XTB
+
     # 1. Converged H2 at exact stationary equilibrium geometry (dE/dR == 0)
     _, _, sys_h2, calc_h2 = _setup_converged_model_and_calculator(
         method, (1, 1)
@@ -535,6 +539,7 @@ def test_contract_b_equilibrium_vibrations_ir_raman_and_third_order(
     )
     assert vib_h2o_unproj.freqs.shape == (9,)
     assert vib_h2o_proj.freqs.shape == (3,)
+
     # 6 translational + rotational zero modes at equilibrium
     assert float(vib_h2o_unproj.freqs[:6].abs().max()) < 1.0e-5
     torch.testing.assert_close(
@@ -556,6 +561,7 @@ def test_contract_b_equilibrium_vibrations_ir_raman_and_third_order(
         torch.testing.assert_close(
             raman_h2o.ints, raman_h2o_calc.ints, atol=1e-6, rtol=1e-6
         )
+
     assert (ir_h2o.ints > 0.0).all()
     assert (raman_h2o.ints > 0.0).all()
     assert (raman_h2o.depol >= 0.0).all()
@@ -610,6 +616,7 @@ def test_section5_primal_vs_derivative_fixed_point_convergence(
         res_just.residual is not None
         and float(res_just.residual.abs().max()) < 1.0e-12
     )
+
     # Primal energies already agree to machine precision at k_just
     torch.testing.assert_close(
         res_just.energy, res_deep.energy, atol=1.0e-13, rtol=1.0e-13
@@ -951,6 +958,7 @@ def test_calculator_third_order_graph_composition_and_terminal_contract() -> (
     ) -> tuple[Tensor, Tensor]:
         with torch.no_grad():
             param_leaf.copy_(param_leaf0 + scale_p * step)
+
         try:
             p_req = (
                 (positions0 + scale_r * step * direction_r)
@@ -1025,5 +1033,6 @@ def test_calculator_third_order_graph_composition_and_terminal_contract() -> (
     torch.testing.assert_close(chi_term, chi.detach(), atol=1e-11, rtol=1e-11)
     with pytest.raises(RuntimeError):
         torch.autograd.grad(beta_term.sum(), field_t)
+
     with pytest.raises(RuntimeError):
         torch.autograd.grad(chi_term.sum(), pos_t)

@@ -133,10 +133,12 @@ def load_reference(
         for key in data.files:
             if key == META_KEY:
                 continue
+
             if key.startswith(INPUT_PREFIX):
                 inputs[key[len(INPUT_PREFIX) :]] = data[key]
             else:
                 values[key] = data[key]
+
     return values, inputs, meta
 
 
@@ -147,8 +149,10 @@ def _deviation(key: str, ref: np.ndarray, new: np.ndarray, tol: Tolerance):
         return Deviation(
             key, np.inf, np.inf, tol, False, f"shape {new.shape} != {ref.shape}"
         )
+
     if not np.all(np.isfinite(new)):
         return Deviation(key, np.inf, np.inf, tol, False, "not finite")
+
     if ref.size == 0:
         return Deviation(key, 0.0, 0.0, tol, True)
 
@@ -157,6 +161,7 @@ def _deviation(key: str, ref: np.ndarray, new: np.ndarray, tol: Tolerance):
     scale = np.abs(ref)
     with np.errstate(divide="ignore", invalid="ignore"):
         rel = np.where(scale > 0, diff / scale, np.where(diff > 0, np.inf, 0))
+
     max_rel = float(rel.max())
     ok = bool(np.all(diff <= tol.atol + tol.rtol * scale))
     return Deviation(key, max_abs, max_rel, tol, ok)
@@ -193,15 +198,19 @@ def compare(
         tol = tolerances.get(key, tolerances.get(key.split(".")[0]))
         if tol is None:
             raise KeyError(f"No tolerance for '{key}'.")
+
         if key not in ref:
             out.append(Deviation(key, np.inf, np.inf, tol, False, "missing"))
             continue
+
         if key not in new:
             out.append(
                 Deviation(key, np.inf, np.inf, tol, False, "not computed")
             )
             continue
+
         out.append(_deviation(key, ref[key], new[key], tol))
+
     return out
 
 
@@ -209,6 +218,7 @@ def assert_close(deviations: list[Deviation], header: str = "") -> None:
     """Raise an ``AssertionError`` listing all quantities if one fails."""
     if all(d.ok for d in deviations):
         return
+
     lines = [header] if header else []
     lines += [str(d) for d in deviations]
     raise AssertionError("\n".join(lines))

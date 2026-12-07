@@ -120,11 +120,13 @@ def pair_radii_of(
         rdamp_val = torch.sqrt(qq)
     else:
         rdamp_val = nonzero(rdamp[z_i, z_j])
+
     if with_rvdw:
         assert rvdw is not None
         rvdw_val = nonzero(rvdw[z_i, z_j])
     else:
         rvdw_val = qq
+
     znum = nonzero(z_i + z_j).to(qq.dtype) if with_znum else qq
     return PairRadii(qq=qq, rdamp=rdamp_val, rvdw=rvdw_val, znum=znum)
 
@@ -297,6 +299,7 @@ def slot_values(
                 c6_pair != 0, c8_pair / nonzero(c6_pair), radii.qq
             )
             radii = radii._replace(qq=qq)
+
         return SlotValues(distance_squared, c6_pair, radii)
 
     return values
@@ -311,4 +314,5 @@ def _pair_c6(
     """
     if hasattr(c6, "pair"):
         return c6.pair(idx_i, idx_j)
+
     return c6.reshape(-1, nat)[idx_i, idx_j % nat]

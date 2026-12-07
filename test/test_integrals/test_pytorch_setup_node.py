@@ -50,6 +50,7 @@ def _calculator(method: Any, sample: str = "H2O", level: int | None = None):
     opts = {"verbosity": 0, "int_driver": labels.INTDRIVER_PYTORCH}
     if level is not None:
         opts["int_level"] = level
+
     calc = Calculator(numbers, par, dtype=positions.dtype, opts=opts)
     return calc, par, numbers, positions
 
@@ -136,6 +137,7 @@ def test_system_owns_registered_pair_nodes_and_conversion_is_isolated(
         other_grp.idx_flat[0] = other_grp.idx_flat[0] + 1
         other_grp.idx_bk[0] = other_grp.idx_bk[0] + 1
         other_grp.weight[0] = other_grp.weight[0] + 7.0
+
     assert torch.equal(system.ihelp.shells_to_atom, system_originals[0])
     assert torch.equal(system.ihelp.orbitals_to_shell, system_originals[1])
     assert torch.equal(grp0.atom_b, system_originals[2])
@@ -234,6 +236,7 @@ def test_position_and_parameter_derivatives_and_transforms(
             perturbed.view(-1)[idx] += sign * eps
             with torch.no_grad():
                 shift_param.copy_(perturbed)
+
             ihelp_shift = IndexHelper.from_numbers(numbers, par_shift)
             setup_shift = pytorch_setup(
                 make_basis(numbers, par_shift, ihelp_shift)
@@ -243,10 +246,12 @@ def test_position_and_parameter_derivatives_and_transforms(
             grad_shift = torch.autograd.grad(val_shift, pos_leaf)[0]
             fd_values.append(val_shift.detach())
             fd_pos_grad_sums.append(grad_shift.detach().sum())
+
         fd_param_grads.append((fd_values[0] - fd_values[1]) / (2.0 * eps))
         fd_mixed_grads.append(
             (fd_pos_grad_sums[0] - fd_pos_grad_sums[1]) / (2.0 * eps)
         )
+
     fd_param_grad = torch.stack(fd_param_grads).reshape_as(
         core_parameter_gradient
     )
@@ -306,6 +311,7 @@ def test_prepare_and_setup_reject_batched_index_helper() -> None:
     batched_ihelp = IndexHelper.from_numbers(batched_numbers, GFN1_XTB)
     with pytest.raises(ValueError, match="requires one single System"):
         pytorch_setup_module.prepare(batched_ihelp, batched_numbers.device)
+
     with pytest.raises(ValueError, match="requires one single System"):
         pytorch_setup(make_basis(batched_numbers, GFN1_XTB, batched_ihelp))
 

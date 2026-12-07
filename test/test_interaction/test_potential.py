@@ -37,6 +37,7 @@ def test_pack_empty_raises() -> None:
     pot = Potential()
     with pytest.raises(ValueError, match="monopole"):
         pot.layout()
+
     with pytest.raises(ValueError, match="monopole"):
         pot.pack(MultipoleLayout(nao=6))
 

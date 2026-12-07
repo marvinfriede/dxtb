@@ -279,6 +279,7 @@ class Repulsion(Classical):
             updates["cutoff"] = torch.tensor(
                 self.cutoff, device=self.arep.device, dtype=self.arep.dtype
             )
+
         return updates
 
     @override
@@ -338,4 +339,5 @@ class Repulsion(Classical):
             raise TypeError(
                 f"Cache in {self.label} is not of type 'RepulsionSetup'."
             )
+
         return repulsion_energy(cache, positions)

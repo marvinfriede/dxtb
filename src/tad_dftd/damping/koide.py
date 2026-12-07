@@ -95,6 +95,7 @@ def _horner(x: Tensor, coefficients: tuple[float, ...]) -> Tensor:
     value = torch.full_like(x, coefficients[-1])
     for c in reversed(coefficients[:-1]):
         value = c + x * value
+
     return value
 
 

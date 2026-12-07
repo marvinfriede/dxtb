@@ -177,10 +177,12 @@ def _merge(
     for variant in preference:
         if variant not in entry:
             continue
+
         merged = {**base.get(variant, {}), **entry[variant]}
         if not keep_meta:
             for key in _META_KEYS:
                 merged.pop(key, None)
+
         return merged
 
     raise ValueError(
@@ -205,6 +207,7 @@ def _to_tensor_dict(
             params[key] = torch.tensor(float(value), **dd)
         else:
             params[key] = value
+
     return params
 
 
@@ -246,7 +249,6 @@ def get_params(
     normalized = _normalize(functional)
     canonical = aliases.get(normalized, normalized)
     m = model.lower().strip()
-
     if m in ("d1", "d2"):
         table = _D1_PARAMETERS if m == "d1" else _D2_PARAMETERS
         label = m.upper()
@@ -254,6 +256,7 @@ def get_params(
             raise KeyError(
                 f"unknown {label} functional {functional!r} (normalized: {canonical!r})"
             )
+
         if damping is not None:
             variants = [damping] if isinstance(damping, str) else damping
             if not any(v.lower() in ("fermi", m) for v in variants):
@@ -261,10 +264,12 @@ def get_params(
                     f"none of the requested damping variants {variants!r} are "
                     f"available for {label}"
                 )
+
         merged = dict(table[canonical])
         if not keep_meta:
             for key in _META_KEYS:
                 merged.pop(key, None)
+
         return _to_tensor_dict(merged, dtype=dtype, device=device)
 
     if m in ("d3", "d3s"):
@@ -287,6 +292,7 @@ def get_params(
                     d_low = get_damping_id(d_low, three_body=False)
                 except ValueError:
                     pass
+
             toml_map = {
                 "rational": "bj",
                 "mzero": "zerom",

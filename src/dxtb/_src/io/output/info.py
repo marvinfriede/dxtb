@@ -83,6 +83,7 @@ def get_pytorch_info() -> dict[str, Any]:  # pragma: no cover
                     "PyTorch build against OpenMP, but not available from "
                     "`torch.backends.openmp`."
                 )
+
             openmp = info.replace(")", "").replace("(", "").split()[-1]
             parallel.append(f"OpenMP {openmp}")
 
@@ -91,12 +92,15 @@ def get_pytorch_info() -> dict[str, Any]:  # pragma: no cover
                 if "BLAS_INFO" in i:
                     blas = i.strip().split("=")[-1]
                     backends.append(f"BLAS={blas}")
+
                 if "LAPACK_INFO" in i:
                     lapack = i.strip().split("=")[-1]
                     backends.append(f"LAPACK={lapack}")
+
                 if "USE_MPI" in i:
                     if i.strip().split("=")[-1] == "ON":
                         parallel.append("MPI")
+
                 if "USE_ROCM" in i:
                     if i.strip().split("=")[-1] == "ON":
                         backends.append("ROCM")
@@ -112,7 +116,6 @@ def get_pytorch_info() -> dict[str, Any]:  # pragma: no cover
         if not is_cuda
         else f"{torch.cuda.device_count()} (default: {torch.cuda.get_device_name(0)})"
     )
-
     return {
         "PyTorch Information": {
             "PyTorch Version": torch.__version__,

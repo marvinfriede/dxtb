@@ -73,7 +73,6 @@ def new_srb(
     cn = par.get("short_range.srb.cn")
     counting_function = getattr(ncoord, f"{cn}_count")
     unique = torch.unique(numbers)
-
     return ShortRangeBond(
         r0=any_to_tensor(par.get_elem_param(unique, "srb_r0", pad_val=0), **dd),
         cnfak=any_to_tensor(

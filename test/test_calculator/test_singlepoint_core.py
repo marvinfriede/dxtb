@@ -76,6 +76,7 @@ def _assert_result_values_equal(left: Result, right: Result) -> None:
             assert left_value is right_value
         else:
             torch.testing.assert_close(left_value, right_value)
+
         left_value = getattr(left.potential, name)
         right_value = getattr(right.potential, name)
         if left_value is None or right_value is None:
@@ -90,6 +91,7 @@ def _assert_result_values_equal(left: Result, right: Result) -> None:
         left.classical, right.classical
     ):
         torch.testing.assert_close(left_value, right_value)
+
     assert torch.equal(left.iterations, right.iterations)
 
 
@@ -158,6 +160,7 @@ def test_core_singlepoint_without_calculator_is_history_independent() -> None:
         if expected is not None:
             assert value is not None
             torch.testing.assert_close(value, expected)
+
     for value_name in ("charges", "potential"):
         value = getattr(first, value_name)
         assert value is not None
@@ -168,8 +171,10 @@ def test_core_singlepoint_without_calculator_is_history_independent() -> None:
             else:
                 assert tensor is not None
                 torch.testing.assert_close(tensor, expected)
+
     for name, expected in nested_snapshot["classical"].items():
         torch.testing.assert_close(first.cenergies[name], expected)
+
     assert first.charges is not second.charges
     assert first.potential is not second.potential
     for name in ("energy", "density", "hamiltonian", "overlap", "hcore"):
@@ -180,10 +185,13 @@ def test_core_singlepoint_without_calculator_is_history_independent() -> None:
             left.untyped_storage().data_ptr()
             != right.untyped_storage().data_ptr()
         )
+
     with pytest.raises(FrozenInstanceError):
         first.energy = second.energy  # type: ignore[misc]
+
     with pytest.raises(FrozenInstanceError):
         first.charges.mono = second.charges.mono  # type: ignore[union-attr,misc]
+
     with pytest.raises(FrozenInstanceError):
         first.potential.mono = second.potential.mono  # type: ignore[union-attr,misc]
 
@@ -425,6 +433,7 @@ def test_production_singlepoint_matches_legacy_full(
         torch.testing.assert_close(
             getattr(actual, name), getattr(expected, name)
         )
+
     torch.testing.assert_close(
         actual.coefficients @ actual.coefficients.mT,
         expected.coefficients @ expected.coefficients.mT,
@@ -442,11 +451,13 @@ def test_production_singlepoint_matches_legacy_full(
         else:
             assert actual_charge is not None
             torch.testing.assert_close(actual_charge, expected_charge)
+
         if expected_potential is None:
             assert actual_potential is None
         else:
             assert actual_potential is not None
             torch.testing.assert_close(actual_potential, expected_potential)
+
     assert actual.iterations.item() == expected.iterations.item()
     assert actual.converged is not None and not actual.converged
     assert actual.residual is not None
@@ -527,6 +538,7 @@ def test_production_positive_budget_nonconvergence_policy(
     if force_convergence:
         with pytest.raises(SCFConvergenceError):
             singlepoint(case.system, case.positions)
+
         assert OutputHandler.warnings == []
     else:
         result = singlepoint(case.system, case.positions)
@@ -560,6 +572,7 @@ def test_production_negative_temperature_is_rejected(
             setup_functional=False,
         )
         singlepoint(case.system, case.positions)
+
     assert OutputHandler.warnings == []
 
 
@@ -631,6 +644,7 @@ def test_production_dynamic_damping_matches_legacy(
             getattr(expected, name),
             msg=f"production field: {name}",
         )
+
     torch.testing.assert_close(
         actual.coefficients @ actual.coefficients.mT,
         expected.coefficients @ expected.coefficients.mT,
@@ -776,6 +790,7 @@ def test_core_parameter_training_rebuilds_system_per_loss() -> None:
         assert torch.isfinite(gradient).all()
         assert gradient.abs().sum() > 0
         gradients.append(gradient)
+
     torch.testing.assert_close(gradients[0], gradients[1])
 
 
@@ -875,6 +890,7 @@ def test_core_singlepoint_validates_positions_dtype_and_device() -> None:
     system, positions = _system()
     with pytest.raises(DtypeError, match="Dtype mismatch"):
         singlepoint(system, positions.to(torch.float32))
+
     with pytest.raises(DeviceError, match="Device mismatch"):
         singlepoint(system, torch.empty(positions.shape, device="meta"))
 
@@ -904,6 +920,7 @@ def test_core_singlepoint_rejects_multivalued_charge_and_spin() -> None:
             positions,
             chrg=torch.tensor([0.0, 1.0], dtype=positions.dtype),
         )
+
     with pytest.raises(ValueError, match="one-element"):
         singlepoint(
             system,
@@ -942,6 +959,7 @@ def test_core_singlepoint_validates_tensor_call_input_dtype_and_device(
             positions,
             **{"chrg" if name == "charge" else "spin": invalid_dtype},
         )
+
     invalid_device = torch.empty((), device="meta")
     with pytest.raises(DeviceError, match="Device mismatch"):
         singlepoint(
@@ -977,6 +995,7 @@ def test_core_and_calculator_reject_same_invalid_single_system_inputs(
 
     with pytest.raises((ValueError, DtypeError, DeviceError)):
         singlepoint(system, positions, **kwargs)
+
     with pytest.raises((ValueError, DtypeError, DeviceError)):
         calculator.singlepoint(positions, **kwargs)
 
@@ -1017,6 +1036,7 @@ def test_result_charge_and_potential_are_plain_values() -> None:
             "nullify_padding",
         ):
             assert not hasattr(value, forbidden)
+
     assert result.multipoles is not None
     assert result.multipoles.dipole is result.charges.dipole
     assert result.multipoles.quadrupole is result.charges.quadrupole

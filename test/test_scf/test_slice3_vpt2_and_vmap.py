@@ -44,6 +44,7 @@ def _newton_schulz_reference(overlap: torch.Tensor) -> torch.Tensor:
         step = 0.5 * (3.0 * eye - z @ y)
         y = y @ step
         z = step @ z
+
     inv_sqrt = z / torch.sqrt(fro)
     return 0.5 * (inv_sqrt + inv_sqrt.mT)
 
@@ -64,6 +65,7 @@ def _symmetric_molecule(name: str) -> tuple[torch.Tensor, torch.Tensor]:
             dtype=torch.float64,
         )
         return numbers, positions
+
     if name == "NH3":
         # Exact C3v symmetry (2-fold degenerate e MOs)
         r = 1.80
@@ -80,6 +82,7 @@ def _symmetric_molecule(name: str) -> tuple[torch.Tensor, torch.Tensor]:
             dtype=torch.float64,
         )
         return numbers, positions
+
     if name == "H2O":
         numbers = torch.tensor([8, 1, 1], dtype=torch.int64)
         positions = torch.tensor(
@@ -91,6 +94,7 @@ def _symmetric_molecule(name: str) -> tuple[torch.Tensor, torch.Tensor]:
             dtype=torch.float64,
         )
         return numbers, positions
+
     raise ValueError(f"Unknown molecule {name!r}.")
 
 
@@ -390,8 +394,10 @@ def test_atomic_fermi_partition_first_order_and_higher_order_guard() -> None:
 
     with pytest.raises(NotImplementedError, match="fermi_partition='atomic'"):
         hessian(e_at_fn, argnums=0)(pos0)
+
     with pytest.raises(NotImplementedError, match="fermi_partition='atomic'"):
         jacfwd(jacfwd(e_at_fn, argnums=0), argnums=0)(pos0)
+
     with pytest.raises(NotImplementedError, match="fermi_partition='atomic'"):
         jacrev(jacrev(e_at_fn, argnums=0), argnums=0)(pos0)
 

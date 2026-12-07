@@ -116,6 +116,7 @@ class Cutoff:
                     f"Cutoff '{name}' must be a plain number, not "
                     f"'{type(value).__name__}'."
                 )
+
             object.__setattr__(self, name, float(value))
 
         for name in ("width2", "width3"):
@@ -141,6 +142,7 @@ class Cutoff:
         m = model.lower().strip()
         if m in _D5_NAMES:
             raise NotImplementedError(D5_NOT_IMPLEMENTED_MESSAGE)
+
         try:
             def_disp2, def_disp3, def_cn, def_cn_eeq = _model_defaults(m)
         except KeyError:

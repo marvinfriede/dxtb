@@ -77,6 +77,7 @@ def _fd_pos(
                 gl = fn(w)
                 w[..., i, j] += h
                 out[..., i, j] = 0.5 * (gr - gl) / h
+
     return out
 
 
@@ -96,6 +97,7 @@ def _fd_field(
             out[..., i] = (
                 0.5 * (fn(field=field + h * d) - fn(field=field - h * d)) / h
             )
+
     return out
 
 
@@ -161,6 +163,7 @@ class NumericalCalculator(EnergyCalculator):
             field_grad=field_grad,
             **kwargs,
         )
+
         # (..., nat, 3)
         return -_fd_pos(
             positions, int(self.numbers.shape[-1]), step_size, fn, (), self.dd
@@ -230,6 +233,7 @@ class NumericalCalculator(EnergyCalculator):
                 field=field,
                 field_grad=field_grad,
             )
+
         # (..., nat, 3, nat, 3)
         h = -_fd_pos(positions, nat, step_size, fn, (nat, 3), self.dd)
         return (
@@ -334,6 +338,7 @@ class NumericalCalculator(EnergyCalculator):
             Electric dipole moment of shape ``(..., 3)``.
         """
         fn = partial(self.energy, positions, chrg, spin, field_grad=field_grad)
+
         # (..., 3)
         return -_fd_field(
             self._f0(field),
@@ -402,6 +407,7 @@ class NumericalCalculator(EnergyCalculator):
                     positions, chrg, spin, field, field_grad - step_size * d
                 )
                 out[..., k] = 0.5 * (gr - gl) / step_size
+
         # (..., 6)
         return -3.0 * out
 
@@ -455,6 +461,7 @@ class NumericalCalculator(EnergyCalculator):
             field=self._f0(field),
             field_grad=field_grad,
         )
+
         # (..., 3, nat, 3)
         return _fd_pos(
             positions, int(self.numbers.shape[-1]), step_size, fn, (3,), self.dd
@@ -510,6 +517,7 @@ class NumericalCalculator(EnergyCalculator):
             step_size=step_size,
             field_grad=field_grad,
         )
+
         # (..., 3, 3)
         return _fd_field(
             self._f0(field),
@@ -571,6 +579,7 @@ class NumericalCalculator(EnergyCalculator):
             field=self._f0(field),
             field_grad=field_grad,
         )
+
         # (..., 3, 3, nat, 3)
         return _fd_pos(
             positions,
@@ -633,6 +642,7 @@ class NumericalCalculator(EnergyCalculator):
             step_size=step_size,
             field_grad=field_grad,
         )
+
         # (..., 3, 3, 3)
         return _fd_field(
             self._f0(field),
@@ -685,6 +695,7 @@ class NumericalCalculator(EnergyCalculator):
         vr = self.vibration_numerical(
             positions, chrg, spin, step_size, field=field, field_grad=field_grad
         )
+
         # calculate nuclear dipole derivative dmu/dR: (..., 3, nat, 3)
         dmu = self.dipole_deriv_numerical(
             positions,
@@ -741,6 +752,7 @@ class NumericalCalculator(EnergyCalculator):
             positions, chrg, spin, step_size, field=field, field_grad=field_grad
         )
         ps = 2e-4 if step_size == defaults.STEP_SIZE else step_size
+
         # d(..., 3, 3) / d(..., nat, 3) -> (..., 3, 3, nat, 3)
         da = self.pol_deriv_numerical(
             positions,

@@ -168,6 +168,7 @@ def _contract_group_blocks(
         ``(npairs, ncomp, 2*lb + 1, 2*lk + 1)``.
     """
     dt = vec.dtype
+
     # Squared pair distance R^2 and primitive Gaussian overlap prefactor
     r2 = (vec * vec).sum(-1)
     sij = torch.exp(-pg.mu * r2[:, None, None]) * pg.pref
@@ -179,6 +180,7 @@ def _contract_group_blocks(
     v4 = vec[:, :, None, None]
     rpi = v4 * pg.aj_oij
     rpj = v4 * pg.ai_oij
+
     # Origin displacement P - C: ket-centered (P - R_k) or common-origin (P - O)
     rpc = (
         None
@@ -199,8 +201,10 @@ def _contract_group_blocks(
     sph = (prods * sij).sum((-2, -1)).permute(3, 0, 1, 2)
     if grp.itrafo is not None:
         sph = grp.itrafo.to(dtype=dt) @ sph
+
     if grp.jtrafo_t is not None:
         sph = sph @ grp.jtrafo_t.to(dtype=dt)
+
     return sph
 
 
@@ -253,6 +257,7 @@ def _evaluate_grouped_moments(
         blocks = _contract_group_blocks(
             vec, grp, pg, kernel, emax, comp_axes, pos_a=pos_a
         )
+
         # same-shell blocks are complete: halve them for the symmetrization
         blocks = blocks * grp.weight.to(dtype=dt)
         all_idx.append(grp.idx_flat)
@@ -271,6 +276,7 @@ def _evaluate_grouped_moments(
     # expand the unique components back to the requested order
     if nuniq == len(components):
         return raw
+
     return raw[[unique.index(comp) for comp in components]]
 
 

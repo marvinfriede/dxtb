@@ -92,6 +92,7 @@ def _fill(index: Tensor, repeat: Tensor) -> Tensor:
 
     for idx, offset, count in zip(torch.arange(index.shape[-1]), index, repeat):
         index_map[offset : offset + count] = idx
+
     return index_map
 
 
@@ -99,7 +100,6 @@ def _expand(index: Tensor, repeat: Tensor) -> Tensor:
     """
     Expand an index map using index offsets and number of repeats
     """
-
     return torch.tensor(
         [
             idx
@@ -209,15 +209,19 @@ class IndexHelper(Node):
                     f"IndexHelper.{name} must be a torch.Tensor, "
                     f"got {type(tensor).__name__}."
                 )
+
             if tensor.dtype not in _ALLOWED_INT_DTYPES:
                 raise ValueError(
                     f"IndexHelper.{name} must have an integer dtype in "
                     f"{_ALLOWED_INT_DTYPES}, got {tensor.dtype}."
                 )
+
             if tensor.dtype != expected_dtype:
                 raise ValueError("All tensors must have same dtype")
+
             if tensor.device != expected_device:
                 raise ValueError("All tensors must be on the same device")
+
             if tensor.ndim < 1:
                 raise ValueError(
                     f"IndexHelper.{name} must be at least 1D, "
@@ -229,6 +233,7 @@ class IndexHelper(Node):
                 "IndexHelper.unique_angular and ushells_to_unique must "
                 "have the same shape."
             )
+
         if (
             self.atom_to_unique.shape != self.shells_per_atom.shape
             or self.atom_to_unique.shape != self.shell_index.shape
@@ -237,6 +242,7 @@ class IndexHelper(Node):
                 "IndexHelper atom-level tensors (atom_to_unique, "
                 "shells_per_atom, shell_index) must have the same shape."
             )
+
         if (
             self.angular.shape != self.shells_to_ushell.shape
             or self.angular.shape != self.shells_to_atom.shape
@@ -271,6 +277,7 @@ class IndexHelper(Node):
                         f"IndexHelper.{name} must be 1D for batched mode, "
                         f"got shape {tuple(tensor.shape)}."
                     )
+
             batch_size = self.atom_to_unique.shape[0]
             for name in (
                 "angular",
@@ -493,6 +500,7 @@ class IndexHelper(Node):
         raw = unwrap_functorch_tensor(tensor, allow_vmap=False)
         if raw is None or raw.ndim != 1:
             return None
+
         return raw
 
     @staticmethod
@@ -506,21 +514,25 @@ class IndexHelper(Node):
         """Return plain 1D unpadded ``int64`` index map when ``batch_mode == 0``."""
         if self.batch_mode != 0:
             return None
+
         if key == "orb_to_sh":
             raw = self._plain_1d_idx(self.orbitals_to_shell)
             if raw is None:
                 return None
+
             ver: tuple[tuple[int, int], ...] = (self._idx_ver(raw),)
         elif key == "sh_to_at":
             raw = self._plain_1d_idx(self.shells_to_atom)
             if raw is None:
                 return None
+
             ver = (self._idx_ver(raw),)
         elif key == "orb_to_at":
             raw_os = self._plain_1d_idx(self.orbitals_to_shell)
             raw_sa = self._plain_1d_idx(self.shells_to_atom)
             if raw_os is None or raw_sa is None:
                 return None
+
             ver = (self._idx_ver(raw_os), self._idx_ver(raw_sa))
             raw = None
         else:
@@ -569,7 +581,9 @@ class IndexHelper(Node):
             if fast_maps is None:
                 fast_maps = {}
                 cache["_fast_maps"] = fast_maps
+
             fast_maps[key] = (ver, val)
+
         return val
 
     @staticmethod
@@ -582,6 +596,7 @@ class IndexHelper(Node):
         """Fast 1-hop ``index_select`` spread for unpadded 1D index maps."""
         if idx is None:
             return None
+
         if extra:
             if (
                 isinstance(dim, int)
@@ -590,15 +605,20 @@ class IndexHelper(Node):
                 and -dim <= x.ndim
             ):
                 return x.index_select(dim, idx)
+
             return None
+
         if isinstance(dim, int):
             if x.ndim == 1 and dim in (-1, 0):
                 return x.index_select(dim, idx)
+
             return None
+
         if len(dim) == 2 and x.ndim in (2, 3):
             d0, d1 = dim
             if -x.ndim <= d0 < x.ndim and -x.ndim <= d1 < x.ndim:
                 return x.index_select(d1, idx).index_select(d0, idx)
+
         return None
 
     @staticmethod
@@ -612,6 +632,7 @@ class IndexHelper(Node):
         """Fast out-of-place ``index_add`` reduction for unpadded 1D index maps."""
         if idx is None:
             return None
+
         n_in = idx.shape[0]
         if extra:
             if (
@@ -624,11 +645,15 @@ class IndexHelper(Node):
                 s = list(x.shape)
                 s[dim] = out_size
                 return x.new_zeros(s).index_add(dim, idx, x)
+
             return None
+
         if isinstance(dim, int):
             if x.ndim == 1 and dim in (-1, 0) and x.shape[dim] == n_in:
                 return x.new_zeros((out_size,)).index_add(0, idx, x)
+
             return None
+
         if len(dim) == 2 and x.ndim in (2, 3):
             d0, d1 = dim
             if (
@@ -643,6 +668,7 @@ class IndexHelper(Node):
                 s2 = list(y.shape)
                 s2[d0] = out_size
                 return y.new_zeros(s2).index_add(d0, idx, y)
+
         return None
 
     def reduce_orbital_to_shell(
@@ -683,6 +709,7 @@ class IndexHelper(Node):
             )
             if fast is not None:
                 return fast
+
         output_size = (
             (shell_count, shell_count)
             if isinstance(dim, tuple)
@@ -735,6 +762,7 @@ class IndexHelper(Node):
             )
             if fast is not None:
                 return fast
+
         output_size = (
             (atom_count, atom_count) if isinstance(dim, tuple) else atom_count
         )
@@ -810,6 +838,7 @@ class IndexHelper(Node):
         fast = self._fast_spread(x, dim, self._fast_idx_1d("sh_to_at"), extra)
         if fast is not None:
             return fast
+
         return wrap_gather(x, dim, self.shells_to_atom, extra=extra)
 
     def spread_shell_to_orbital(
@@ -839,6 +868,7 @@ class IndexHelper(Node):
         fast = self._fast_spread(x, dim, self._fast_idx_1d("orb_to_sh"), extra)
         if fast is not None:
             return fast
+
         return wrap_gather(x, dim, self.orbitals_to_shell, extra=extra)
 
     def spread_shell_to_orbital_cart(
@@ -894,6 +924,7 @@ class IndexHelper(Node):
         fast = self._fast_spread(x, dim, self._fast_idx_1d("orb_to_at"), extra)
         if fast is not None:
             return fast
+
         return self.spread_shell_to_orbital(
             self.spread_atom_to_shell(x, dim=dim, extra=extra),
             dim=dim,
@@ -921,7 +952,6 @@ class IndexHelper(Node):
         Tensor
             Orbital-resolved tensor.
         """
-
         return self.spread_shell_to_orbital_cart(
             self.spread_atom_to_shell(x, dim=dim, extra=extra),
             dim=dim,
@@ -949,7 +979,6 @@ class IndexHelper(Node):
         Tensor
             Atom-resolved tensor.
         """
-
         return wrap_gather(x, dim, self.atom_to_unique, extra=extra)
 
     def spread_uspecies_to_shell(
@@ -973,7 +1002,6 @@ class IndexHelper(Node):
         Tensor
             Shell-resolved tensor.
         """
-
         return self.spread_atom_to_shell(
             self.spread_uspecies_to_atom(x, dim=dim, extra=extra),
             dim=dim,
@@ -1001,7 +1029,6 @@ class IndexHelper(Node):
         Tensor
             Orbital-resolved tensor.
         """
-
         return self.spread_atom_to_orbital(
             self.spread_uspecies_to_atom(x, dim=dim, extra=extra),
             dim=dim,
@@ -1029,7 +1056,6 @@ class IndexHelper(Node):
         Tensor
             Orbital-resolved tensor.
         """
-
         return self.spread_atom_to_orbital_cart(
             self.spread_uspecies_to_atom(x, dim=dim, extra=extra),
             dim=dim,
@@ -1057,7 +1083,6 @@ class IndexHelper(Node):
         Tensor
             Shell-resolved tensor.
         """
-
         return wrap_gather(x, dim, self.shells_to_ushell, extra=extra)
 
     def spread_ushell_to_orbital(
@@ -1081,7 +1106,6 @@ class IndexHelper(Node):
         Tensor
             Orbital-resolved tensor.
         """
-
         return self.spread_shell_to_orbital(
             self.spread_ushell_to_shell(x, dim=dim, extra=extra),
             dim=dim,
@@ -1137,7 +1161,6 @@ class IndexHelper(Node):
         Tensor
             Atom indices for each orbital.
         """
-
         try:
             # batch mode
             pad = torch.nn.utils.rnn.pad_sequence(

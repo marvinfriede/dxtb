@@ -114,6 +114,7 @@ def test_one_center_closed_form() -> None:
             ref = 0.0
             if n % 2 == 0:
                 ref = math.prod(range(n - 1, 0, -2)) / (2.0 * p) ** (n / 2)
+
             torch.testing.assert_close(
                 table[i, j].item(), ref, atol=1e-14, rtol=0.0
             )
@@ -192,6 +193,7 @@ def test_gradcheck(algorithm: str) -> None:
 
     for func, args in ((overlap, inputs[:5]), (quadrupole, (*inputs, origin))):
         assert torch.autograd.gradcheck(func, args, atol=1e-6)
+
         # the full second-order check takes about 10 s per kernel
         assert torch.autograd.gradgradcheck(
             func, args, atol=1e-5, fast_mode=True

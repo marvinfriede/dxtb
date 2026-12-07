@@ -184,6 +184,7 @@ def test_dynamic_damping_is_lane_local_under_vmap() -> None:
         torch.testing.assert_close(
             mapped_value, torch.stack([value[index] for value in looped])
         )
+
     assert torch.equal(
         mapped[-2],
         torch.tensor([0.2, 0.8, 0.8], dtype=torch.float64),
@@ -232,6 +233,7 @@ def test_anderson_dynamic_damping_is_lane_local_under_vmap() -> None:
         torch.testing.assert_close(
             mapped_value, torch.stack([value[index] for value in looped])
         )
+
     assert torch.equal(
         mapped[-2],
         torch.tensor([0.2, 0.8, 0.8], dtype=torch.float64),
@@ -289,6 +291,7 @@ def test_anderson_warmup_keeps_damp_init_after_dynamic_switch() -> None:
         return _map_result(matrix @ value + offset)
 
     outcome = solve_common(initial, settings, map_fn)
+
     # Two raw transition residuals are below 0.1 and switch ordinary damp.
     torch.testing.assert_close(
         outcome.damping_state.value, torch.tensor(0.8, dtype=torch.float64)

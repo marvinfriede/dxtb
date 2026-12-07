@@ -90,6 +90,7 @@ def single(
     )
     if int_driver is not None:
         options["int_driver"] = int_driver
+
     calc = Calculator(numbers, par, opts=options, **dd)
 
     result = calc.singlepoint(positions, charge)
@@ -195,6 +196,7 @@ def batch(
     )
     if int_driver is not None:
         options["int_driver"] = int_driver
+
     calc = Calculator(numbers, par, opts=options, **dd)
 
     result = calc.singlepoint(positions, charge)

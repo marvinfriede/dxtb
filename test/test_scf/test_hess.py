@@ -113,7 +113,6 @@ def _numhess(
     calc: Calculator, numbers: Tensor, positions: Tensor, charge: Tensor
 ) -> Tensor:
     """Calculate numerical Hessian for reference."""
-
     hess = torch.zeros(
         *(*positions.shape, *positions.shape),
         **{"device": positions.device, "dtype": positions.dtype},

@@ -60,10 +60,13 @@ __all__ = ["BaseCalculator"]
 def _as_comp_list(val: Any, cls: type, name: str) -> list[Any]:
     if val is None:
         return []
+
     if isinstance(val, cls):
         return [val]
+
     if isinstance(val, (list, tuple)):
         return list(val)
+
     raise TypeError(
         f"Expected '{name}' to be None, {cls.__name__}, or list/tuple, "
         f"got '{type(val).__name__}'."
@@ -85,6 +88,7 @@ def _normalize_components(
             raise TypeError(
                 f"Expected 'extra' to be None, Component, or list/tuple, got '{type(extra).__name__}'."
             )
+
         for item in items:
             if isinstance(item, Classical):
                 cls_list.append(item)
@@ -94,6 +98,7 @@ def _normalize_components(
                 raise TypeError(
                     f"All 'extra' entries must inherit from Classical or Interaction, got '{type(item).__name__}'."
                 )
+
     return tuple(cls_list), tuple(int_list)
 
 
@@ -182,6 +187,7 @@ class BaseCalculator(GetPropertiesMixin):
 
         if not timer.enabled and enable_timer:
             timer.enable()
+
         timer.start("Calculator", parent_uid="Setup")
 
         opts = {} if opts is None else opts
@@ -193,6 +199,7 @@ class BaseCalculator(GetPropertiesMixin):
         OutputHandler.write_stdout("Setup Calculator", v=4)
         if not isinstance(numbers, Tensor):
             raise TypeError("Atomic numbers must be a torch.Tensor.")
+
         allowed = (torch.int16, torch.int32, torch.int64)
         if numbers.dtype not in allowed:
             raise DtypeError(
@@ -207,6 +214,7 @@ class BaseCalculator(GetPropertiesMixin):
         with init_ctx:
             if numbers.is_inference():
                 numbers = numbers.clone()
+
             dev = numbers.device if device is None else normalize_device(device)
             par_mod = as_param_module(par, device=dev, dtype=dtype)
             dd: DD = {"device": dev, "dtype": dtype or par_mod.dtype}
@@ -218,6 +226,7 @@ class BaseCalculator(GetPropertiesMixin):
                     and par_mod.meta.name is not None
                 ):
                     opts["method"] = par_mod.meta.name.casefold()
+
                 opts = Config.create(**opts)
 
             cls_tuple, int_tuple = _normalize_components(
@@ -274,6 +283,7 @@ class BaseCalculator(GetPropertiesMixin):
             raise AttributeError(
                 "Heterogeneous batched Calculator holds per-structure 1D Systems in `calc.systems`."
             )
+
         return self._runner.systems[0]
 
     @property
@@ -295,9 +305,11 @@ class BaseCalculator(GetPropertiesMixin):
         """Return ``self._runner`` or rebuild when ``model`` / ``par`` changes."""
         if torch.is_grad_enabled() and self.model.par.has_grad_parameters():
             return self._runner.rebuild(self.model, self.dd)
+
         if self._param_sig() != self._runner_sig:
             self._runner = self._runner.rebuild(self.model, self.dd)
             self._runner_sig = self._param_sig()
+
         return self._runner
 
     @abstractmethod
@@ -371,8 +383,10 @@ class BaseCalculator(GetPropertiesMixin):
             raise PropertyNotImplementedError(
                 f"Property '{name}' not implemented. Use one of: {self.implemented_properties}."
             )
+
         if allow_calculation is False:
             return None
+
         values = self.calculate(
             [name], positions, chrg=chrg, spin=spin, **kwargs
         )
@@ -380,6 +394,7 @@ class BaseCalculator(GetPropertiesMixin):
             raise PropertyNotImplementedError(
                 f"Property '{name}' was not returned by the Calculator."
             )
+
         res = values[name]
         return res.clone() if return_clone and isinstance(res, Tensor) else res
 
@@ -387,10 +402,12 @@ class BaseCalculator(GetPropertiesMixin):
         """Convert the calculator and its systems in place to ``dtype``."""
         if self.dtype == dtype:
             return self
+
         if dtype not in self.allowed_dtypes:
             raise DtypeError(
                 f"Only '{self.allowed_dtypes}' allowed (got '{dtype}')."
             )
+
         if self.device.type == "meta":
             runner = self._runner.to(dtype=dtype)
             sig = self._runner_sig
@@ -399,6 +416,7 @@ class BaseCalculator(GetPropertiesMixin):
                 self.model, {"device": self.device, "dtype": dtype}
             )
             sig = self._param_sig()
+
         self._runner = runner
         self._runner_sig = sig
         return self
@@ -411,10 +429,12 @@ class BaseCalculator(GetPropertiesMixin):
         """Return a converted copy of the calculator on ``device`` / ``dtype``."""
         if device is None and dtype is None:
             return self
+
         dev = self.device if device is None else normalize_device(device)
         dt = self.dtype if dtype is None else dtype
         if dev == self.device and dt == self.dtype:
             return self
+
         if dt not in self.allowed_dtypes:
             raise DtypeError(
                 f"Only '{self.allowed_dtypes}' allowed (got '{dt}')."
@@ -442,10 +462,13 @@ class BaseCalculator(GetPropertiesMixin):
         ints: list[str] = []
         if self.opts.ints.level >= labels.INTLEVEL_OVERLAP:
             ints.extend(["hcore", "overlap"])
+
         if self.opts.ints.level >= labels.INTLEVEL_DIPOLE:
             ints.append("dipole")
+
         if self.opts.ints.level >= labels.INTLEVEL_QUADRUPOLE:
             ints.append("quadrupole")
+
         return (
             f"{self.__class__.__name__}(\n"
             f"  Number of Atoms: {self.numbers.shape[-1]}\n"

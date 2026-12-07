@@ -125,6 +125,7 @@ def default_damping(param: DampingParam, *, model: str = "d3") -> Damping:
         )
     else:
         three_body = s9 is not None and s9 != 0.0
+
     m = model.lower().strip()
     return damping_from_name(
         param.damping or get_model_metadata(m).default_damping_2b,
@@ -215,6 +216,7 @@ def _eval_dispersion3(
     else:
         cut = cutoff
         width = 0.0
+
     if isinstance(pairs, (NeighborList, Triangles)):
         return dispersion_atm_sparse(
             structure,
@@ -350,13 +352,16 @@ class DispersionModel(Node):
         """
         if cn is not None:
             return None
+
         if isinstance(pairs, DensePairs):
             pairs = pairs.fill(structure, self.cutoff, three_body=False)
+
         cn_pairs = pairs.cn if pairs is not None else None
         if cn_pairs is None and structure.lattice is not None:
             cn_pairs = SparsePairs.build(
                 structure, self.cutoff, three_body=False
             ).cn
+
         return cn_pairs
 
     def _prepare(
@@ -370,7 +375,9 @@ class DispersionModel(Node):
         if damping is None:
             if param.damping is not None:
                 validate_model_damping(self._model_id, param.damping)
+
             damping = default_damping(param, model=self._model_id.name.lower())
+
         three_body = damping.three is not None
 
         if pairs is None:
@@ -387,6 +394,7 @@ class DispersionModel(Node):
                     self.cutoff,
                     three_body=three_body,
                 )
+
         if isinstance(pairs, DensePairs):
             pairs = pairs.fill(structure, self.cutoff, three_body=three_body)
 
@@ -399,4 +407,5 @@ class DispersionModel(Node):
                 "The damping has a three-body term, but 'pairs' were "
                 "built without it ('three_body=False')."
             )
+
         return param, damping, pairs

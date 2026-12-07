@@ -112,6 +112,7 @@ def _assert_result_tree_matches(mapped, serial: list[object]) -> None:
         assert mapped_leaf.dtype == values[0].dtype
         assert mapped_leaf.device == values[0].device
         torch.testing.assert_close(mapped_leaf, torch.stack(values))
+
     assert tuple(label for label, _ in mapped.classical) == tuple(
         label for label, _ in serial[0].classical
     )
@@ -171,6 +172,7 @@ def test_gfn2_public_forward_and_mapped_derivatives(
                     atol=1.0e-12,
                     rtol=0.0,
                 )
+
     assert atomic_numbers.tolist() == list(numbers)
 
 

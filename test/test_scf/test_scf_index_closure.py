@@ -523,6 +523,7 @@ def _standalone_h2o_bundle(method_label: int, dtype: torch.dtype) -> tuple[
         ovlp = build_overlap(pt_setup, pos)
         hcore = h0.hcore(pos, ovlp, charge=chrg0)
         mats = IntegralMatrices(hcore=hcore, overlap=ovlp)
+
     if method_label == labels.GFN0_XTB:
         entries: tuple[InteractionEntry, ...] = ()
         cfg = ConfigSCF(method=labels.GFN0_XTB)
@@ -534,6 +535,7 @@ def _standalone_h2o_bundle(method_label: int, dtype: torch.dtype) -> tuple[
         cfg = ConfigSCF.create(
             method=method_label, differentiation="unrolled", maxiter=40
         )
+
     cfg = replace(cfg, fermi=replace(cfg.fermi, etemp=300.0))
     return nums, pos, entries, ihelp, cfg, mats, refocc
 
@@ -596,6 +598,7 @@ def test_standalone_solve_charge_spin_dtypes_and_autograd() -> None:
                 chrg = torch.tensor([0], dtype=chrg_dt)
                 if chrg.is_floating_point():
                     chrg = chrg.clone().requires_grad_(True)
+
                 spin = torch.tensor([0], dtype=spin_dt)
                 out = solve(
                     nums,
@@ -619,6 +622,7 @@ def test_standalone_solve_charge_spin_dtypes_and_autograd() -> None:
                         energy.sum(), pos_g, retain_graph=chrg.requires_grad
                     )[0]
                     assert torch.isfinite(g_pos).all()
+
                 if chrg.requires_grad:
                     g_c = torch.autograd.grad(energy.sum(), chrg)[0]
                     assert g_c.dtype is chrg_dt
@@ -753,6 +757,7 @@ def test_standalone_charge_spin_shapes_and_transforms() -> None:
             bmats0,
             brefocc_0,
         )
+
     with pytest.raises(ValueError, match="incompatible"):
         get_refocc(
             brefocc_0,

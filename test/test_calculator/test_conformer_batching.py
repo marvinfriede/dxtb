@@ -52,6 +52,7 @@ def _h2o_conformers(
         p[1, 0] += 0.04 * (k - 1)
         p[2, 2] -= 0.03 * k
         out.append(p)
+
     return torch.stack(out, dim=0)
 
 
@@ -173,6 +174,7 @@ def test_crest_external_vmap_gradients_positions_and_param_module() -> None:
         gp, gpar = torch.autograd.grad(eb, (pb, p_param))
         ref_g_pos.append(gp)
         ref_g_par = ref_g_par + gpar
+
     torch.testing.assert_close(g_pos, torch.stack(ref_g_pos, dim=0), **TOL)
     torch.testing.assert_close(g_par, ref_g_par, **TOL)
 
@@ -214,6 +216,7 @@ def test_batch_mode2_compat_parity_and_validation() -> None:
             batch_mode=2,
             dtype=DTYPE,
         )
+
     with pytest.raises(ValueError, match="positions shape"):
         calc_bm2.singlepoint(_h2o_conformers(3))
 

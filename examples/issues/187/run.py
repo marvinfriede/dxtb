@@ -58,6 +58,7 @@ def main() -> int:
         (gradient,) = torch.autograd.grad(energy, minpos)
         with torch.no_grad():
             minpos -= 1e-2 * gradient
+
         minpos.requires_grad_(True)
         if iteration % 20 == 0:
             print(f"step {iteration:3d}: E = {energy.item():.8f} Eh")

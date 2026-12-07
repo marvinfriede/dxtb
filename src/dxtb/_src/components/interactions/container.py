@@ -58,8 +58,10 @@ def _add_optional(a: Tensor | None, b: Tensor | None) -> Tensor | None:
     """Add two optional tensors out of place."""
     if a is None:
         return b
+
     if b is None:
         return a
+
     return a + b
 
 
@@ -82,8 +84,10 @@ class MultipoleLayout:
         n = self.nao
         if self.has_dipole:
             n += 3 * self.nat
+
         if self.has_quadrupole:
             n += 6 * self.nat
+
         return n
 
     def pack_tensors(
@@ -100,13 +104,16 @@ class MultipoleLayout:
             raise ValueError(
                 f"Monopole shape {tuple(mono.shape)} incompatible with nao={self.nao}."
             )
+
         if not self.has_dipole and not self.has_quadrupole:
             if dipole is not None:
                 raise ValueError("Unexpected dipole component for this layout.")
+
             if quadrupole is not None:
                 raise ValueError(
                     "Unexpected quadrupole component for this layout."
                 )
+
             return mono
 
         lead = mono.shape[:-1]
@@ -118,12 +125,14 @@ class MultipoleLayout:
                     raise ValueError(
                         "Dipole component is required by this layout."
                     )
+
                 parts.append(mono.new_zeros((*lead, 3 * self.nat)))
             else:
                 if dipole.shape != (*lead, self.nat, 3):
                     raise ValueError(
                         f"Dipole shape {tuple(dipole.shape)} != {(*lead, self.nat, 3)}."
                     )
+
                 parts.append(dipole.reshape(*lead, 3 * self.nat))
         elif dipole is not None:
             raise ValueError("Unexpected dipole component for this layout.")
@@ -134,12 +143,14 @@ class MultipoleLayout:
                     raise ValueError(
                         "Quadrupole component is required by this layout."
                     )
+
                 parts.append(mono.new_zeros((*lead, 6 * self.nat)))
             else:
                 if quadrupole.shape != (*lead, self.nat, 6):
                     raise ValueError(
                         f"Quadrupole shape {tuple(quadrupole.shape)} != {(*lead, self.nat, 6)}."
                     )
+
                 q = (
                     quadrupole
                     if mul_quad is None
@@ -163,6 +174,7 @@ class MultipoleLayout:
                 f"Packed multipole shape {tuple(vec.shape)} does not match "
                 f"layout size {self.size}."
             )
+
         if not self.has_dipole and not self.has_quadrupole:
             return vec, None, None
 
@@ -204,6 +216,7 @@ class _MultipoleContainer(Node):
             raise ValueError(
                 f"{type(self).__name__} requires a monopole component."
             )
+
         has_dip = self.dipole is not None
         has_quad = self.quadrupole is not None
         if has_dip:
@@ -212,6 +225,7 @@ class _MultipoleContainer(Node):
         elif has_quad:
             assert self.quadrupole is not None
             nat = int(self.quadrupole.shape[-2])
+
         return MultipoleLayout(
             nao=int(self.mono.shape[-1]),
             nat=nat,
@@ -231,6 +245,7 @@ class _MultipoleContainer(Node):
             raise ValueError(
                 f"{type(self).__name__} requires a monopole component to pack."
             )
+
         return layout.pack_tensors(
             self.mono,
             self.dipole,
@@ -259,6 +274,7 @@ class _MultipoleContainer(Node):
             raise TypeError(
                 f"Cannot add {type(self).__name__} and {type(other).__name__}."
             )
+
         return type(self)(
             mono=_add_optional(self.mono, other.mono),
             dipole=_add_optional(self.dipole, other.dipole),

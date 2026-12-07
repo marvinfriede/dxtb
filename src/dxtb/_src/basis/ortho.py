@@ -105,5 +105,4 @@ def orthogonalize(
     # Normalization of new basis function might be off, calculate self overlap
     selfoverlap = gaussian_integral(alpha_new, alpha_new, coeff_new, coeff_new)
     coeff_new = coeff_new / torch.sqrt(selfoverlap)
-
     return alpha_new, coeff_new

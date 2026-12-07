@@ -87,6 +87,7 @@ def _run_simple_solver(
     }
     if extra_options is not None:
         options.update(extra_options)
+
     functional = _prepare_case(GFN1_XTB, scf_options=options)
     actual = _solve_charge(
         functional.x,
@@ -97,6 +98,7 @@ def _run_simple_solver(
     )
     if functional.inputs.fermi_settings is None:
         assert torch.count_nonzero(actual.fenergy) == 0
+
     return SimpleNamespace(functional=functional, actual=actual)
 
 
@@ -208,6 +210,7 @@ def test_solver_settings_tolerance_resolution_and_validation(
     )
     with pytest.raises(ValueError, match="maxiter >= 0"):
         setup_solver_settings(replace(config, maxiter=-1), torch.float64)
+
     with pytest.raises(ValueError, match="maxiter >= 0"):
         SCFSolverSettings(-1, True, 0.4, 1.0e-6, 1.0e-6)
 

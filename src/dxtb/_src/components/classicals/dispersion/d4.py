@@ -162,10 +162,13 @@ def _is_active_coeff(value: Tensor | float | int | None) -> bool:
     """
     if value is None:
         return False
+
     if isinstance(value, Tensor):
         if value.requires_grad or is_functorch_tensor(value):
             return True
+
         return bool((value != 0.0).any())
+
     return value != 0.0
 
 
@@ -298,6 +301,7 @@ class DispersionD4(Dispersion):
             raise TypeError(
                 f"Cache in {self.label} is not of type 'DispersionD4Setup'."
             )
+
         charge = kwargs.pop("charge", self.charge)
         if kwargs:
             unknown = ", ".join(sorted(kwargs))
@@ -306,4 +310,5 @@ class DispersionD4(Dispersion):
         # FIXME: Charge should be REQUIRED for D4!
         if charge is None:
             charge = positions.new_tensor(0.0)
+
         return dispersion_d4_energy(cache, positions, charge, q=q)

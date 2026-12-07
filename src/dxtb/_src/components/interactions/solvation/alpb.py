@@ -108,10 +108,8 @@ def p16_kernel(r1: Tensor, ab: Tensor) -> Tensor:
     Tensor
         Interaction kernel between all atom pairs
     """
-
     ab = torch.sqrt(ab)
     arg = torch.pow(ab / (ab + r1 * 1.028 / 16), 16)
-
     return 1.0 / (r1 + ab * arg)
 
 
@@ -131,10 +129,8 @@ def still_kernel(r1: Tensor, ab: Tensor) -> Tensor:
     Tensor
         Interaction kernel between all atom pairs
     """
-
     r2 = torch.pow(r1, 2)
     arg = torch.exp(-0.25 * r2 / ab)
-
     return 1.0 / torch.sqrt(r2 + ab * arg)
 
 
@@ -158,7 +154,6 @@ def get_adet(positions: Tensor, rad: Tensor) -> Tensor:
     Tensor
         Electrostatic shape function.
     """
-
     # volume-weighted center (padding atoms have zero radius and volume)
     vol = torch.pow(rad, 3)
     center = (positions * vol.unsqueeze(-1)).sum(-2) / vol.sum(-1, keepdim=True)
@@ -181,7 +176,6 @@ def get_adet(positions: Tensor, rad: Tensor) -> Tensor:
         + inertia[..., 0, 2] * inertia[..., 1, 0] * inertia[..., 2, 1]
         - inertia[..., 0, 2] * inertia[..., 1, 1] * inertia[..., 2, 0]
     )
-
     return torch.sqrt(5 * torch.pow(adet, 1 / 3) / (2 * vol.sum(-1)))
 
 
@@ -253,7 +247,6 @@ def setup_generalized_born(
         Setup for the solvation model.
     """
     dd = component.dd
-
     return GeneralizedBornSetup(
         numbers=numbers.clone(),
         kernel=component.kernel,
@@ -300,6 +293,7 @@ def build_generalized_born_cache(
         descreening=setup.descreening,
         obc=setup.obc,
     )
+
     # pairs of real atoms (including the diagonal, i.e., the self-energy);
     # all other pairs get a small dummy value to avoid divisions by zero
     eps = positions.new_tensor(torch.finfo(positions.dtype).eps)
@@ -413,6 +407,7 @@ class GeneralizedBorn(Interaction):
         """
         if numbers is None:
             raise ValueError("Atomic numbers are required for cache.")
+
         if positions is None:
             raise ValueError("Atomic positions are required for cache.")
 
@@ -468,6 +463,7 @@ class GeneralizedBorn(Interaction):
             raise ValueError(
                 "Positions are required for the GeneralizedBorn cache."
             )
+
         return build_generalized_born_cache(setup, positions)
 
     @override

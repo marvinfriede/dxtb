@@ -108,18 +108,22 @@ def get_born_radii(
 
     if rvdw is None:
         rvdw = VDW_D3(**dd)[numbers]
+
     if obc is None:
         obc = torch.tensor([1.0, 0.8, 4.85], **dd)
+
     if numbers.shape != rvdw.shape:
         raise ValueError(
             f"Shape of covalent radii ({rvdw.shape}) is not consistent with "
             f"atomic numbers ({numbers.shape})."
         )
+
     if numbers.shape != positions.shape[:-1]:
         raise ValueError(
             f"Shape of positions ({positions.shape[:-1]}) is not consistent "
             f"with atomic numbers ({numbers.shape})."
         )
+
     if isinstance(descreening, Tensor):
         if numbers.shape != descreening.shape:
             raise ValueError(
@@ -234,5 +238,4 @@ def compute_psi(
         torch.where(mask_ovlp * mask_ovlp_contr, ovlp, non_ovlp),
         zero,
     )
-
     return torch.sum(psi, dim=-2)

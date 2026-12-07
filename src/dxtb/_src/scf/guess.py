@@ -118,4 +118,5 @@ def spread_charges_atomic_to_orbital(
                         "Total charge changed during spreading from atomic to "
                         f"orbital charges ({ro} -> {rn})."
                     )
+
     return orb_charges

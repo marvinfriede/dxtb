@@ -102,6 +102,7 @@ def _correction_density(
         else:
             shift = shift + delta
             density = _matrix_fermi(matrix, shift, kt, active)
+
     return density
 
 
@@ -137,6 +138,7 @@ def _load_physical_input(path: Path) -> dict[str, Any]:
     missing = required.difference(value)
     if missing:
         raise ValueError(f"Capture is missing fields: {sorted(missing)}")
+
     return value
 
 
@@ -157,6 +159,7 @@ def _timed(function: Callable[[], torch.Tensor], repeats: int) -> list[float]:
         started = time.perf_counter()
         function()
         values.append(time.perf_counter() - started)
+
     return values
 
 
@@ -259,6 +262,7 @@ def _measure_case(
                 started = time.perf_counter()
                 _directional_derivative(scalar, matrix, direction, order)
                 higher_order_seconds[str(order)] = time.perf_counter() - started
+
         timing = {
             metric: _timed(function, repeats)
             for metric, function in functions.items()
@@ -310,6 +314,7 @@ def _measure_case(
                 rtol=2.0e-8,
                 msg=f"{values['system_id']} {record['method']} derivative {order}",
             )
+
     return records
 
 
@@ -322,16 +327,19 @@ def _configure() -> dict[str, Any]:
     }
     if mismatches:
         raise RuntimeError(f"Thread environment mismatch: {mismatches}")
+
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     if torch.get_num_threads() != 1 or torch.get_num_interop_threads() != 1:
         raise RuntimeError("Expected single-thread PyTorch settings")
+
     expected_source = (ROOT / "src/dxtb/__init__.py").resolve()
     actual_source = Path(dxtb.__file__).resolve()
     if actual_source != expected_source:
         raise RuntimeError(
             f"Imported {actual_source}; expected {expected_source}"
         )
+
     return {
         "python": platform.python_version(),
         "torch": torch.__version__,

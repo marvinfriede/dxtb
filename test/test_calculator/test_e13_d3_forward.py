@@ -40,6 +40,7 @@ def _system(
     params = ParamModule(GFN1_XTB, dtype=torch.float64)
     if differentiable_s9:
         params.set_differentiable("dispersion.d3.s9")
+
     config = Config.create(
         method=labels.GFN1_XTB,
         int_driver=labels.INTDRIVER_PYTORCH,
@@ -61,11 +62,13 @@ def _positions(numbers: tuple[int, ...]) -> torch.Tensor:
         return torch.tensor(
             [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], dtype=torch.float64
         )
+
     if numbers == (8, 1, 1):
         return torch.tensor(
             [[0.0, 0.0, -0.72], [-1.43, 0.0, 0.36], [1.43, 0.0, 0.36]],
             dtype=torch.float64,
         )
+
     return torch.tensor(
         [
             [0.0, 0.0, 0.0],
@@ -175,6 +178,7 @@ def test_mapped_public_d3_parameter_gradient_matches_serial(name: str) -> None:
     if name != "s9":
         model.par.set_differentiable(f"dispersion.d3.{name}")
         system = model.setup(torch.tensor([8, 1, 1], dtype=torch.int64))
+
     parameter = model.par.get(f"dispersion.d3.{name}", unwrapped=False).param
     assert parameter is not None and parameter.requires_grad
     positions = torch.stack(

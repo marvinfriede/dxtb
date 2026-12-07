@@ -46,6 +46,7 @@ def _solve_coupled_root(
         x = torch.zeros_like(bias)
         for _ in range(120):
             x = _coupled_map(x, weight, bias)
+
     return x
 
 
@@ -139,6 +140,7 @@ def _attached_batched_root(
         x = torch.zeros_like(bias)
         for _ in range(120):
             x = _batched_map(x, weight, bias)
+
     return implicit_root(
         x,
         weight,

@@ -153,6 +153,7 @@ def test_reference_load_d3_and_d3s() -> None:
 
     # For Fr-Pu (Z=87..94), D3S uses the original D3 publication references
     assert not torch.allclose(ref_d3.c6[87:95, 87:95], ref_d3s.c6[87:95, 87:95])
+
     # Symmetry of D3S C6 reference table
     assert torch.allclose(
         ref_d3s.c6, ref_d3s.c6.permute(1, 0, 3, 2), atol=1e-14
@@ -518,14 +519,17 @@ def test_batch_and_padding_invariance() -> None:
 
         assert torch.allclose(eb[0, : mol1.numbers.shape[0]], e1, atol=1e-12)
         assert torch.allclose(eb[1, : mol2.numbers.shape[0]], e2, atol=1e-12)
+
         # Padding atoms (Z=0) must have exactly zero energy
         assert torch.all(eb[1, mol2.numbers.shape[0] :] == 0.0)
 
         if batch_pos.grad is not None:
             batch_pos.grad.zero_()
+
         eb.sum().backward()
         assert batch_pos.grad is not None
         assert not torch.isnan(batch_pos.grad).any()
+
         # Padding atoms (Z=0) must have exactly zero gradient
         assert torch.all(batch_pos.grad[1, mol2.numbers.shape[0] :] == 0.0)
 
@@ -760,6 +764,7 @@ def test_dispersion_from_c6_helpers() -> None:
     # Test catalogue damping validation in D3 and D3S
     with pytest.raises(Exception):
         dftd3(mol, dict(param, damping="fermi"))
+
     with pytest.raises(Exception):
         dftd3s(mol, dict(param, damping="z"))
 

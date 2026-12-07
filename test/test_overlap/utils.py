@@ -64,7 +64,9 @@ def calc_overlap(
                 )
             else:
                 pos = positions[i, : nums.shape[-1]]
+
             matrices.append(build_overlap(overlap_setup(nums, par, dd), pos))
+
         s = pack(matrices)
 
     return s

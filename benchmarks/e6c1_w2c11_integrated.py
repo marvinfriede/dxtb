@@ -68,6 +68,7 @@ def current_rss_mb() -> float | None:
                 return float(line.split()[1]) / 1024.0
     except OSError:
         return None
+
     return None
 
 
@@ -75,6 +76,7 @@ def peak_rss_mb() -> float:
     value = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     if sys.platform == "darwin":
         return value / (1024.0 * 1024.0)
+
     return value / 1024.0
 
 
@@ -99,6 +101,7 @@ class RSSMonitor:
         rss = current_rss_mb()
         if rss is not None:
             self.peaks[self.phase] = rss
+
         self.thread.start()
 
     def set_phase(self, phase: str) -> None:
@@ -111,6 +114,7 @@ class RSSMonitor:
         rss = current_rss_mb()
         if rss is not None:
             self.peaks[self.phase] = max(self.peaks.get(self.phase, 0.0), rss)
+
         self.stop.set()
         self.thread.join()
         return dict(self.peaks)
@@ -123,6 +127,7 @@ def _cpu_model() -> str | None:
                 return line.split(":", maxsplit=1)[1].strip()
     except OSError:
         return None
+
     return None
 
 
@@ -137,6 +142,7 @@ def get_environment_metadata() -> dict[str, Any]:
     for source_file in source_files:
         source_hash.update(source_file.name.encode())
         source_hash.update(source_file.read_bytes())
+
     return {
         "source_sha": subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
@@ -191,6 +197,7 @@ def setup_w2_model_and_system(
     for p in model.par.parameters():
         if p.is_floating_point():
             p.requires_grad_(trainable)
+
     system = model.setup(numbers)
     return model, system
 
@@ -198,13 +205,17 @@ def setup_w2_model_and_system(
 def _make_weights(nconformers: int, weights_mode: str) -> torch.Tensor:
     if weights_mode == "unit":
         return torch.ones(nconformers, dtype=DTYPE, device=DEVICE)
+
     if weights_mode == "linspace":
         if nconformers == 1:
             return torch.tensor([1.0], dtype=DTYPE, device=DEVICE)
+
         return torch.linspace(0.5, 1.5, nconformers, dtype=DTYPE, device=DEVICE)
+
     if weights_mode == "mixed-sign-zero":
         pattern = [1.25, -0.75, 0.0, 0.5, -1.0, 0.25, 0.0, 0.8]
         return torch.tensor(pattern[:nconformers], dtype=DTYPE, device=DEVICE)
+
     raise ValueError(f"Unknown weights_mode '{weights_mode}'.")
 
 
@@ -292,6 +303,7 @@ def run_root_profile(fermi_mode: str) -> dict[str, Any]:
     t_val0 = time.perf_counter()
     with torch.no_grad():
         _ = map_mod.scf_map(lane.root_x, lane.inputs)
+
     static_validation_s = time.perf_counter() - t_val0
 
     fock_and_charges_s = (
@@ -305,7 +317,6 @@ def run_root_profile(fermi_mode: str) -> dict[str, Any]:
     root_sha256 = hashlib.sha256(
         lane.root_x.detach().contiguous().cpu().numpy().tobytes()
     ).hexdigest()
-
     return {
         "stage": "root-profile",
         "fermi_mode": fermi_mode,
@@ -396,6 +407,7 @@ def run_serial_reference(
             )
             g_pos_i = grads_i[0][0].detach()
             g_params_i = grads_i[1:]
+
         lane_diff_s = time.perf_counter() - diff_t0
 
         for p_idx, g in enumerate(g_params_i):
@@ -450,7 +462,6 @@ def run_serial_reference(
         g is not None and bool((g == 0.0).all()) for g in param_accum
     )
     disconnected = sum(g is None for g in param_accum)
-
     return {
         "stage": "serial-reference",
         "nconformers": nconformers,
@@ -729,6 +740,7 @@ def run_integrated(
                     param_max_abs = max(param_max_abs, float(d.max().item()))
                     param_diff_sq += float((d * d).sum().item())
                     ref_norm_sq += float((rg * rg).sum().item())
+
             parity_summary["model_param_connected_matches"] = meta_matches
             parity_summary["model_param_grad_max_abs_diff"] = param_max_abs
             parity_summary["model_param_grad_rel_l2_diff"] = (
@@ -874,6 +886,7 @@ def run_legacy_audit(
             fenergies_list.append(fe_i.detach())
             grads_list.append(g_i)
             iters_list.append(int(res_i.iterations.item()))
+
         rss_after_forward = current_rss_mb()
         lane_energy = torch.stack(energies_list)
         lane_fenergy = torch.stack(fenergies_list)

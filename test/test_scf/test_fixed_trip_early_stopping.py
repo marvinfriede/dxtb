@@ -284,6 +284,7 @@ def _build_system(
     }
     if scf_extra is not None:
         opts.update(scf_extra)
+
     config = Config.create(**opts)
     model = Model(par=par, config=config, auto_int_level=False)
     return (
@@ -437,6 +438,7 @@ def test_single_system_transform_derivatives_match_static_schedule(
     with monkeypatch.context() as m:
         m.setattr(solver_mod, "_can_stop_fixed_trip_early", _disable_early_stop)
         static_outputs = evaluate_suite()
+
     assert trips
     assert all(count == maxiter for count in trips)
 
@@ -468,6 +470,7 @@ def test_float32_single_system_early_stopping_matches_static(
     with monkeypatch.context() as m:
         m.setattr(solver_mod, "_can_stop_fixed_trip_early", _disable_early_stop)
         static_grad = torch.func.jacrev(pos_energy)(positions)
+
     assert trips and all(count == maxiter for count in trips)
     torch.testing.assert_close(early_grad, static_grad, atol=0.0, rtol=0.0)
 
@@ -501,6 +504,7 @@ def test_system_forces_stop_early_and_match_static(
     with monkeypatch.context() as m:
         m.setattr(solver_mod, "_can_stop_fixed_trip_early", _disable_early_stop)
         static = system.forces(positions)
+
     assert trips == [maxiter]
 
     torch.testing.assert_close(early, static, atol=0.0, rtol=0.0)
@@ -575,6 +579,7 @@ def test_vmap_and_nested_ad_stop_after_slowest_lane(
             batch_positions
         )
         static_jac_inner = mapped_jacfwd(batch_positions)
+
     assert trips == [maxiter, maxiter, maxiter]
 
     assert torch.equal(early_iters, static_iters)
@@ -656,6 +661,7 @@ def test_functionalize_and_compile_flag_run_static_schedule(
     with monkeypatch.context() as m:
         m.setattr(tensors_mod, "is_compiling", always_compiling)
         compiled_energy = energy_fn(positions)
+
     assert trips == [maxiter]
     torch.testing.assert_close(
         early_energy, compiled_energy, atol=0.0, rtol=0.0
@@ -664,6 +670,7 @@ def test_functionalize_and_compile_flag_run_static_schedule(
     trips.clear()
     with _PassthroughDispatchMode():
         dispatched_energy = energy_fn(positions)
+
     assert trips == [maxiter]
     torch.testing.assert_close(
         early_energy, dispatched_energy, atol=0.0, rtol=0.0

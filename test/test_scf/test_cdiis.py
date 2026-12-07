@@ -99,6 +99,7 @@ def test_cdiis_stores_fresh_mapped_fock_commutator() -> None:
     overlap = problem.inputs.integrals.overlap
     if density.ndim == overlap.ndim + 1:
         density = density.sum(dim=-3)
+
     expected_ao = fresh @ density @ overlap - overlap @ density @ fresh
     inv_chol = problem.inputs.inverse_cholesky
     expected_error = inv_chol.mT @ expected_ao @ inv_chol
@@ -109,6 +110,7 @@ def test_cdiis_stores_fresh_mapped_fock_commutator() -> None:
         expected_error = torch.where(
             mask_2d, expected_error, torch.zeros_like(expected_error)
         )
+
     torch.testing.assert_close(state.fock_history[0], fresh)
     torch.testing.assert_close(state.error_history[0], expected_error)
     torch.testing.assert_close(proposal.x, x + 0.5 * (fresh - x))
@@ -370,6 +372,7 @@ def test_cdiis_near_dependence_threshold_tracks_dtype() -> None:
         )
         assert bool(valid)
         conditions[dtype] = condition
+
     assert conditions[torch.float64] < settings.resolved_condition_limit(
         torch.float64
     )
@@ -471,6 +474,7 @@ def test_cdiis_inactive_transition_freezes_every_state_leaf() -> None:
         assert torch.equal(
             getattr(first.state, field.name), getattr(second.state, field.name)
         )
+
     torch.testing.assert_close(second.x, x)
 
 

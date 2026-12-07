@@ -270,6 +270,7 @@ def resolve_model_id(
         raise _InvalidModelTypeError(
             f"Boolean value '{model}' is not a valid dispersion model identifier."
         )
+
     if isinstance(model, int):
         try:
             model_id = DispersionModelId(model)
@@ -282,27 +283,34 @@ def resolve_model_id(
             raise ValueError(
                 f"Unknown dispersion model ID '{model}'; expected one of: {valid}."
             ) from exc
+
         if model_id == DispersionModelId.D5:
             raise NotImplementedError(D5_NOT_IMPLEMENTED_MESSAGE)
+
         return model_id
+
     if not isinstance(model, str):
         raise _InvalidModelTypeError(
             f"Expected str, int, or DispersionModelId for 'model', got "
             f"'{type(model).__name__}'."
         )
+
     key = model.lower().strip()
     if key.startswith("dft-"):
         key = key[4:]
     elif key.startswith("dft"):
         key = key[3:]
+
     if key == "d5":
         raise NotImplementedError(D5_NOT_IMPLEMENTED_MESSAGE)
+
     meta = DISPERSION_MODELS.get(key)
     if meta is None:
         known = ", ".join(sorted(DISPERSION_MODELS))
         raise ValueError(
             f"Unknown dispersion model '{model}'; expected one of: {known}."
         )
+
     return meta.model_id
 
 
@@ -328,12 +336,14 @@ def resolve_charge_model_id(
         raise _InvalidModelTypeError(
             f"Boolean value '{qmodel}' is not a valid charge model identifier."
         )
+
     qid: ChargeModelId
     if isinstance(qmodel, int):
         try:
             qid = ChargeModelId(qmodel)
         except ValueError as exc:
             raise ValueError(f"Unknown charge model ID '{qmodel}'.") from exc
+
         if qid == ChargeModelId.EEQBC:
             raise NotImplementedError(
                 "Charge model 'eeqbc' is not supported in this release "
@@ -346,6 +356,7 @@ def resolve_charge_model_id(
             raise ValueError(
                 f"Unknown charge model '{qmodel}'; expected one of: {known}."
             )
+
         qid = CHARGE_MODELS[key]
     else:
         raise _InvalidModelTypeError(
@@ -357,12 +368,14 @@ def resolve_charge_model_id(
         raise ValueError(
             f"Dispersion model '{meta.label}' does not use a charge model."
         )
+
     if qid not in meta.allowed_qmodels:
         allowed = ", ".join(q.name.lower() for q in meta.allowed_qmodels)
         raise ValueError(
             f"Charge model '{qid.name.lower()}' is not supported by "
             f"dispersion model '{meta.label}' (allowed: {allowed})."
         )
+
     return qid
 
 
@@ -388,6 +401,7 @@ def validate_model_damping(
                 f"Unknown two-body damping '{type(damping).__name__}' for "
                 f"dispersion model '{meta.label}'."
             )
+
         key = matched
     else:
         from ..damping.select import get_damping_id
@@ -397,6 +411,7 @@ def validate_model_damping(
             key = get_damping_id(key, three_body=False)
         except ValueError:
             pass
+
     if key not in meta.allowed_dampings:
         allowed = ", ".join(meta.allowed_dampings)
         raise ValueError(

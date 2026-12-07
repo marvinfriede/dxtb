@@ -172,6 +172,7 @@ def test_gb_kernel_defaults_and_overrides() -> None:
         }
         if explicit_kernel is not None:
             alpb_cfg["kernel"] = explicit_kernel
+
         raw["solvation"] = {"alpb": alpb_cfg}
         param = Param.model_validate(raw)
         module = ParamModule(param, **dd)

@@ -155,6 +155,7 @@ class ES3(Interaction):
         """
         if numbers is None:
             raise ValueError("Atomic numbers are required for ES3 cache.")
+
         if ihelp is None:
             raise ValueError("IndexHelper is required for ES3 cache.")
 
@@ -419,7 +420,6 @@ def new_es3(
             dim=0,
         )
     )
-
     return ES3(
         hubbard_derivs=hubbard_derivs.to(**dd),
         shell_scale=None if shell_scale is None else shell_scale.to(**dd),

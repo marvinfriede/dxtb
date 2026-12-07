@@ -1250,4 +1250,5 @@ def merge_nested_dicts(
                     for k, v in a[key].items()
                 }
             )
+
     return b

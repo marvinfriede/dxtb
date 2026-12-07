@@ -58,6 +58,7 @@ def _memory() -> dict[str, float | None]:
         current = int(fields[1]) * os.sysconf("SC_PAGE_SIZE") / 1024**2
     except (OSError, ValueError, IndexError):
         current = None
+
     return {"rss_current_mb": current, "rss_peak_mb": peak}
 
 
@@ -147,6 +148,7 @@ def production_instrumentation():
     def timed_fermi_setup(*args: Any, **kwargs: Any):
         with measured("fermi_free_energy_setup"):
             result = fermi_setup(*args, **kwargs)
+
         if DETAILS and ROUTE == "serial":
             emit(
                 "fermi_free_energy_setup_output",
@@ -165,6 +167,7 @@ def production_instrumentation():
                 shift_values=result.shift.detach().tolist(),
                 electron_count_values=result.target.detach().tolist(),
             )
+
         return result
 
     spectral._fermi_free_energy_setup = timed_fermi_setup
@@ -181,6 +184,7 @@ def production_instrumentation():
             )
             totals["calls"] += 1
             totals["duration_s"] += time.perf_counter() - start
+
         if DETAILS and ROUTE == "serial":
             count = result.diagonal(dim1=-2, dim2=-1).sum(-1)
             slope = (result - result @ result).diagonal(dim1=-2, dim2=-1).sum(
@@ -197,6 +201,7 @@ def production_instrumentation():
                 slope_values=slope.detach().tolist(),
                 result=_finite_stats(result),
             )
+
         return result
 
     spectral._matrix_fermi = timed_matrix_fermi
@@ -219,6 +224,7 @@ def production_instrumentation():
             details["symmetry_error"] = float(
                 (matrix - matrix.transpose(-2, -1)).abs().amax()
             )
+
         emit("trace_logcosh_input", "snapshot", **details)
         with measured("trace_logcosh"):
             return trace_logcosh(matrix)
@@ -273,6 +279,7 @@ def production_instrumentation():
     finally:
         for operator, totals in sorted(operator_totals.items()):
             emit(operator, "aggregate", **totals)
+
         for target, name, original in reversed(restorers):
             if target is singlepoint.Result:
                 setattr(target, name, original)
@@ -283,6 +290,7 @@ def production_instrumentation():
 def _tensor_summary(value: torch.Tensor | None) -> dict[str, Any] | None:
     if value is None:
         return None
+
     detached = value.detach()
     return {
         "shape": list(detached.shape),
@@ -342,6 +350,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.no_grad and args.backward:
         parser.error("--backward cannot be combined with --no-grad")
+
     ROUTE = args.route
     BACKWARD_REQUESTED = args.backward
     GRAD_MODE_REQUESTED = "disabled" if args.no_grad else "enabled"
@@ -365,6 +374,7 @@ def main() -> None:
         )
         displacements[0] = 0.0
         positions = reference_positions.unsqueeze(0) + displacements
+
     numbers = numbers.to(dtype=torch.int64, device="cpu")
     positions = positions.to(dtype=DTYPE, device="cpu")
     emit(
@@ -406,6 +416,7 @@ def main() -> None:
 
     with measured("model_parameter_construction"):
         parameters = ParamModule(GFN1_XTB, dtype=DTYPE)
+
     with contextlib.redirect_stdout(sys.stderr):
         with measured("system_exact_core_setup", natoms=int(numbers.numel())):
             system = Model(par=parameters, config=config).setup(numbers)
@@ -464,6 +475,7 @@ def main() -> None:
             if args.backward:
                 with measured("backward_position_gradient"):
                     (gradient,) = torch.autograd.grad(energy, position_input)
+
                 emit(
                     "position_gradient",
                     "snapshot",

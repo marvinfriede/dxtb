@@ -155,6 +155,7 @@ def _mol(name: str) -> tuple[torch.Tensor, torch.Tensor]:
     else:
         numbers = mols[name]["numbers"].clone()
         positions = mols[name]["positions"].to(**_DD).clone()
+
     return numbers, positions
 
 

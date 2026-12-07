@@ -46,11 +46,13 @@ def _rss_mb() -> tuple[float | None, float]:
             if line.startswith("VmRSS:"):
                 current = float(line.split()[1]) / 1024.0
                 break
+
     peak = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     if sys.platform == "darwin":
         peak /= 1024.0 * 1024.0
     else:
         peak /= 1024.0
+
     return current, peak
 
 
@@ -228,6 +230,7 @@ def main() -> None:
                     maxiter=args.maxiter,
                     eager=True,
                 )
+
             raw_residual = (
                 lane_adapter.evaluate(lane_root.root, *lane_values).mapped_x
                 - lane_root.root
@@ -238,11 +241,13 @@ def main() -> None:
                 raise RuntimeError(
                     "Both prepared physical roots must converge."
                 )
+
             if torch.linalg.vector_norm(raw_residual) >= args.tolerance:
                 raise RuntimeError(
                     "Independently evaluated physical-root residual exceeds "
                     "the requested tolerance."
                 )
+
             lane_records.append(lane_root)
             lane_parameter_values.append(lane_values)
             _event(
@@ -320,6 +325,7 @@ def main() -> None:
             0,
             (0, 0, 0, 0, 0),
         )
+
         # Differentiate around each validated lane-specific base point. The
         # finite parameter perturbation is already included in lane 1's n0
         # and was used to prepare lane 1's physical root above.
@@ -418,6 +424,7 @@ def main() -> None:
                     )[1]
                 finally:
                     root_module.implicit_solve = original_implicit_solve
+
                 _event(
                     "serial_root_directional_response",
                     lane=index,
@@ -445,6 +452,7 @@ def main() -> None:
                         for status, iterations, residual, rhs in response_records
                     ],
                 )
+
             return
 
         if args.mapped_roots_stage == "energy":
@@ -527,6 +535,7 @@ def main() -> None:
                         product_duration_s=time.perf_counter() - product_start,
                         rhs_norm=float(torch.linalg.vector_norm(rhs).detach()),
                     )
+
                 return output
 
             result = upstream_bicgstab(
@@ -631,6 +640,7 @@ def main() -> None:
                         for record in lane_response_records
                     ],
                 )
+
             mapped_responses = torch.stack(lane_responses, dim=-1)
             if args.mapped_roots_stage == "state-response":
                 return
@@ -657,10 +667,12 @@ def main() -> None:
                         (lane_direction,),
                     )[1]
                 )
+
             energy_jacobian = torch.stack(energy_jacobian_columns, dim=-1)
             _event("mapped_energy_parameter_jacobian_completed")
         finally:
             root_module.implicit_solve = original_implicit_solve
+
         _event("mapped_energy_evaluation_started")
         mapped_energies = vmap(lane_energy, in_dims=mapped_energy_dims)(
             roots,
@@ -706,6 +718,7 @@ def main() -> None:
         )
         if args.mapped_roots_stage == "energy":
             return
+
         mapped_model_gradient = torch.autograd.grad(
             mapped_energies.sum(),
             model_parameter,
@@ -753,7 +766,9 @@ def main() -> None:
                 )
             finally:
                 root_module.implicit_solve = original_implicit_solve
+
             serial_response_records.append(lane_solve_records)
+
         serial_energy_jacobian = torch.stack(serial_energy_jacobian)
         serial_derivatives = []
         serial_state_response_records = []
@@ -786,7 +801,9 @@ def main() -> None:
                 )
             finally:
                 root_module.implicit_solve = original_implicit_solve
+
             serial_state_response_records.append(lane_solve_records)
+
         serial_derivatives = torch.stack(serial_derivatives)
         _event(
             "mapped_physical_roots",
@@ -1072,6 +1089,7 @@ def main() -> None:
                 torch.isfinite(second).all() & torch.isfinite(third).all()
             ),
         }
+
     _event(
         "position_and_n0_parameter_backward",
         duration_s=time.perf_counter() - backward_start,

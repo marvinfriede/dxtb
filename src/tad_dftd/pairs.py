@@ -64,19 +64,23 @@ def _unwrap_primal_tensor(x: Tensor) -> Tensor:
     """Unwrap functorch layers (vmap, jacrev, jacfwd) to build static shift tables."""
     if is_compiling():
         return x.detach()
+
     ft = torch._C._functorch  # pyright: ignore[reportAttributeAccessIssue]
     current = x
     while True:
         if ft.is_functorch_wrapped_tensor(current):
             current = ft.get_unwrapped(current)
             continue
+
         with torch._C._DisableFuncTorch():  # pyright: ignore[reportAttributeAccessIssue]
             if not (current.is_floating_point() or current.is_complex()):
                 return current.detach()
+
             dual = torch.autograd.forward_ad.unpack_dual(current)
             if dual.tangent is not None:
                 current = dual.primal
                 continue
+
             return current.detach()
 
 
@@ -137,18 +141,23 @@ class DensePairs(Node):
             with stage(f"periodic shifts ({term})"):
                 if is_compiling():
                     return build_periodic_shifts(lat_raw, per_raw, reach)
+
                 with torch._C._DisableFuncTorch():  # pyright: ignore[reportAttributeAccessIssue]
                     return build_periodic_shifts(lat_raw, per_raw, reach)
 
         missing: dict[str, PeriodicShifts] = {}
         if self.cn is None:
             missing["cn"] = shifts("cn", cutoff.cn)
+
         if self.disp2 is None:
             missing["disp2"] = shifts("disp2", cutoff.disp2)
+
         if three_body and self.disp3 is None:
             missing["disp3"] = shifts("disp3", cutoff.disp3)
+
         if with_cn_eeq and self.cn_eeq is None:
             missing["cn_eeq"] = shifts("cn_eeq", cutoff.cn_eeq)
+
         return self.replace(**missing) if missing else self
 
     def stale(self, structure: Structure) -> Tensor:
@@ -233,9 +242,11 @@ class SparsePairs(Node):
         if three_body:
             names += ("disp3",)
             cutoffs += (cutoff.disp3,)
+
         if with_cn_eeq:
             names += ("cn_eeq",)
             cutoffs += (cutoff.cn_eeq,)
+
         lists = build_neighborlists(
             structure, cutoffs, skin=skin, stage=search_stage
         )
@@ -248,8 +259,10 @@ class SparsePairs(Node):
         lists = {"cn": self.cn, "disp2": self.disp2}
         if self.disp3 is not None:
             lists["disp3"] = self.disp3.pairs
+
         if self.cn_eeq is not None:
             lists["cn_eeq"] = self.cn_eeq
+
         return lists
 
     def stale(self, structure: Structure) -> Tensor:
@@ -259,8 +272,10 @@ class SparsePairs(Node):
         stale = self.cn.stale(structure) | self.disp2.stale(structure)
         if self.disp3 is not None:
             stale = stale | self.disp3.stale(structure)
+
         if self.cn_eeq is not None:
             stale = stale | self.cn_eeq.stale(structure)
+
         return stale
 
 

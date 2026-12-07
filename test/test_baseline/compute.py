@@ -97,6 +97,7 @@ def _calculator(
     if in_field:
         # field perturbations need (at least) dipole integrals
         opts["int_level"] = labels.INTLEVEL_DIPOLE
+
     return Calculator(
         system.numbers,
         METHODS[method],
@@ -115,6 +116,7 @@ def _interaction_energies(
     """Energy of each interaction, keyed by label (``"none"`` if empty)."""
     if len(interactions) == 0:
         return {"none": torch.zeros_like(charges.mono)}
+
     return {
         i.label: i.get_energy(cache.get(i.label), charges, ihelp)
         for i in interactions
@@ -144,6 +146,7 @@ def _energy(system: System, method: str, driver: str) -> dict[str, Tensor]:
         )
         for label, e in eint.items():
             out[f"energy.{label}"] = e.sum(-1)
+
         eint_total = sum(e.sum(-1) for e in eint.values())
         out["shell_charges"] = calc.ihelp.reduce_orbital_to_shell(mono)
         out["charges"] = calc.ihelp.reduce_orbital_to_atom(mono)
@@ -184,10 +187,13 @@ def _energy(system: System, method: str, driver: str) -> dict[str, Tensor]:
             )
             for label, e in eint_b.items():
                 per_label.setdefault(label, []).append(e.sum(-1))
+
             sh_list.append(sys_b.ihelp.reduce_orbital_to_shell(mono[b, :nao_b]))
             at_list.append(sys_b.ihelp.reduce_orbital_to_atom(mono[b, :nao_b]))
+
         for label, items in per_label.items():
             out[f"energy.{label}"] = torch.stack(items, dim=0)
+
         eint_total = sum(
             torch.stack(items, dim=0) for items in per_label.values()
         )
@@ -199,6 +205,7 @@ def _energy(system: System, method: str, driver: str) -> dict[str, Tensor]:
     out["energy.h0"] = out["energy.scf"] - eint_total
     if res.charges.dipole is not None:
         out["atomic_dipoles"] = res.charges.dipole
+
     if res.charges.quadrupole is not None:
         out["atomic_quadrupoles"] = res.charges.quadrupole
 
@@ -297,6 +304,7 @@ def compute(
         for quantity in QUANTITY_GROUPS[group]:
             for key, value in _FUNCS[quantity](system, method, driver).items():
                 out[key] = value.detach().cpu().numpy()
+
     return out
 
 
@@ -309,6 +317,7 @@ def inputs_of(system: System) -> dict[str, np.ndarray]:
     }
     if system.spin is not None:
         inputs["spin"] = system.spin.numpy()
+
     return inputs
 
 
@@ -329,6 +338,7 @@ def _git_commit() -> str:
         dirty = _git("status", "--porcelain", "--", ":/src")
     except (OSError, subprocess.CalledProcessError):  # pragma: no cover
         return "unknown"
+
     return commit + ("-dirty" if dirty else "")
 
 

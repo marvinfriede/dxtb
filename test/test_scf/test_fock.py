@@ -107,6 +107,7 @@ def _run_functional(
     else:
         settings = setup_anderson_solver_settings(config, guess.dtype)
         result = solve_scf_fock_anderson(guess, functional.inputs, settings)
+
     return functional, guess, result
 
 
@@ -195,6 +196,7 @@ def test_fock_raw_map_invariants(
         delta = torch.arange(x.numel(), dtype=x.dtype).reshape_as(x) / 1000
         delta = delta + delta.mT
         x = x + delta
+
     actual = fock_map(x, functional.inputs)
     _assert_tensor_equal(actual.hamiltonian, x)
     actual_projector = (
@@ -207,7 +209,9 @@ def test_fock_raw_map_invariants(
         got = getattr(actual.charges, component)
         if got is None:
             continue
+
         assert torch.isfinite(got).all()
+
     assert torch.allclose(
         actual.mapped_x, actual.mapped_x.mT, atol=2e-13, rtol=0
     )
@@ -269,6 +273,7 @@ def test_fock_normal_convergence(converger: str) -> None:
     anderson: dict[str, object] = {}
     if converger == "anderson":
         anderson = {"generations": 2, "soft_start": False}
+
     _, _, result = _run_functional(options, converger=converger, **anderson)
     assert bool(result.converged)
     assert torch.isfinite(result.energy).all()
@@ -414,6 +419,7 @@ def test_fock_maxiter_zero_uses_one_raw_and_one_final_spectrum(
         result = solve_scf_fock_simple(guess, case.inputs, settings)
     else:
         result = solve_scf_fock_anderson(guess, case.inputs, settings)
+
     assert calls == 2
     assert int(result.iterations) == 1
     assert not bool(result.converged)
@@ -711,6 +717,7 @@ def test_fock_raw_failure_survives_valid_later_and_final_spectra(
                 converged=torch.zeros_like(result.fermi_status.converged),
             )
             result = replace(result, fermi_status=status)
+
         return result
 
     monkeypatch.setattr(functional_problem, "fock_map", fail_initial)

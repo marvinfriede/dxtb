@@ -40,6 +40,7 @@ def test_default_config_scf_is_broyden_potential_implicit() -> None:
         assert cfg.response_atol == 1.0e-12
         assert cfg.response_maxiter is None
         assert cfg.fermi.diff_order == 4
+
     assert ConfigSCF() == Config.create().scf
     assert hash(ConfigSCF()) == hash(Config.create().scf)
 
@@ -114,6 +115,7 @@ def test_all_mixers_converge_to_consistent_gfn1_and_gfn2_energies() -> None:
             }
             if var is not None:
                 opts["variable"] = var
+
             res = Calculator(
                 numbers, par, opts=opts, dtype=torch.float64
             ).singlepoint(positions)

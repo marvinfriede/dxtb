@@ -129,6 +129,7 @@ _VALIDATED_PASSING_CELLS: frozenset[str] = frozenset(
 def _expected_status(cell: Cell) -> str | None:
     if cell.id in _VALIDATED_PASSING_CELLS:
         return "pass"
+
     recorded = STATUS.get(cell.id)
     return None if recorded is None else recorded["status"]
 
@@ -136,15 +137,19 @@ def _expected_status(cell: Cell) -> str | None:
 def _is_slow(cell: Cell) -> bool:
     if cell.order >= 3 or cell.input != "single":
         return True
+
     if cell.order == 2 and (cell.scf != "full" or cell.path == "numerical"):
         return True
+
     if cell.path == "numerical" and cell.scf == "implicit":
         return True
+
     if cell.path == "forward" and cell.quantity in (
         "dE_dparam",
         "dforces_dparam",
     ):
         return True
+
     return STATUS.get(cell.id, {}).get("seconds", 0.0) > 30.0
 
 
@@ -161,12 +166,16 @@ def _param(cell: Cell):
     marks = [pytest.mark.scf]
     if _is_slow(cell) or _is_libcint_duplicate(cell):
         marks.append(pytest.mark.slow)
+
     if cell.input != "single":
         marks.append(pytest.mark.batch_mode)
+
     if cell.quantity in ("dipole", "polarizability", "dipole_deriv"):
         marks.append(pytest.mark.efield)
+
     if cell.quantity in ("hyperpolarizability", "pol_deriv"):
         marks.append(pytest.mark.efield)
+
     if cell.driver == "libcint":
         marks.append(
             pytest.mark.skipif(not has_libcint, reason="libcint not available")
@@ -180,7 +189,9 @@ def _param(cell: Cell):
         reason = f"{recorded['status']}: {recorded['message'] or ''}".strip()
         if recorded.get("max_abs") is not None:
             reason += f" (max_abs={recorded['max_abs']:.2e})"
+
         marks.append(pytest.mark.xfail(strict=True, reason=reason))
+
     return pytest.param(cell, marks=marks, id=cell.id)
 
 

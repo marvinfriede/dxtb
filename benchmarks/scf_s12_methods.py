@@ -84,6 +84,7 @@ def _prepare_case(name: str, method_name: str, tolerance: float, maxiter: int):
 def _build_method(name: str, config) -> object:
     if name == "Linear":
         return LinearConverger()
+
     if name == "Anderson":
         configured = config.strategy.stages[0].converger
         return AndersonConverger(
@@ -91,10 +92,13 @@ def _build_method(name: str, config) -> object:
             if isinstance(configured, AndersonConverger)
             else AndersonConvergerSettings()
         )
+
     if name == "Broyden":
         return BroydenConverger()
+
     if name == "CDIIS":
         return CDIISConverger()
+
     raise ValueError(f"Unknown method {name!r}")
 
 
@@ -110,6 +114,7 @@ def _state_bytes(method, problem, guess: torch.Tensor) -> int:
     state = method.propose(problem, physical, None, context).state
     if state is None:
         return 0
+
     leaves, _ = torch.utils._pytree.tree_flatten(state)
     return sum(
         value.numel() * value.element_size()

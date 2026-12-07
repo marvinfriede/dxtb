@@ -59,6 +59,7 @@ def _system(name: str, dd: DD) -> tuple[Tensor, Tensor]:
     else:
         numbers = mols[name]["numbers"].to(dd["device"])
         pos = mols[name]["positions"].to(**dd)
+
     return numbers, pos
 
 

@@ -127,6 +127,7 @@ class _OutputHandler:
 
         if not isinstance(level, int):
             raise TypeError("Verbosty level must be an integer.")
+
         self._verbosity = level
 
     @contextmanager
@@ -320,15 +321,19 @@ class _OutputHandler:
         for key, value in info.items():
             if isinstance(value, float):
                 value = f"{value:.{precision}e}"
+
             if isinstance(value, list):
                 value = " ".join(value)
+
             formatted_str += f"{indent*' '}{key.ljust(20)}{separator} {value}\n"
+
         return formatted_str
 
     def header(self) -> None:  # pragma: no cover
         """Print the header to the console."""
         if self.verbosity >= 5:
             self.console_logger.info(get_header())
+
         if self.verbosity >= 3:
             self.console_logger.info(get_short_version())
 

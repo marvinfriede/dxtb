@@ -177,6 +177,7 @@ class GFN0H0Setup(H0Setup):
         """
         if charge is None:
             raise ValueError("Total molecular charge is required for GFN0 H0.")
+
         ihelp = self.ihelp
 
         # ------------------------------------------------------------
@@ -321,7 +322,9 @@ def gather_gfn0_hscale(
                     "GFN0 Hamiltonian: missing shell pair "
                     f"'{label_i}{label_j}'."
                 )
+
             result[i, j] = value
+
     return result * zweight
 
 
@@ -359,6 +362,7 @@ def setup_gfn0_h0(
     )
     if par.is_none("eeq"):
         raise RuntimeError("GFN0 Hamiltonian requires EEQ parameters.")
+
     if par.get("eeq.cn") != "erf":
         raise ValueError("GFN0 Hamiltonian only supports erf CN.")
 

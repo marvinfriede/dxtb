@@ -163,7 +163,6 @@ def get_elem_valence(
                     raise ValueError(f"Unknown shell type '{shell}'.")
 
                 shells.append(label2angular[shell])
-
         else:
             shells = [pad_val]
 
@@ -224,7 +223,6 @@ def get_elem_angular(par_element: dict[str, Element]) -> dict[int, list[int]]:
         Angular momenta of all elements.
     """
     label2angular = {"s": 0, "p": 1, "d": 2, "f": 3, "g": 4}
-
     return {
         pse.S2Z[sym]: [label2angular[label[-1]] for label in par.shells]
         for sym, par in par_element.items()

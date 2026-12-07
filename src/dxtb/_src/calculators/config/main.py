@@ -53,6 +53,7 @@ class Config:
     def __post_init__(self) -> None:
         if self.method not in _METHODS:
             raise ValueError(f"Unknown xtb method '{self.method}'.")
+
         if not isinstance(self.exclude, tuple):
             raise TypeError(
                 "The excluded components must be given as a tuple (use "
@@ -91,6 +92,7 @@ class Config:
 
         if isinstance(file, list):
             file = tuple(file)
+
         if isinstance(exclude, str):
             exclude = (exclude,)
 
@@ -143,6 +145,7 @@ class Config:
         p = Path(path)
         if not p.exists():
             raise FileNotFoundError(f"File '{p}' does not exist.")
+
         return cls.from_dict(json.loads(p.read_text(encoding="utf-8")))
 
     @classmethod
@@ -170,10 +173,13 @@ class Config:
         def ser(val: Any) -> Any:
             if isinstance(val, (torch.device, torch.dtype)):
                 return str(val)
+
             if isinstance(val, list):
                 return [ser(v) for v in val]
+
             if isinstance(val, dict):
                 return {k: ser(v) for k, v in val.items()}
+
             return val
 
         text = json.dumps({k: ser(v) for k, v in self.info().items()}, indent=4)
@@ -181,7 +187,9 @@ class Config:
             p = Path(path)
             if p.exists():
                 p.unlink()
+
             p.write_text(text, encoding="utf-8")
+
         return text
 
     def __str__(self) -> str:  # pragma: no cover

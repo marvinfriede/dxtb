@@ -77,6 +77,7 @@ def _label(
         raise TypeError(
             f"The {name} must be of type 'int' or 'str', got '{type(val)}'."
         )
+
     choices = ", ".join(s for strs in table.values() for s in strs)
     raise ValueError(f"{unk} '{val}'. Use one of '{choices}'.")
 
@@ -86,6 +87,7 @@ def _check_label(val: Any, name: str, table: dict[int, Any], unk: str) -> None:
         raise TypeError(
             f"The {name} must be an integer label (use `create` for strings), got '{type(val)}'."
         )
+
     if val not in table:
         raise ValueError(f"{unk} '{val}'.")
 
@@ -93,6 +95,7 @@ def _check_label(val: Any, name: str, table: dict[int, Any], unk: str) -> None:
 def _coerce_enum(val: Any, enum_cls: type[_E], msg: str) -> _E:
     if isinstance(val, enum_cls):
         return val
+
     try:
         return enum_cls(val)
     except ValueError as exc:
@@ -118,12 +121,15 @@ def _check_int(val: Any, name: str, minimum: int, msg: str) -> int:
     msg_type = f"{name} must be an integer, got '{type(val).__name__}'."
     if isinstance(val, bool):
         raise TypeError(msg_type)
+
     try:
         val = index(val)
     except TypeError:
         raise TypeError(msg_type) from None
+
     if val < minimum:
         raise ValueError(msg)
+
     return val
 
 
@@ -154,11 +160,13 @@ def _check_etemp(val: Any) -> None:
         )
     else:
         bad_type = isinstance(val, bool) or not isinstance(val, Real)
+
     if bad_type:
         raise TypeError(
             "The electronic temperature must be a real number or a real "
             f"scalar tensor, got '{type(val).__name__}'."
         )
+
     v = float(val.detach() if isinstance(val, Tensor) else val)
     if not isfinite(v) or v < 0.0:
         raise ValueError("Electronic Temperature must be non-negative.")
@@ -258,6 +266,7 @@ class ConfigSCF(_ConfigSCFBase):
             raise TypeError(
                 f"ConfigSCF() got an unexpected keyword argument {unk[0]!r}"
             )
+
         kw = {**_SCF_DEFAULTS, **kwargs}
 
         _check_label(kw["guess"], "guess", _GUESS, "Unknown guess method")
@@ -269,6 +278,7 @@ class ConfigSCF(_ConfigSCFBase):
                 raise ValueError(
                     f"Unknown SCF mixer {mixer!r}. Choose from {choices}."
                 )
+
             kw["mixer"], is_cdiis = key, key == "cdiis"
         elif isinstance(mixer, SCFConverger):
             is_cdiis = isinstance(mixer, CDIISConverger)
@@ -295,6 +305,7 @@ class ConfigSCF(_ConfigSCFBase):
             )
         else:
             raise TypeError("variable must be a string or SCFVariable.")
+
         if is_cdiis and kw["variable"] is not SCFVariable.FOCK:
             raise ValueError("CDIIS mixer requires variable='fock'.")
 
@@ -339,6 +350,7 @@ class ConfigSCF(_ConfigSCFBase):
                 1,
                 "response_maxiter must be None or a positive integer.",
             )
+
         super().__init__(**kw)
 
     @classmethod
@@ -357,6 +369,7 @@ class ConfigSCF(_ConfigSCFBase):
         """Create ``ConfigSCF`` from user string or enum options."""
         if "fermi" in kwargs:
             raise TypeError("Pass 'fermi_*' options to ConfigSCF.create.")
+
         diff = (
             SCFDifferentiation.IMPLICIT
             if differentiation is None
@@ -395,6 +408,7 @@ class ConfigSCF(_ConfigSCFBase):
         """Return the configured ``SCFConverger`` instance."""
         if not isinstance(self.mixer, str):
             return self.mixer
+
         from dxtb._src.scf import anderson as _a
         from dxtb._src.scf import broyden as _b
         from dxtb._src.scf import cdiis as _c
@@ -402,8 +416,10 @@ class ConfigSCF(_ConfigSCFBase):
 
         if self.mixer == "broyden":
             return _b.BroydenConverger(_b.BroydenConvergerSettings(max_rank=8))
+
         if self.mixer == "cdiis":
             return _c.CDIISConverger(_c.CDIISConvergerSettings(max_history=8))
+
         if self.mixer == "anderson":
             s = _a.AndersonConvergerSettings(
                 damp_init=0.1,
@@ -412,8 +428,10 @@ class ConfigSCF(_ConfigSCFBase):
                 diagonal_offset=0.01,
             )
             return _a.AndersonConverger(s)
+
         if self.mixer in ("simple", "linear"):
             return LinearConverger()
+
         raise ValueError(f"Unknown SCF mixer {self.mixer!r}.")
 
     def info(self) -> dict[str, Any]:

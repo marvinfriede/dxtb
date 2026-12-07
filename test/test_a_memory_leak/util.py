@@ -77,9 +77,7 @@ def _get_tensor_memory(
     tuple[float, int]
         Memory in MiB and number of tensors.
     """
-
     # obtaining all the tensor objects from the garbage collector
-
     # iterate each tensor objects uniquely and calculate the total storage
     visited_data = set()
     total_mem = 0.0
@@ -98,6 +96,7 @@ def _get_tensor_memory(
         # check if it has been visited
         if data_ptr in visited_data:
             continue
+
         visited_data.add(data_ptr)
 
         # calculate the storage occupied
@@ -110,6 +109,7 @@ def _get_tensor_memory(
 
     if return_number_tensors is True:
         return total_mem, count
+
     return total_mem
 
 
@@ -135,8 +135,11 @@ def has_tensor_memory_growth(
         fcn()
         if gccollect:
             gc.collect()
+
         current = _get_tensor_memory(return_number_tensors=True)
         if current[0] > previous[0] or current[1] > previous[1]:
             return True
+
         previous = current
+
     return False

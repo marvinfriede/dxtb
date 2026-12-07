@@ -108,6 +108,7 @@ def _run_functional(
         result = solve_scf_potential_anderson(
             guess, functional.inputs, layout, settings
         )
+
     return functional, result
 
 
@@ -372,6 +373,7 @@ def test_potential_trajectory_failure_survives_valid_final_spectrum(
                 ),
             )
             result = replace(result, fermi_status=failed_status)
+
         return result
 
     monkeypatch.setattr(functional_problem, "potential_map", fail_initial_map)
@@ -575,6 +577,7 @@ def test_potential_fractional_charge_gradient_at_finite_temperature(
     )
     if temperature < 3.0e-7 / KELVIN2AU:
         assert torch.count_nonzero(total.fenergy) > 0
+
     functional_gradient = torch.autograd.grad(
         (total.energy + total.fenergy).sum(), charge
     )[0]

@@ -98,6 +98,7 @@ def water_cluster(
             wpos @ q.T + torch.tensor([i, j, l]).double() * 3.1 * AA2AU
         )
         numbers.append(w["numbers"])
+
     return torch.cat(numbers), torch.cat(positions)
 
 
@@ -163,26 +164,32 @@ class Recorder:
     def run(self, label: str, fn: Callable[[], Any]) -> Any:
         if torch.cuda.is_available():
             torch.cuda.synchronize()
+
         start = time.perf_counter()
         out = fn()
         if torch.cuda.is_available():
             torch.cuda.synchronize()
+
         self.stages[label] = time.perf_counter() - start
         return out
 
     def profiled(self, fn: Callable[[], Any]) -> Any:
         if not self.profile:
             return fn()
+
         from torch.profiler import ProfilerActivity, profile
 
         acts = [ProfilerActivity.CPU]
         if torch.cuda.is_available():
             acts.append(ProfilerActivity.CUDA)
+
         with profile(activities=acts) as prof:
             out = fn()
+
         ops = defaultdict(float)
         for ev in prof.key_averages():
             ops[ev.key] += ev.self_cpu_time_total / 1e6
+
         self.top_ops = sorted(ops.items(), key=lambda x: -x[1])[:25]
         return out
 
@@ -241,6 +248,7 @@ def w2(args, rec: Recorder) -> dict:
                 numbers[0], PARAMS[args.method], opts=opts, **dd
             ).energy(pos)
             out.append(torch.autograd.grad(e, pos)[0])
+
         del calc
         return torch.stack(out)
 
@@ -346,6 +354,7 @@ def w5(args, rec: Recorder) -> dict:
             mols[name]["numbers"],
             mols[name]["positions"].double(),
         )
+
     numbers, positions = numbers.to(args.device), positions.to(**dd)
     field = torch.zeros(3, **dd, requires_grad=True)
     calc = Calculator(
@@ -396,6 +405,7 @@ def main() -> None:
         rec = Recorder(args.profile)
         if torch.cuda.is_available():
             torch.cuda.reset_peak_memory_stats()
+
         start = time.perf_counter()
         info = WORKLOADS[name](args, rec)
         entry = {
@@ -428,6 +438,7 @@ def main() -> None:
         }
         data.append(entry)
         print(json.dumps(entry, indent=1))
+
         # save after every workload: a crash (e.g., out of memory) in a later
         # one must not lose the results of the earlier ones
         path.write_text(json.dumps(data, indent=1) + "\n")

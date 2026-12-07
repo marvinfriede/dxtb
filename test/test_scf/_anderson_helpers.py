@@ -72,6 +72,7 @@ def from_config(config: ConfigSCF, dtype: torch.dtype) -> AndersonTestSettings:
         raise NotImplementedError(
             "Anderson test settings require an Anderson converger."
         )
+
     method = converger.settings
     return AndersonTestSettings(
         maxiter=solver.maxiter,

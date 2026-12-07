@@ -183,7 +183,6 @@ def compare_md(
     dtype : torch.dtype
         Dtype for tensors
     """
-
     # define tolerances
     atol = 1.0e-5
 
@@ -236,7 +235,6 @@ def test_overlap_grad_single_1s1s(dtype: torch.dtype):
     Comparison of single gaussians. Reference values taken from tblite MD
     implementation.
     """
-
     # define CGTOs (by ng, n, l)
     cgtoi = torch.tensor([6, 1, 0])  # 1s
     cgtoj = torch.tensor([6, 1, 0])  # 1s
@@ -257,7 +255,6 @@ def test_overlap_grad_single_1s2s(dtype: torch.dtype):
     Comparison of single gaussians. Reference values taken from tblite MD
     implementation.
     """
-
     # define CGTOs (by ng, n, l)
     cgtoi = torch.tensor([6, 2, 0])  # 2s
     cgtoj = torch.tensor([6, 1, 0])  # 1s
@@ -278,7 +275,6 @@ def test_overlap_grad_single_3s4s(dtype: torch.dtype):
     Comparison of single gaussians.
     Reference values taken from tblite MD implementation.
     """
-
     # define CGTOs (by ng, n, l)
     cgtoi = torch.tensor([6, 3, 0])
     cgtoj = torch.tensor([6, 4, 0])
@@ -300,7 +296,6 @@ def test_overlap_grad_single_1s2p(dtype: torch.dtype):
     Reference values taken from tblite MD
     implementation.
     """
-
     # define CGTOs (by ng, n, l)
     cgtoi = torch.tensor([6, 2, 1])
     cgtoj = torch.tensor([6, 1, 0])
@@ -325,7 +320,6 @@ def test_overlap_grad_single_2p2p(dtype: torch.dtype):
     Comparison of single gaussians. Reference values taken from tblite MD
     implementation.
     """
-
     # define CGTOs (by ng, n, l)
     cgtoi = torch.tensor([6, 2, 1])  # 2p
     cgtoj = torch.tensor([6, 2, 1])  # 2p
@@ -410,7 +404,6 @@ def test_overlap_grad_single_3d3d(dtype: torch.dtype):
     Comparison of single gaussians. Reference values taken from tblite MD
     implementation.
     """
-
     # define CGTOs (by ng, n, l)
     cgtoi = torch.tensor([6, 3, 2])  # 3d
     cgtoj = torch.tensor([6, 3, 2])  # 3d
@@ -595,7 +588,6 @@ def test_overlap_grad_single_3d4d(dtype: torch.dtype):
     Comparison of single gaussians. Reference values taken from tblite MD
     implementation.
     """
-
     # define CGTOs (by ng, n, l)
     cgtoi = torch.tensor([6, 4, 2])  # 3d
     cgtoj = torch.tensor([6, 3, 2])  # 3d
@@ -780,7 +772,6 @@ def test_overlap_grad_single_4f4f(dtype: torch.dtype):
     Comparison of single gaussians. Reference values taken from tblite MD
     implementation.
     """
-
     # define CGTOs (by ng, n, l)
     cgtoi = torch.tensor([6, 4, 3])  # 4f
     cgtoj = torch.tensor([6, 4, 3])  # 4f

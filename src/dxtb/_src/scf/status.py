@@ -131,10 +131,13 @@ def scf_status(
         status = status | bit(
             terminal_failed & ~fermi_terminal, SCFStatus.NON_FINITE
         )
+
     if finite is not None:
         status = status | bit(~finite, SCFStatus.NON_FINITE)
+
     if electron_count_ok is not None:
         status = status | bit(~electron_count_ok, SCFStatus.ELECTRON_COUNT)
+
     return status
 
 

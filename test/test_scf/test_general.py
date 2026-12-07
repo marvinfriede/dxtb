@@ -38,8 +38,10 @@ def test_invalid_public_mixer_and_differentiation_are_rejected() -> None:
     """The public API validates named mixer and derivative policy values."""
     with pytest.raises(ValueError, match="Unknown SCF mixer"):
         ConfigSCF.create(mixer="fail")
+
     with pytest.raises(TypeError):
         ConfigSCF.create(strategy="fail")  # type: ignore[call-arg]
+
     with pytest.raises(
         ValueError, match="implicit.*unrolled|unrolled.*implicit"
     ):

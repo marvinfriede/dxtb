@@ -121,6 +121,7 @@ def test_user_vmap_reports_each_unconverged_element(force: bool) -> None:
     if force:
         with pytest.raises(SCFConvergenceError, match="after 1 iterations"):
             torch.func.vmap(energy)(positions)
+
         return
 
     torch.func.vmap(energy)(positions)

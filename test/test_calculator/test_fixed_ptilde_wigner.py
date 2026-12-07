@@ -112,8 +112,10 @@ def _ref_third_directional(
 def _method_spec(method: Any) -> tuple[Literal["gfn0", "gfn1", "gfn2"], int]:
     if method is GFN0_XTB:
         return "gfn0", labels.GFN0_XTB
+
     if method is GFN2_XTB:
         return "gfn2", labels.GFN2_XTB
+
     return "gfn1", labels.GFN1_XTB
 
 
@@ -216,8 +218,10 @@ def test_unrolled_higher_order_properties_raise_without_convergence() -> None:
         GFN1_XTB, H2O_NUMS, differentiation="unrolled", maxiter=2
     )
     assert torch.isfinite(fn.system_forces(sys, H2O_POS)).all()
+
     with pytest.raises(SCFConvergenceError):
         fn.system_hessian(sys, H2O_POS)
+
     with pytest.raises(SCFConvergenceError):
         fn.system_polarizability(sys, H2O_POS)
 
@@ -272,8 +276,10 @@ def test_eligibility_predicate_and_fallbacks() -> None:
     )
     with pytest.raises(SCFConvergenceError):
         fn.system_energy(sys_nc, H2O_POS)
+
     with pytest.raises(SCFConvergenceError):
         fn.system_forces(sys_nc, H2O_POS)
+
     with pytest.raises(SCFConvergenceError):
         fn.system_dipole(sys_nc, H2O_POS)
 

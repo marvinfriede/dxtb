@@ -86,7 +86,9 @@ def _raw_libcint_from_basis(
         if count == 0:
             if shell_idx < len(angular) and angular[shell_idx] < 0:
                 shell_idx += 1
+
             continue
+
         elem_shells = []
         for _ in range(count):
             angmom = int(angular[shell_idx])
@@ -98,9 +100,12 @@ def _raw_libcint_from_basis(
                         coeffs=expansion.coeffs[shell_idx],
                     ).normalized()
                 )
+
             shell_idx += 1
+
         if int(number) > 0 and elem_shells:
             shells_by_element[int(number)] = elem_shells
+
     active = numbers > 0
     return (
         libcint.Basis(shells=shells_by_element),
@@ -156,6 +161,7 @@ def test_libcint_setup_node_schema_snapshot_and_conversion(
     meta = core.to(device="meta")
     for converted in (f32, f64, meta):
         assert type(converted) is LibcintIntegralSetup
+
     assert all(leaf.device.type == "cpu" for leaf in _leaves(meta))
     assert all(a.dtype == torch.float32 for a in f32.alphas)
     assert all(c.dtype == torch.float32 for c in f32.coeffs)
@@ -189,8 +195,10 @@ def test_libcint_setup_node_schema_snapshot_and_conversion(
     with torch.no_grad():
         basis.slater.add_(0.5)
         basis.pqn.add_(1)
+
     for cur_a, ref_a in zip(core.alphas, old_alphas):
         assert torch.equal(cur_a, ref_a)
+
     for cur_c, ref_c in zip(core.coeffs, old_coeffs):
         assert torch.equal(cur_c, ref_c)
 
@@ -313,6 +321,7 @@ def test_libcint_core_basis_keeps_slater_parameter_graph(method: str) -> None:
                 dict(pm_step.named_parameters())[parameter_name].copy_(
                     base_slater + sign * step
                 )
+
             _, setup_step = _basis_and_setup(numbers, pm_step)
             losses.append(
                 build_overlap_libcint(setup_step, positions)
@@ -320,7 +329,9 @@ def test_libcint_core_basis_keeps_slater_parameter_graph(method: str) -> None:
                 .sum()
                 .item()
             )
+
         flat_fd[idx] = (losses[0] - losses[1]) / (2.0 * eps)
+
     torch.testing.assert_close(core_gradient, fd_gradient, atol=1e-7, rtol=1e-7)
 
 
@@ -518,6 +529,7 @@ def test_libcint_native_ket_moments_match_pytorch(name: str) -> None:
             atol=2.0e-11,
             rtol=2.0e-11,
         )
+
     torch.testing.assert_close(
         gradients[1], gradients[0], atol=2.0e-9, rtol=2.0e-9
     )
@@ -561,6 +573,7 @@ def test_libcint_full_singlepoint_matches_pytorch(
             atol=2.0e-9,
             rtol=2.0e-9,
         )
+
     torch.testing.assert_close(
         libcint_result[0].charges.mono,
         torch_reference[0].charges.mono,
@@ -777,6 +790,7 @@ def test_libcint_unsorted_elements_padding_rejection_and_unstack() -> None:
     _, lc_feh = _basis_and_setup(nums_feh, par)
     with pytest.raises(ValueError, match="Expected positions of shape"):
         lc_feh.create_libcint(pos_feh[:1])
+
     with pytest.raises(TypeError):
         lc_feh.create_libcint(pos_feh, mask=torch.tensor([True, True]))  # type: ignore[call-arg]
 
@@ -842,6 +856,7 @@ def test_cuda_system_with_cpu_libcint_and_native_pytorch_no_index_transfer(
         assert calc.system.ihelp.device == cuda_device
         assert calc.system.integral_setup is not None
         assert calc.system.integral_setup.logical_device == cuda_device
+
     assert calc_pt.system.integral_setup.pytorch is not None
     assert calc_pt.system.integral_setup.pytorch.device == cuda_device
     assert calc_lc.system.integral_setup.libcint is not None
@@ -925,6 +940,7 @@ def test_cuda_system_with_cpu_libcint_and_native_pytorch_no_index_transfer(
         assert torch.isfinite(grad_slater).all()
         assert grad_slater.abs().sum() > 0
         param_grads.append(grad_slater)
+
     torch.testing.assert_close(
         param_grads[1], param_grads[0], atol=1e-10, rtol=1e-10
     )

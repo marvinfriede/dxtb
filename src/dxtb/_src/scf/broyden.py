@@ -58,8 +58,10 @@ class BroydenConvergerSettings:
             raise ValueError(
                 "Broyden initial inverse scale must be finite and positive."
             )
+
         if self.max_rank < 1:
             raise ValueError("Broyden history rank must be at least 1.")
+
         tol = self.secant_quality_tolerance
         if tol is not None and not (0.0 <= tol < 1.0):
             raise ValueError(
@@ -126,6 +128,7 @@ class BroydenConverger:
             state = _update_inverse(old, flat_x, res_f, self.settings)
 
         h0 = self.settings.initial_inverse_scale
+
         # F(x) = x - G(x); a Broyden rootfinder applies -H F(x)
         delta = -_apply(
             state.c_history, state.d_history, state.valid_history, res_f, h0
@@ -181,6 +184,7 @@ class BroydenConverger:
                 restart_count=rst_fin,
                 last_update_accepted=acc_fin,
             )
+
         out = (flat_x + context.damp * step_vec).reshape_as(x)
         return SCFConvergerProposal(x=out, state=next_state)
 
@@ -210,12 +214,14 @@ class BroydenConverger:
             if cnt >= max_rank:
                 cnt = 0
                 rst += 1
+
             s, y = flat_x - prev_x, res_f - prev_f
             if cnt > 0:
                 hy = h0 * y + (d_h[:cnt] @ y) @ c_h[:cnt]
                 v = h0 * s + (c_h[:cnt] @ s) @ d_h[:cnt]
             else:
                 hy, v = h0 * y, h0 * s
+
             c = s - hy
             den = torch.dot(y, v)
             ny, nv = torch.linalg.vector_norm(y), torch.linalg.vector_norm(v)
@@ -234,9 +240,11 @@ class BroydenConverger:
                     c_h[cnt] = c
                     d_h[cnt] = d_vec
                     cnt += 1
+
             if not ok:
                 cnt = 0
                 rst += 1
+
             acc = ok
 
         delta = (
@@ -249,6 +257,7 @@ class BroydenConverger:
             rst += 1
             acc = False
             delta = -h0 * res_f
+
         out = (flat_x + damp * delta).reshape_as(x)
         return out, (flat_x, res_f, c_h, d_h, cnt, rst, acc)
 
@@ -258,6 +267,7 @@ class BroydenConverger:
         """Convert a ``propose_raw`` tuple into an immutable ``BroydenState``."""
         if raw_state is None:
             return None
+
         prev_x, prev_f, c_h, d_h, cnt, rst, acc = raw_state
         dev = prev_x.device
         max_rank = self.settings.max_rank
@@ -265,6 +275,7 @@ class BroydenConverger:
         if cnt < max_rank:
             c_h = torch.where(val_h.unsqueeze(-1), c_h, 0.0)
             d_h = torch.where(val_h.unsqueeze(-1), d_h, 0.0)
+
         return BroydenState(
             previous_x=prev_x,
             previous_f=prev_f,
@@ -345,6 +356,7 @@ def _update_inverse(
             restart_count=state.restart_count + full.to(torch.int64),
             last_update_accepted=ok,
         )
+
     ins = slot.unsqueeze(-1) & ok
     return BroydenState(
         previous_x=cur_x,

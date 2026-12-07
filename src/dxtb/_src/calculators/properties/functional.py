@@ -260,11 +260,13 @@ def _pack_geom_tree(
             if leaf.is_floating_point() or leaf.is_complex():
                 if ovlp_slot < 0 and leaf is overlap:
                     ovlp_slot = len(f_vals)
+
                 f_idx.append(idx)
                 f_vals.append(leaf)
             else:
                 nf_idx.append(idx)
                 nf_vals.append(leaf)
+
     assert ovlp_slot >= 0
     return (
         tuple(f_vals),
@@ -283,8 +285,10 @@ def _unpack_geom_tree(
     leaves = list(static)
     for idx, val in zip(f_idx, f_vals, strict=True):
         leaves[idx] = val
+
     for idx, val in zip(nf_idx, nf_vals, strict=True):
         leaves[idx] = val
+
     return pytree.tree_unflatten(leaves, spec)
 
 
@@ -326,6 +330,7 @@ def _solve_step_from_geom(
             pos, mats, refocc, entries = stop_gradient_tree(
                 (pos, mats, refocc, entries)
             )
+
         n0, occ, nel = get_refocc(
             refocc, chrg, spin, sys.ihelp, validate_spin=False
         )
@@ -335,6 +340,7 @@ def _solve_step_from_geom(
         guess = get_guess(
             sys.numbers, pos, chrg, sys.ihelp, cfg.guess, validate=False
         )
+
         # Polish loose user tolerances toward 1e-8 for O(||dq||) stationarity
         # accuracy in one solve; falls back to user tolerances if maxiter hits.
         polish_atol = max(
@@ -358,7 +364,9 @@ def _solve_step_from_geom(
             step = evaluate_potential(
                 pot_root, inputs, primal=True, include_fenergy=False
             )
+
         _validate_post_solve(step, inputs, settings.x_atol)
+
     return step, inputs
 
 
@@ -530,6 +538,7 @@ def _classical_energy(sys: System, pos: Tensor, chrg: Tensor) -> Tensor:
     """Return scalar classical energy summed across ``sys.classicals``."""
     if not sys.classicals:
         return pos.new_zeros(())
+
     energies = sys.classicals.get_energy(pos, sys.classical_cache, charge=chrg)
     return torch.stack(list(energies.values())).sum()
 
@@ -553,6 +562,7 @@ def _exact_grad_pos(
     g_el = _exact_grad_el_pos(sys, pos, chrg, spin, field, fgrad, attach=attach)
     if sys.classicals:
         return _GRAD_CLS_POS(sys, pos, chrg) + g_el
+
     return g_el
 
 
@@ -668,6 +678,7 @@ def _energy_core(
     res = _singlepoint_core(sys, pos, chrg, spin, field, fgrad, eager=False)
     if not include_free_energy and res.fenergy is not None:
         return (res.energy - res.fenergy).sum(-1)
+
     return res.energy.sum(-1)
 
 
@@ -783,6 +794,7 @@ def system_forces(
         return (
             -_exact_grad_pos(system, positions, c, s, ft, fgt, attach=attach)
         ).contiguous()
+
     return (-_GRAD_E_POS(system, positions, c, s, ft, fgt)).contiguous()
 
 
@@ -842,9 +854,11 @@ def system_hessian(
         )
     else:
         hess = _HESS_E_POS(system, positions, c, s, ft, fgt).contiguous()
+
     if matrix:
         dof = int(positions.shape[-2]) * 3
         return hess.reshape(*positions.shape[:-2], dof, dof)
+
     return hess
 
 
@@ -894,6 +908,7 @@ def system_dipole(
         return _exact_dipole(
             system, positions, c, s, ft, fgt, attach=attach
         ).contiguous()
+
     return _dipole_core(system, positions, c, s, ft, fgt).contiguous()
 
 
@@ -956,6 +971,7 @@ def system_quadrupole(
         )
     else:
         deriv = _JAC_E_FGRAD(system, positions, c, s, ft, fgt)
+
     rows, cols = torch.tril_indices(3, 3, device=deriv.device).unbind()
     return (-3.0 * deriv[..., rows, cols]).contiguous()
 
@@ -1005,6 +1021,7 @@ def system_polarizability(
     assert ft is not None
     if _fixed_ptilde_available(system, c, s):
         return _JAC_DIP_FIELD_FWD(system, positions, c, s, ft, fgt).contiguous()
+
     return _JAC_DIP_FIELD(system, positions, c, s, ft, fgt).contiguous()
 
 
@@ -1059,6 +1076,7 @@ def system_dipole_deriv(
             .movedim(-1, -3)
             .contiguous()
         )
+
     return _JAC_DIP_POS(system, positions, c, s, ft, fgt).contiguous()
 
 
@@ -1113,6 +1131,7 @@ def system_pol_deriv(
             .movedim((-2, -1), (-4, -3))
             .contiguous()
         )
+
     return _JAC_POL_POS(system, positions, c, s, ft, fgt).contiguous()
 
 
@@ -1164,6 +1183,7 @@ def system_hyperpolarizability(
         return _JAC2_DIP_FIELD_FWD(
             system, positions, c, s, ft, fgt
         ).contiguous()
+
     return _JAC_POL_FIELD(system, positions, c, s, ft, fgt).contiguous()
 
 
@@ -1184,6 +1204,7 @@ def _grad_energy_pos(
     """
     if _fixed_ptilde_available(system, chrg, spin):
         return _exact_grad_pos(system, pos, chrg, spin, field, field_grad)
+
     return _GRAD_E_POS(system, pos, chrg, spin, field, field_grad)
 
 
@@ -1300,6 +1321,7 @@ def system_bond_orders(
     res = system.singlepoint(positions, chrg, spin, field, field_grad)
     if res.overlap is None or res.density is None:
         raise RuntimeError("Bond orders require overlap and density matrices.")
+
     return get_bond_order(res.overlap, res.density, system.ihelp)
 
 
@@ -1484,8 +1506,10 @@ def _pad_1d(items: list[Tensor], width: int) -> Tensor:
 def _systems_for_batch(systems: Sequence[System], nb: int) -> list[System]:
     if len(systems) == 1:
         return [systems[0]] * nb
+
     if len(systems) == nb:
         return list(systems)
+
     raise ValueError(
         f"Expected 1 or {nb} systems for batch of size {nb}, got {len(systems)}."
     )
@@ -1506,6 +1530,7 @@ def batch_vibration_from_hessian(
     }
     if positions.ndim == 2:
         return vib_analysis(systems[0].numbers, positions, hessian, **kw)
+
     nb, max_nat = int(positions.shape[0]), int(positions.shape[-2])
     vrs = []
     for b, sys_b in enumerate(_systems_for_batch(systems, nb)):
@@ -1518,6 +1543,7 @@ def batch_vibration_from_hessian(
                 **kw,
             )
         )
+
     mm, md = max(int(v.freqs.shape[-1]) for v in vrs), 3 * max_nat
     modes = torch.stack(
         [
@@ -1536,11 +1562,13 @@ def batch_ir_from_tensors(
     """Compute IR intensities from 1D or batched ``VibResult`` and ``dmu_dr``."""
     if vr.freqs.ndim == 1:
         return IRResult(vr.freqs, ir_ints(dmu, vr.modes))
+
     nb, mm = int(vr.freqs.shape[0]), int(vr.freqs.shape[-1])
     ints = []
     for b, sys_b in enumerate(_systems_for_batch(systems, nb)):
         nat_b = int(sys_b.numbers.shape[0])
         ints.append(ir_ints(dmu[b, :, :nat_b, :], vr.modes[b, : 3 * nat_b, :]))
+
     return IRResult(vr.freqs, _pad_1d(ints, mm))
 
 
@@ -1551,6 +1579,7 @@ def batch_raman_from_tensors(
     if vr.freqs.ndim == 1:
         ints, depol = raman_ints_depol(da, vr.modes)
         return RamanResult(vr.freqs, ints, depol)
+
     nb, mm = int(vr.freqs.shape[0]), int(vr.freqs.shape[-1])
     ps = []
     for b, sys_b in enumerate(_systems_for_batch(systems, nb)):
@@ -1560,6 +1589,7 @@ def batch_raman_from_tensors(
                 da[b, :, :, :nat_b, :], vr.modes[b, : 3 * nat_b, :]
             )
         )
+
     return RamanResult(
         vr.freqs,
         _pad_1d([p[0] for p in ps], mm),

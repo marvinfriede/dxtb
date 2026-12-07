@@ -103,6 +103,7 @@ def _assert_result_matches_serial(mapped, serial: list[object]) -> None:
         assert actual.dtype == values[0].dtype
         assert actual.device == values[0].device
         torch.testing.assert_close(actual, expected)
+
     assert tuple(label for label, _ in mapped.classical) == tuple(
         label for label, _ in serial[0].classical
     )
@@ -155,6 +156,7 @@ def test_gfn1_public_vmap_preserves_classical_and_coulomb_terms() -> None:
     torch.testing.assert_close(first.density, repeated.density)
     for current, original in zip(_pytree.tree_leaves(system), before):
         torch.testing.assert_close(current, original)
+
     for name, value in model.par.named_parameters():
         torch.testing.assert_close(value, parameter_before[name])
 
@@ -190,6 +192,7 @@ def test_gfn2_public_vmap_preserves_aggregate_builtin_families() -> None:
     ]
     for _, contribution in mapped.classical:
         assert contribution.abs().sum() > 0
+
     assert mapped.charges is not None
     assert mapped.potential is not None
     assert mapped.density is not None
@@ -350,6 +353,7 @@ def test_mapped_classical_and_es2_parameters_keep_model_gradients() -> None:
         torch.testing.assert_close(mapped_gradient, serial_gradient)
         assert torch.isfinite(mapped_gradient).all()
         assert mapped_gradient.abs().sum() > 0
+
     torch.testing.assert_close(arep, values_before[0])
     torch.testing.assert_close(gexp, values_before[1])
     assert not hasattr(system, "model")

@@ -258,6 +258,7 @@ def run(
     else:
         s = calc_overlap(numbers, positions, par, dd)
         h = h0.hcore(positions, s)
+
     torch.testing.assert_close(h.mT.cpu(), h.cpu(), atol=tol, rtol=0.0)
     torch.testing.assert_close(ref.cpu(), h.cpu(), atol=tol, rtol=0.0)
 

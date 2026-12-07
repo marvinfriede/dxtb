@@ -70,12 +70,14 @@ def _cases() -> list:
                         )
                     ):
                         marks.append(pytest.mark.slow)
+
                     if driver == "libcint":
                         marks.append(
                             pytest.mark.skipif(
                                 not has_libcint, reason="libcint not available"
                             )
                         )
+
                     cases.append(
                         pytest.param(
                             name,
@@ -86,6 +88,7 @@ def _cases() -> list:
                             id=f"{method}-{driver}-{name}-{group}",
                         )
                     )
+
     return cases
 
 
@@ -109,6 +112,7 @@ def test_reference(name: str, method: str, driver: str, group: str) -> None:
     path = REFERENCE_DIR / "tblite" / method / f"{name}.npz"
     tblite, _, _ = load_reference(path)
     header = f"{method}-{driver} {name} [{group}] vs. tblite"
+
     # The tblite 0.7.0 Fe(CO)5 archive used the old Stewart 4sp basis;
     # GFN1 Fe(CO)5 gradients are validated against live tblite 0.8.0.
     tblite_keys = [

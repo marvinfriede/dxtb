@@ -197,6 +197,7 @@ def test_setup_schema_and_pytree_roundtrip() -> None:
     assert rebuilt.damping_function is setup.damping_function
     for name in ("numbers", "rcov", "rvdw", "r4r2", "cutoff"):
         assert getattr(rebuilt, name) is getattr(setup, name)
+
     assert rebuilt.ref.cn is setup.ref.cn
 
 
@@ -456,6 +457,7 @@ def test_classical_list_evaluates_system_owned_d3_core() -> None:
     assert contributions.keys() == result_contributions.keys()
     for label, energy in contributions.items():
         torch.testing.assert_close(energy, result_contributions[label])
+
     torch.testing.assert_close(
         contributions[d3_component.label], dispersion_d3_energy(core, positions)
     )

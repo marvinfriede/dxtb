@@ -112,4 +112,5 @@ class ScreenedThreeBody(ThreeBodyDamping):
             reff = _effective_radius(self, param, r, rdamp, three_body=True)
             ratio = r / (r + reff)
             damp = damp * (ratio * ratio * ratio)
+
         return self.value(param, "s9") * damp

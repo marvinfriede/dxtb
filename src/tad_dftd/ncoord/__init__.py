@@ -100,6 +100,7 @@ def coordination_number(
             f"Shape of covalent radii {rcov.shape} is not consistent with "
             f"({numbers.shape})."
         )
+
     if numbers.shape != positions.shape[:-1]:
         raise ValueError(
             f"Shape of positions ({positions.shape[:-1]}) is not consistent "

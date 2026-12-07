@@ -271,6 +271,7 @@ def test_c6_d4_eeqbc_rejected() -> None:
     d4 = D4Model(qmodel="eeqbc")
     with pytest.raises(NotImplementedError, match="not supported in this release"):
         d4.environment(mol)
+
     with pytest.raises(NotImplementedError, match="not supported in this release"):
         d4.weights(mol, Environment(cn=torch.zeros(mol.numbers.shape), q=torch.zeros(mol.numbers.shape)))
 
@@ -517,6 +518,7 @@ def test_dgwdq_analytical_vs_autograd(
             )
             if grad_q is None:
                 grad_q = torch.zeros_like(q)
+
             assert torch.allclose(dgwdq[..., iref], grad_q, rtol=1e-11, atol=1e-11)
         else:
             # D4S / D4Srev: gw has shape (..., nat, nel, 7)
@@ -526,6 +528,7 @@ def test_dgwdq_analytical_vs_autograd(
             )
             if grad_q is None:
                 grad_q = torch.zeros_like(q)
+
             assert torch.allclose(
                 dgwdq[..., iref].sum(dim=-1), grad_q, rtol=1e-11, atol=1e-11
             )
@@ -539,6 +542,7 @@ def test_dgwdq_analytical_vs_autograd(
     w_test = torch.linspace(0.5, 1.5, mol.numbers.shape[0], dtype=torch.float64)
     loss_c6 = (c6 * w_test.unsqueeze(0)).sum()
     (grad_c6_q,) = torch.autograd.grad(loss_c6, q)
+
     # d/dq_i of sum_{a,b} C6_{ab} w_b = sum_b dc6dq[i,b]*w_b + sum_a dc6dq[i,a]*w_i
     expected_grad = (dc6dq * w_test.unsqueeze(0)).sum(dim=-1) + dc6dq.sum(dim=-1) * w_test
     assert torch.allclose(grad_c6_q, expected_grad, rtol=1e-11, atol=1e-11)
@@ -554,6 +558,7 @@ def test_charge_model_aliases() -> None:
 
     with pytest.raises(NotImplementedError, match="not supported in this release"):
         dftd4(mol, param, qmodel="eeqbc")
+
     with pytest.raises(NotImplementedError, match="not supported in this release"):
         dftd4(mol, param, qmodel="eeqbc2025")
 
@@ -926,6 +931,7 @@ def test_conformance_d4_d4s_d4srev_mol_and_pbc(
         model=model_name,
         cutoff=cutoff,
     )
+
     # Note: tad_multicharge wraps periodic positions into the unit cell before
     # building Wigner-Seitz Ewald sums (unlike multicharge 0.5.0, which changes
     # periodic EEQ charges by ~5e-7 and energies by ~1e-8..4e-8).

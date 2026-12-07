@@ -75,6 +75,7 @@ class BaseResult:
     def freqs_unit(self, value: str) -> None:
         if value not in self.converter_freqs:
             raise ValueError(f"Unsupported frequency unit: {value}")
+
         self._freqs_unit = value
 
     def _convert(
@@ -104,6 +105,7 @@ class BaseResult:
         """
         if unit not in converter:
             raise ValueError(f"Unsupported unit for conversion: {unit}")
+
         return value * converter[unit]
 
     def save_prop_to_pt(
@@ -122,9 +124,11 @@ class BaseResult:
         slots = get_all_slots(self)
         if prop not in slots and prop not in [s[1:] for s in slots]:
             raise ValueError(f"Invalid property: {prop}")
+
         if filepath is None:
             name = self.__class__.__name__.casefold().replace("result", "")
             filepath = f"{name}-{prop.replace('_', '')}.pt"
+
         # use custom __getitem__ method to apply unit conversion when defined
         torch.save(self[prop].detach(), filepath)
 
@@ -137,10 +141,12 @@ class BaseResult:
         # Check if key is a property first (properties won't be in __slots__)
         if isinstance(getattr(self.__class__, key, None), property):
             return getattr(self, key)
+
         slots = get_all_slots(self)
         k = key if key in slots else f"_{key}"
         if k in slots:
             return getattr(self, k)
+
         raise KeyError(
             f"Invalid key: '{k}'. Possible keys: '{', '.join(slots)}'."
         )
@@ -152,6 +158,7 @@ class BaseResult:
             parts.append(
                 f"{s.lstrip('_')}: {attr if 'unit' in s else attr.shape}"
             )
+
         return f"{self.__class__.__name__}({', '.join(parts)})"
 
     def __repr__(self) -> str:  # pragma: no cover

@@ -144,6 +144,7 @@ class SCFProblem:
             and self.potential_layout is None
         ):
             raise ValueError("Potential SCF requires a MultipoleLayout.")
+
         if (
             self.variable is not SCFVariable.POTENTIAL
             and self.potential_layout is not None
@@ -161,11 +162,14 @@ class SCFProblem:
         )
         if self.variable is SCFVariable.CHARGE:
             return scf_map(x, self.inputs, **kw)
+
         if self.variable is SCFVariable.POTENTIAL:
             assert self.potential_layout is not None
             return potential_map(x, self.inputs, self.potential_layout, **kw)
+
         if self.variable is SCFVariable.FOCK:
             return fock_map(x, self.inputs, **kw)
+
         raise ValueError(f"Unsupported SCF variable {self.variable!r}.")
 
     def map_primal(self, x: Tensor) -> tuple[Tensor, tuple[object, ...]]:
@@ -182,8 +186,10 @@ class SCFProblem:
         """Project inactive AO entries on Fock iterates; identity for 1D multipoles."""
         if self.variable is not SCFVariable.FOCK:
             return x
+
         if self.inputs.all_orbitals_active and x.device.type == "cpu":
             return x
+
         om = self.inputs.orbital_mask
         return torch.where(
             om[..., :, None] & om[..., None, :], x, self.inputs.integrals.hcore
@@ -195,13 +201,16 @@ class SCFProblem:
         if self.variable is SCFVariable.FOCK:
             if self.inputs.all_orbitals_active and delta.device.type == "cpu":
                 return delta
+
             return torch.where(om[..., :, None] & om[..., None, :], delta, 0.0)
+
         if (
             self.inputs.all_orbitals_active
             and self.inputs.all_atoms_active
             and delta.device.type == "cpu"
         ):
             return delta
+
         layout = (
             self.inputs.charge_layout
             if self.variable is SCFVariable.CHARGE
@@ -239,4 +248,5 @@ class SCFProblem:
             )
         else:
             final = step
+
         return final, potential_from_charges(final.charges, self.inputs)

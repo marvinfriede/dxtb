@@ -84,6 +84,7 @@ def test_system_owns_frozen_repulsion_setup(method) -> None:
     )
     with pytest.raises(FrozenInstanceError):
         rep_setup.cutoff = torch.tensor(1.0)  # type: ignore[misc]
+
     first = rep.get_cache(numbers, system.ihelp)
     second = rep.get_cache(numbers, system.ihelp)
     assert type(first) is RepulsionSetup
@@ -187,6 +188,7 @@ def test_core_repulsion_ignores_legacy_object_parameter_mutation() -> None:
     setup_cutoff = system.classical_cache["Repulsion"].cutoff.clone()
     with torch.no_grad():
         system.classicals.get_interaction("Repulsion").cutoff.fill_(0.0)
+
     after = system.singlepoint(positions.clone())
     after_repulsion = dict(after.classical)["Repulsion"]
     torch.testing.assert_close(after_repulsion, before_repulsion)
@@ -199,6 +201,7 @@ def test_core_repulsion_ignores_legacy_object_parameter_mutation() -> None:
     ]
     with torch.no_grad():
         parameter.mul_(1.3)
+
     fresh = model.setup(numbers)
     fresh_result = fresh.singlepoint(positions)
     fresh_repulsion = dict(fresh_result.classical)["Repulsion"]

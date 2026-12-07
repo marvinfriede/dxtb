@@ -190,6 +190,7 @@ class D3Model(DispersionModel):
             energy = energy + self.dispersion3(
                 structure, param, c6, pairs.disp3, damping.three
             )
+
         return energy
 
     def environment(
@@ -228,6 +229,7 @@ class D3Model(DispersionModel):
             )
         else:
             env = Environment(cn=cn)
+
         w = self._weights(structure, env, ref)
         c6 = self._coefficients(structure, w, ref).dense()
         radii = pair_radii(structure, self.rvdw_table, self.r4r2_table)
@@ -240,6 +242,7 @@ class D3Model(DispersionModel):
         """`structure` with validated atomic numbers."""
         if ref is None:
             ref = self._reference(structure)
+
         return structure.replace(
             numbers=_validate_d3_numbers(
                 structure.numbers, max_elem=int(ref.cn.shape[-2]) - 1
@@ -271,6 +274,7 @@ class D3Model(DispersionModel):
     def _reference(self, structure: Structure) -> Reference:
         if self.ref is not None:
             return self.ref
+
         return _default_reference(structure.positions)
 
 
@@ -347,6 +351,7 @@ class D3SModel(DispersionModel):
             energy = energy + self.dispersion3(
                 structure, param, c6, pairs.disp3, damping.three
             )
+
         return energy
 
     def environment(
@@ -407,6 +412,7 @@ class D3SModel(DispersionModel):
             )
         else:
             env = Environment(cn=cn)
+
         c6 = self._coefficients(
             structure,
             env,
@@ -444,6 +450,7 @@ class D3SModel(DispersionModel):
                 ref,
                 wfpair,
             )
+
         return factored_c6_d3s(
             structure.numbers,
             torch.zeros_like(structure.positions[..., 0]),
@@ -455,15 +462,18 @@ class D3SModel(DispersionModel):
     def _reference(self, structure: Structure) -> Reference:
         if self.ref is not None:
             return self.ref
+
         return _default_reference_d3s(structure.positions)
 
     def _wfpair(self, structure: Structure) -> Tensor:
         if self.wfpair_table is None:
             return resolve_table(WFPAIR_D3S, structure.positions)
+
         out = resolve_table(self.wfpair_table, structure.positions)
         if out.shape != (95, 95):
             raise ValueError(
                 "'wfpair_table' for D3S must have shape (95, 95), "
                 f"got {tuple(out.shape)}."
             )
+
         return out

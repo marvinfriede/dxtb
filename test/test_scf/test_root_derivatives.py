@@ -118,6 +118,7 @@ _CONVERGERS = {
 def _mixer_name(converger: type | str) -> str:
     if isinstance(converger, str):
         return converger
+
     return {
         LinearConverger: "linear",
         AndersonConverger: "anderson",
@@ -157,8 +158,10 @@ def _case(
             if source.spin is None
             else source.spin.to(device="cpu", dtype=dtype).reshape(-1)
         )
+
     if positions_override is not None:
         positions = positions_override
+
     options = {
         "mixer": _mixer_name(converger),
         "variable": SCFVariable(variable),
@@ -176,8 +179,10 @@ def _case(
     }
     if int_driver is not None:
         options["int_driver"] = int_driver
+
     if field is None:
         field = torch.zeros(3, **dd)
+
     # The public parameter constants are lazy loaders. Their ``__eq__``
     # compares loaded values, so two not-yet-loaded loaders compare equal.
     # Use identity to preserve the requested model before either is loaded.
@@ -269,10 +274,13 @@ def _initial_state(case, inputs) -> tuple[Tensor, object | None]:
     variable = case.system.config.scf.variable
     if variable is SCFVariable.CHARGE:
         return initial.pack(layout), None
+
     if variable is SCFVariable.POTENTIAL:
         return potential_initial_guess(initial, inputs)
+
     if variable is SCFVariable.FOCK:
         return fock_initial_guess(initial, inputs), None
+
     raise ValueError(f"Unknown SCF variable: {variable}")
 
 
@@ -280,11 +288,14 @@ def _map_fn(case, inputs, layout):
     variable = case.system.config.scf.variable
     if variable is SCFVariable.CHARGE:
         return lambda x: scf_map(x, inputs)
+
     if variable is SCFVariable.POTENTIAL:
         assert layout is not None
         return lambda x: potential_map(x, inputs, layout)
+
     if variable is SCFVariable.FOCK:
         return lambda x: fock_map(x, inputs)
+
     raise ValueError(f"Unknown SCF variable: {variable}")
 
 
@@ -300,6 +311,7 @@ def _run_root(
     del eager
     if converger is None:
         converger = type(case.system.config.scf.converger)
+
     config = replace(
         case.system.config.scf,
         mixer=_mixer_name(converger),
@@ -433,6 +445,7 @@ def test_solver_outcome_retains_the_convergence_tested_input(
             rtol=0,
             atol=0,
         )
+
     torch.testing.assert_close(
         record.residual,
         record.outcome.step.mapped_x - record.root,
@@ -542,6 +555,7 @@ def test_fixed_trip_outcome_retains_accepted_map_input(
     assert static_short.converged and static_long.converged
     assert static_short.map_count == short.map_count
     assert static_long.map_count == long.map_count
+
     # Static schedule evaluates initialization plus all ``maxiter`` trips.
     assert static_short.solver_map_evaluations == 36
     assert static_long.solver_map_evaluations == 46
@@ -574,6 +588,7 @@ def test_fixed_trip_outcome_retains_accepted_map_input(
             rtol=0,
             atol=0,
         )
+
     torch.testing.assert_close(short.residual, long.residual, rtol=0, atol=0)
     torch.testing.assert_close(
         short.reported_residual, long.reported_residual, rtol=0, atol=0
@@ -600,6 +615,7 @@ def test_fixed_trip_outcome_retains_accepted_map_input(
             rtol=0,
             atol=0,
         )
+
     torch.testing.assert_close(
         long.residual,
         long.outcome.step.mapped_x - long.root,
@@ -653,6 +669,7 @@ def test_fixed_trip_exhaustion_retains_last_selected_map_input(
     )
 
     assert not record.converged
+
     # Initialization plus the one requested fixed trip.
     assert record.map_count == 2
     assert record.solver_map_evaluations == 2
@@ -718,6 +735,7 @@ def _request_root_derivative(converged: Tensor, derivative_request):
         raise SCFConvergenceError(
             "Physical-root derivatives require converged roots"
         )
+
     return derivative_request()
 
 
@@ -738,7 +756,9 @@ def test_host_preflight_rejects_nonconverged_root_status() -> None:
             SCFConvergenceError, match="require converged roots"
         ):
             _request_root_derivative(converged, derivative_request)
+
         assert not entered_transform
+
     assert (
         _request_root_derivative(torch.tensor([True, True]), derivative_request)
         == "derivative"
@@ -837,6 +857,7 @@ def _fresh_physical_fd(quantity: str, step: float) -> float:
                 for offset in (1.0, 0.0, -1.0)
             ]
             alpha.append(-(values[0] - 2.0 * values[1] + values[2]) / step**2)
+
         return (alpha[1] - alpha[0]) / (2.0 * step)
 
     raise ValueError(f"Unknown physical finite-difference quantity: {quantity}")
@@ -892,6 +913,7 @@ def test_no2_tight_root_third_order_reference(
         target = field if quantity == "hyperpolarizability" else geometry
         third = torch.autograd.grad(-second, target)[0]
         thirds.append(float(third.detach()))
+
     physical_fd = [
         _fresh_physical_fd(quantity, step) for step in (1.0e-3, 5.0e-4)
     ]
@@ -930,6 +952,7 @@ def test_fixed_point_map_variable_contract(
         expected_result = expected(initial, case.inputs, layout)
     else:
         expected_result = expected(initial, case.inputs)
+
     actual = map_fn(initial)
     torch.testing.assert_close(actual.mapped_x, expected_result.mapped_x)
     torch.testing.assert_close(actual.hamiltonian, expected_result.hamiltonian)
@@ -958,6 +981,7 @@ def test_simple_and_anderson_reach_the_same_h2_root_and_response(
         assert record.converged
         assert float(record.residual.abs().max()) < 1.0e-10
         records[converger] = record
+
     torch.testing.assert_close(
         records[LinearConverger].root,
         records[AndersonConverger].root,
@@ -1005,6 +1029,7 @@ def test_simple_and_anderson_reach_the_same_h2_root_and_response(
         first = torch.autograd.grad(value, parameter, create_graph=True)[0]
         second = torch.autograd.grad(first, parameter)[0]
         derivatives.append(torch.stack((first, second)))
+
     torch.testing.assert_close(
         derivatives[0], derivatives[1], rtol=1.0e-5, atol=2.0e-7
     )

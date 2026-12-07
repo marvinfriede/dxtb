@@ -140,6 +140,7 @@ class Result:
         """Return the immutable integral matrices when evaluated."""
         if self.hcore is None or self.overlap is None:
             return None
+
         return IntegralMatrices(
             hcore=self.hcore,
             overlap=self.overlap,
@@ -152,6 +153,7 @@ class Result:
         totals: dict[str, int] = {}
         for name, _ in self.classical:
             totals[name] = totals.get(name, 0) + 1
+
         counts: dict[str, int] = {}
         cls_map: dict[str, dict[str, float]] = {}
         for name, val in self.classical:
@@ -165,7 +167,9 @@ class Result:
             while disp in cls_map:
                 occ += 1
                 disp = f"{name} ({occ})"
+
             cls_map[disp] = {"value": val.sum().item()}
+
         ctotal = sum(v.sum().item() for _, v in self.classical)
         scf_e = 0.0 if self.scf is None else self.scf.sum().item()
         free_e = 0.0 if self.fenergy is None else self.fenergy.sum().item()
@@ -197,12 +201,15 @@ class Result:
         """Right-pad and stack per-structure 1D :class:`Result` instances."""
         if not results:
             raise ValueError("Result.pack requires at least one Result.")
+
         r0 = results[0]
         mat = max(int(r.energy.shape[-1]) for r in results)
         if target_atoms is not None:
             if target_atoms < mat:
                 raise ValueError(f"target_atoms ({target_atoms}) < {mat}.")
+
             mat = target_atoms
+
         mao = max(
             (
                 int(r.charges.mono.shape[-1])
@@ -261,9 +268,11 @@ def _pad_to(
 ) -> Tensor | None:
     if items[0] is None:
         return None
+
     if not tail:
         shp = items[0].shape
         return torch.stack([t.reshape(shp) for t in items])  # type: ignore[union-attr]
+
     nt = len(tail)
     out = []
     for t in items:
@@ -274,12 +283,14 @@ def _pad_to(
             for x in (0, tgt - cur)
         ]
         out.append(F.pad(t, spec) if any(spec) else t)
+
     return torch.stack(out, dim=0)
 
 
 def _pack_multipole(cls: type, items: Sequence[Any], mao: int, mat: int) -> Any:
     if items[0] is None:
         return None
+
     return cls(
         mono=_pad_to([x.mono for x in items], (mao,)),
         dipole=_pad_to([x.dipole for x in items], (mat, 3)),
@@ -302,6 +313,7 @@ def _flatten_result(
                 if f.name == "classical"
                 else val
             )
+
     return ch, (tuple(names), lbls)
 
 
@@ -322,6 +334,7 @@ def _unflatten_result(
     vals: dict[str, object] = {f.name: None for f in fields(Result)}
     for n, c in zip(names, children):  # type: ignore[arg-type]
         vals[n] = tuple(zip(lbls, c)) if n == "classical" else c
+
     return Result(**vals)  # type: ignore[arg-type]
 
 

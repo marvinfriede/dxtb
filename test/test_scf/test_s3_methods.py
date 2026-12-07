@@ -152,6 +152,7 @@ def test_terminal_map_does_not_advance_anderson_history(monkeypatch) -> None:
                 mapped_x=torch.full_like(mapped.mapped_x, torch.nan),
                 density=torch.full_like(mapped.density, torch.nan),
             )
+
         return mapped
 
     def record(

@@ -81,6 +81,7 @@ def test_exponent_gradient_matches_fd(
     """Analytical SCF exponent gradients match finite differences on drivers."""
     if driver == "libcint" and not has_libcint:
         pytest.skip("libcint not available")
+
     dd: DD = {"dtype": torch.double, "device": DEVICE}
     numbers = samples[name]["numbers"].to(DEVICE)
     positions = samples[name]["positions"].to(**dd)
@@ -108,8 +109,10 @@ def _integral_objective(matrices) -> Tensor:
     val = (matrices.overlap * 1.3 + matrices.hcore * 0.7).square().sum()
     if matrices.dipole is not None:
         val = val + (matrices.dipole * 0.5).square().sum()
+
     if matrices.quadrupole is not None:
         val = val + (matrices.quadrupole * 0.3).square().sum()
+
     return val
 
 
@@ -174,6 +177,7 @@ def test_reused_setup_independent_position_gradients(driver: str) -> None:
                 build_integral_matrices(isetup, h0, pos2 - dp, 0.0)
             )
             fd2[ia, ic] = (vp - vm) / (2 * eps)
+
     torch.testing.assert_close(g2, fd2, atol=1e-7, rtol=1e-6)
 
 
@@ -303,6 +307,7 @@ def test_parameter_setup_repeated_slater_gradients_and_transforms(
         ep = energy_of_slater(base_slater + ds)
         em = energy_of_slater(base_slater - ds)
         fd_grad[idx] = (ep - em) / (2 * eps)
+
     torch.testing.assert_close(g1, fd_grad, atol=1e-7, rtol=1e-6)
 
     jr = jacrev(energy_of_slater)(base_slater)
@@ -329,4 +334,5 @@ def test_parameter_setup_repeated_slater_gradients_and_transforms(
             -energy_for_slater_and_geom(base_slater - ds, p_minus), p_minus
         )
         fd_forces[..., idx] = (f_plus - f_minus) / (2 * eps)
+
     torch.testing.assert_close(mixed_jac, fd_forces, atol=1e-7, rtol=1e-6)

@@ -61,6 +61,7 @@ def _evaluate(batch: str, mode: str, create_graph: bool) -> None:
     if mode == "energy":
         with torch.no_grad():
             calc.singlepoint(positions)
+
         return
 
     pos = positions.clone().requires_grad_(True)

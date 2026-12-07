@@ -66,10 +66,12 @@ def main() -> int:
     with torch.no_grad():
         orig_gexp = gexp.item()
         gexp.fill_(orig_gexp + dparam / 2)
+
     energy1, force1 = get_energy_force(calc)
 
     with torch.no_grad():
         gexp.fill_(orig_gexp - dparam / 2)
+
     energy2, force2 = get_energy_force(calc)
     with torch.no_grad():
         gexp.fill_(orig_gexp)
@@ -86,10 +88,12 @@ def main() -> int:
     with torch.no_grad():
         orig_level = levels_o[0].item()
         levels_o[0] = orig_level + dparam / 2
+
     energy1, force1 = get_energy_force(calc)
 
     with torch.no_grad():
         levels_o[0] = orig_level - dparam / 2
+
     energy2, force2 = get_energy_force(calc)
     with torch.no_grad():
         levels_o[0] = orig_level

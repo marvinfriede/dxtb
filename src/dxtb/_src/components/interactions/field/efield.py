@@ -71,7 +71,6 @@ def build_electric_field_cache(
 
     # (..., nat, 3)
     vdp = field.expand_as(positions)
-
     return ElectricFieldCache(vat=vat, vdp=vdp)
 
 

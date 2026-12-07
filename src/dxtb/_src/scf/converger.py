@@ -92,6 +92,7 @@ class LinearConverger:
         del problem, step
         if converger_state is not None:
             raise TypeError("LinearConverger does not retain method history.")
+
         return SCFConvergerProposal(
             x=simple_mix(x, context.proposal_x, context.damp), state=None
         )

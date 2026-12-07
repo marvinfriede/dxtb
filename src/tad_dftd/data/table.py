@@ -47,6 +47,7 @@ __all__ = [
 def _unwrap_functorch(x: Tensor) -> Tensor:
     while torch._C._functorch.is_functorch_wrapped_tensor(x):
         x = torch._C._functorch.get_unwrapped(x)
+
     return x
 
 
@@ -78,7 +79,9 @@ def guard_numbers(
         if format_bad:
             bad = int(raw_num[raw_inv][0].item())
             raise ValueError(message.format(bad=bad))
+
         raise ValueError(message)
+
     return numbers
 
 
@@ -153,17 +156,20 @@ def element_table(
     if name == "rdamp_table":
         if table is None:
             return resolve_table(VDW_PAIRWISE_119, like)
+
         out = resolve_table(table, like)
         if out.ndim != 2 or out.shape[0] != out.shape[1] or out.shape[0] < 11:
             raise ValueError(
                 f"'{name}' is a pairwise table indexed by atomic number, of "
                 f"square shape (n, n), got shape {tuple(out.shape)}."
             )
+
         return out
 
     if name == "rvdw_table":
         if table is None:
             return resolve_table(VDW_PAIRWISE_119, like)
+
         out = resolve_table(table, like)
         if out.shape not in ((104, 104), (119, 119)):
             raise ValueError(
@@ -171,6 +177,7 @@ def element_table(
                 f"(104, 104) or (119, 119), not one value per atom or atom pair "
                 f"(got shape {tuple(out.shape)})."
             )
+
         return out
 
     default, shape = TABLES[name]

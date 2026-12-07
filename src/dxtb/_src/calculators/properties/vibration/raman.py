@@ -91,6 +91,7 @@ class RamanResult(BaseResult):
     def ints_unit(self, value: str) -> None:
         if value not in self.converter_ints:
             raise ValueError(f"Unsupported intensity unit: {value}")
+
         self._ints_unit = value
 
     # depolarization ratio
@@ -142,10 +143,13 @@ class RamanResult(BaseResult):
         """
         if value == "freqs":
             return self._convert(self.freqs, unit, self.converter_freqs)
+
         if value == "ints":
             return self._convert(self.ints, unit, self.converter_ints)
+
         if value == "depol":
             raise NotImplementedError("Depolarization ratio is unitless.")
+
         raise ValueError(f"Unsupported value for conversion: {value}")
 
     def use_common_units(self) -> None:
@@ -227,5 +231,4 @@ def raman_ints_depol(da_dr: Tensor, modes: Tensor) -> tuple[Tensor, Tensor]:
         storch.safe_divide(1.5 * g, 5.0 * a2 + 2.0 * g),
         torch.tensor(0.0, device=a.device, dtype=a.dtype),
     )
-
     return ints, depol

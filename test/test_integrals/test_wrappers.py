@@ -362,6 +362,7 @@ def test_normalization_origin_shift_and_quadrupole_ordering() -> None:
         GFN2_XTB,
         driver=labels.INTDRIVER_PYTORCH,
     )
+
     # 9-component Cartesian ordering (xx, xy, xz, yx, yy, yz, zx, zy, zz)
     assert q_norm.shape == (9, 6, 6)
     for a in range(3):

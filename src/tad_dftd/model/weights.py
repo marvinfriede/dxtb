@@ -303,6 +303,7 @@ def _d4_charge_scale(
         z = zeta_tanh(a_i, b_i, c_i, d_i, ref_q, q_i, mask=valid_ref)
         if not with_dgwdq:
             return z
+
         dz = dzeta_tanh(a_i, b_i, c_i, d_i, ref_q, q_i, mask=valid_ref)
         return z, dz
 
@@ -323,6 +324,7 @@ def _d4_charge_scale(
     z = zeta(ga, gi, qref_eff, qmod_eff, mask=valid_ref)
     if not with_dgwdq:
         return z
+
     dz = dzeta(ga, gi, qref_eff, qmod_eff, mask=valid_ref)
     return z, dz
 
@@ -468,6 +470,7 @@ def weight_references_d4(
         )
         if dgwk is not None:
             return gwk * z, dgwk * z, gwk * dz
+
         return gwk * z, gwk * dz
 
     z = _d4_charge_scale(
@@ -485,6 +488,7 @@ def weight_references_d4(
     )
     if dgwk is not None:
         return gwk * z, dgwk * z
+
     return gwk * z
 
 
@@ -671,6 +675,7 @@ def zeta(
     pos = qmod > 0.0
     if mask is not None:
         pos = pos & mask
+
     safe_qmod = torch.where(pos, qmod, torch.ones_like(qmod))
     exponent = c * (1.0 - qref / safe_qmod)
     val = torch.exp(a * (1.0 - torch.exp(torch.clamp(exponent, max=50.0))))
@@ -680,6 +685,7 @@ def zeta(
     out = torch.where(pos, val, fallback)
     if mask is not None:
         out = torch.where(mask, out, torch.zeros_like(out))
+
     return out
 
 
@@ -698,6 +704,7 @@ def dzeta(
     pos = qmod > 0.0
     if mask is not None:
         pos = pos & mask
+
     safe_qmod = torch.where(pos, qmod, torch.ones_like(qmod))
     exponent = c * (1.0 - qref / safe_qmod)
     exp_term = torch.exp(torch.clamp(exponent, max=50.0))
@@ -725,6 +732,7 @@ def zeta_tanh(
     valid = zeta_ref != 0.0
     if mask is not None:
         valid = valid & mask
+
     safe_ref = torch.where(valid, zeta_ref, torch.ones_like(zeta_ref))
     return torch.where(valid, zeta_mod / safe_ref, torch.zeros_like(zeta_mod))
 
@@ -749,6 +757,7 @@ def dzeta_tanh(
     valid = zeta_ref != 0.0
     if mask is not None:
         valid = valid & mask
+
     safe_ref = torch.where(valid, zeta_ref, torch.ones_like(zeta_ref))
     return torch.where(valid, dzeta_mod / safe_ref, torch.zeros_like(dzeta_mod))
 

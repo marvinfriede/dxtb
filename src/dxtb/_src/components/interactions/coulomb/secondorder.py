@@ -112,6 +112,7 @@ def _hashable_average(average: AveragingFunction) -> AveragingFunction:
         hash(average)
     except TypeError:
         return _UnhashableAveragingContext(average)
+
     return average
 
 
@@ -206,11 +207,14 @@ class ES2(Interaction):
                 device=self.hubbard.device,
                 dtype=self.hubbard.dtype,
             )
+
         if self.shell_resolved and self.lhubbard is None:
             updates["shell_resolved"] = False
+
         average = _hashable_average(self.average)
         if average is not self.average:
             updates["average"] = average
+
         return updates
 
     # pylint: disable=unused-argument
@@ -246,8 +250,10 @@ class ES2(Interaction):
         """
         if numbers is None:
             raise ValueError("Atomic numbers are required for ES2 cache.")
+
         if positions is None:
             raise ValueError("Positions are required for ES2 cache.")
+
         if ihelp is None:
             raise ValueError("IndexHelper is required for ES2 cache creation.")
 
@@ -307,6 +313,7 @@ class ES2(Interaction):
         """
         if positions is None:
             raise ValueError("Positions are required for the ES2 cache.")
+
         return build_es2_cache(setup, positions)
 
     def get_atom_coulomb_matrix(
@@ -668,7 +675,6 @@ def new_es2(
     lhubbard = (
         par.get_elem_param(unique, "lgam") if shell_resolved is True else None
     )
-
     return ES2(
         hubbard=hubbard.to(**dd),
         lhubbard=None if lhubbard is None else lhubbard.to(**dd),

@@ -420,6 +420,7 @@ def dftd(
             checkpoint=checkpoint,
             **kwargs,
         )
+
     raise NotImplementedError(
         f"Dispersion model '{model}' is not yet wired into dftd()."
     )
@@ -449,6 +450,7 @@ def get_properties(
             raise NotImplementedError(
                 f"Dispersion model '{model}' is not yet wired into get_properties()."
             )
+
         model_inst = cls(cutoff=cut, **kwargs)
 
     return model_inst.get_properties(structure, pairs=pairs, cn=cn, q=q)
@@ -471,6 +473,7 @@ def _legacy_damping_param(
             a1=defaults.A1 if raw_param.a1 is None else raw_param.a1,
             a2=defaults.A2 if raw_param.a2 is None else raw_param.a2,
         )
+
     merged: dict[str, Any] = {
         "s6": defaults.S6,
         "s8": defaults.S8,
@@ -480,6 +483,7 @@ def _legacy_damping_param(
     }
     if allow_unknown:
         return DampingParam.from_dict(merged)
+
     return as_damping_param(merged)
 
 
@@ -545,6 +549,7 @@ def dispersion(
                 )
             )
             damping = Damping(two=two, three=def_damp.three)
+
         raw_param = dparam_legacy
 
     d3 = D3Model(
@@ -556,6 +561,7 @@ def dispersion(
     )
     if pairs is None:
         pairs = DensePairs()
+
     dparam, damp, prs = d3._prepare(mol, raw_param, damping, pairs)
 
     if isinstance(prs, DensePairs):
@@ -589,6 +595,7 @@ def dispersion(
             max_triples=max_triples,
             checkpoint=checkpoint,
         )
+
     return energy
 
 
@@ -752,14 +759,18 @@ def validate_numbers(
         return _validate_d1_numbers(
             numbers, D1_C6(device=numbers.device, dtype=torch.float64)
         )
+
     if model_id == DispersionModelId.D2:
         return _validate_d2_numbers(
             numbers, D2_C6(device=numbers.device, dtype=torch.float64)
         )
+
     if model_id == DispersionModelId.D3:
         return _validate_d3_numbers(numbers)
+
     if model_id == DispersionModelId.D3S:
         return _validate_d3s_numbers(numbers)
+
     if model_id in (DispersionModelId.D4, DispersionModelId.D4S):
         numbers = _validate_d4_numbers(numbers)
         if q is None and qmodel.lower().strip() in ("eeq", "eeq2019"):
@@ -770,9 +781,12 @@ def validate_numbers(
                 f"Structure contains unsupported element for 'eeq' charge model "
                 f"(valid range: 1..{MAX_ELEM_EEQ}).",
             )
+
         return numbers
+
     if model_id == DispersionModelId.D4SREV:
         return _validate_d4srev_numbers(numbers)
+
     raise NotImplementedError(
         f"Dispersion model '{model}' is not supported by validate_numbers()."
     )

@@ -42,6 +42,7 @@ def test_integral_backend_node_matches_driver(
     """Backend metadata and concrete setup Node types stay coherent."""
     if driver == labels.INTDRIVER_LIBCINT and not has_libcint:
         pytest.skip("tad-libcint is unavailable")
+
     config = Config.create(method=labels.GFN1_XTB, int_driver=driver)
     model = Model(par=ParamModule(GFN1_XTB, dtype=torch.float64), config=config)
     system = model.setup(torch.tensor([1, 1], dtype=torch.int64))
@@ -57,6 +58,7 @@ def test_integral_backend_node_rejects_crossed_backend_type() -> None:
     """A selected backend cannot be relabeled as the other driver."""
     if not has_libcint:
         pytest.skip("cross-backend proof requires tad-libcint")
+
     numbers = torch.tensor([1, 1], dtype=torch.int64)
     config = Config.create(
         method=labels.GFN1_XTB, int_driver=labels.INTDRIVER_PYTORCH
@@ -78,6 +80,7 @@ def test_integral_backend_node_rejects_crossed_backend_type() -> None:
         pytorch_system.integral_setup.replace(
             backend=libcint_system.integral_setup.backend
         )
+
     with pytest.raises(TypeError, match="does not match driver"):
         libcint_system.integral_setup.replace(
             backend=pytorch_system.integral_setup.backend

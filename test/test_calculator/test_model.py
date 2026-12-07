@@ -57,9 +57,11 @@ def test_setup() -> None:
     assert not hasattr(system, "model")
     assert not hasattr(system, "integrals")
     assert not hasattr(system, "batch_mode")
+
     # the integral level follows the parametrization
     assert system.config.ints.level == labels.INTLEVEL_QUADRUPOLE
     assert model.config.ints.level != labels.INTLEVEL_QUADRUPOLE
+
     # the data of the classical contributions is part of the system
     assert list(system.classical_cache.caches) == [
         c.label for c in system.classicals.components
@@ -325,6 +327,7 @@ def test_custom_components_succeed_and_non_components_are_rejected() -> None:
 
     with pytest.raises(TypeError, match="Classical"):
         Model(par=par, classical=(object(),))  # type: ignore[arg-type]
+
     with pytest.raises(TypeError, match="Interaction"):
         Model(par=par, interaction=(object(),))  # type: ignore[arg-type]
 
@@ -500,6 +503,7 @@ def test_none_component_is_rejected() -> None:
     par = ParamModule(GFN1_XTB, **DD)
     with pytest.raises(TypeError, match="must not be None"):
         Model(par=par, classical=(None,))  # type: ignore[arg-type]
+
     with pytest.raises(TypeError, match="must not be None"):
         Model(par=par, interaction=(None,))  # type: ignore[arg-type]
 
@@ -566,7 +570,6 @@ def test_es3_custom_exact_replaces_excluded_builtin() -> None:
 
 def test_es2_subclass_evaluates_via_custom_interaction_path() -> None:
     """A custom ES2 subclass evaluates through SCF without taking the built-in slot."""
-
     cache_calls = []
 
     class ES2Extension(ES2):
@@ -645,6 +648,7 @@ def test_duplicate_migrated_interaction_labels_rejected(label: str) -> None:
     else:
         interaction1 = new_es3(torch.unique(numbers), par, dtype=torch.double)
         interaction2 = new_es3(torch.unique(numbers), par, dtype=torch.double)
+
     assert interaction1 is not None and interaction2 is not None
     with pytest.raises(ValueError, match=f"share the label '{label}'"):
         Model(par=par, interaction=(interaction1,)).setup(numbers)
@@ -762,6 +766,7 @@ def test_system_integral_setup_is_narrow(driver: str) -> None:
         assert not hasattr(setup.libcint, "par")
         assert not hasattr(setup.libcint, "basis")
         assert not hasattr(setup.libcint, "driver")
+
     if setup.pytorch is not None:
         assert not hasattr(setup.pytorch, "par")
         assert not hasattr(setup.pytorch, "driver")
@@ -824,6 +829,7 @@ def test_calculator_model_parameter_updates_and_repeated_gradients_single_and_ba
 
     with torch.no_grad():
         gam_param.add_(0.05)
+
     e3 = calc_1d.energy(pos_1d)
     assert not torch.isclose(e2, e3)
 
@@ -962,6 +968,7 @@ def test_param_module_ownership_and_zero_eval_constructions(
     )
 
     OutputHandler.verbosity = 0
+
     # Direct Model.setup with an owned ParamModule constructs zero extra modules.
     model = Model(par=pm, config=Config.create(int_driver=driver_id))
     _ = model.setup(numbers)
@@ -1079,6 +1086,7 @@ def test_internal_numerical_setups_reject_raw_param_and_models_wrap_once(
             assert v is params_before[k] and (
                 not v.is_floating_point() or v.dtype == torch.float64
             )
+
         for k, v in pm64.named_buffers():
             assert v is buffers_before[k] and (
                 not v.is_floating_point() or v.dtype == torch.float64

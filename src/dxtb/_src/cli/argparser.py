@@ -49,7 +49,6 @@ def is_file(path: str | Path) -> str | Path:
 
 def is_dir(path: str | Path) -> str | Path:
     p = Path(path)
-
     if p.is_file() is True:
         raise argparse.ArgumentTypeError(
             f"Cannot open '{path}': Is not a directory.",
@@ -189,6 +188,7 @@ class Formatter(argparse.HelpFormatter):
 
                 if action.option_strings or action.nargs in defaulting_nargs:
                     helper += "\n - default: %(default)s"
+
                 if action.type:
                     helper += "\n - type: %(type)s"
 
@@ -227,7 +227,6 @@ def parser(name: str = "dxtb", **kwargs: Any) -> argparse.ArgumentParser:
     argparse.ArgumentParser
         Container for command line arguments.
     """
-
     desc = kwargs.pop(
         "description",
         "dxtb - Fully differentiable extended tight-binding program.",

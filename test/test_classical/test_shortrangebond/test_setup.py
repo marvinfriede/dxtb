@@ -86,6 +86,7 @@ def test_setup_is_frozen_and_contains_only_resolved_values() -> None:
     }
     for value in vars(setup).values():
         assert not isinstance(value, (ParamModule, Model, ShortRangeBond))
+
     assert setup.r0.shape == numbers.shape
     assert setup.cnfak.shape == numbers.shape
     assert setup.en.shape == numbers.shape
@@ -108,6 +109,7 @@ def test_setup_is_frozen_and_contains_only_resolved_values() -> None:
     assert stacked.cn_cutoff == setup.cn_cutoff
     with pytest.raises(ValueError, match="different structure"):
         stack((setup, setup.replace(cn_cutoff=setup.cn_cutoff + 1.0)))
+
     with pytest.raises(FrozenInstanceError):
         setup.prefactor = torch.ones_like(setup.prefactor)  # type: ignore[misc]
 
@@ -274,6 +276,7 @@ def test_core_history_and_setup_authority() -> None:
     before = system.classical_cache["ShortRangeBond"].prefactor.clone()
     with torch.no_grad():
         system.classicals.get_interaction("ShortRangeBond").prefactor.add_(1.0)
+
     torch.testing.assert_close(
         system.classical_cache["ShortRangeBond"].prefactor, before
     )
@@ -284,6 +287,7 @@ def test_core_history_and_setup_authority() -> None:
     parameter = model.par.get("short_range.srb.prefactor")
     with torch.no_grad():
         parameter.mul_(1.5)
+
     fresh = model.setup(numbers)
     assert not torch.isclose(
         _srb_energy(fresh.singlepoint(positions_a)), value_a

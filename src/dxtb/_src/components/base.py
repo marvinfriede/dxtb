@@ -82,12 +82,16 @@ def _is_valid_cache(value: Any, nested: bool = False) -> bool:
     # Node containers reject `None`, so it is allowed only at the top level.
     if value is None:
         return not nested
+
     if isinstance(value, (Tensor, Node)):
         return True
+
     if isinstance(value, (list, tuple)):
         return all(_is_valid_cache(v, nested=True) for v in value)
+
     if isinstance(value, dict):
         return all(_is_valid_cache(v, nested=True) for v in value.values())
+
     return False
 
 
@@ -98,6 +102,7 @@ def _float_dtypes_and_devices(
     if isinstance(value, Tensor):
         fp = {value.dtype} if value.is_floating_point() else set()
         return fp, {value.device}
+
     if isinstance(value, Node):
         # A Node holds one floating-point dtype and one device (checked on
         # construction); it may hold no (floating-point) tensor at all.
@@ -106,21 +111,26 @@ def _float_dtypes_and_devices(
             dtypes.add(value.dtype)
         except AttributeError:
             pass
+
         try:
             devices.add(value.device)
         except AttributeError:
             pass
+
         return dtypes, devices
+
     items: Any = ()
     if isinstance(value, (list, tuple)):
         items = value
     elif isinstance(value, dict):
         items = value.values()
+
     dtypes, devices = set(), set()
     for v in items:
         d, dev = _float_dtypes_and_devices(v)
         dtypes |= d
         devices |= dev
+
     return dtypes, devices
 
 
@@ -153,6 +163,7 @@ def check_dd(name: str, value: Any, dd: DD) -> None:
             f"{sorted(str(d) for d in dtypes)}, but '{dd['dtype']}' is "
             "expected. Convert it with `.to(dtype=...)`."
         )
+
     if devices - {dd["device"]}:
         raise DeviceError(
             f"{name} is on device {sorted(str(d) for d in devices)}, but "
@@ -199,6 +210,7 @@ def validate_custom_cache(
             "ComponentCache), a tensor, None, or a list, tuple or dict of "
             f"Nodes and tensors; got {type(cache).__name__}."
         )
+
     if dd is not None:
         check_dd(f"The cache of '{component.label}'", cache, dd)
 

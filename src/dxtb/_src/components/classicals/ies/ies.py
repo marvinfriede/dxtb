@@ -265,6 +265,8 @@ class IES(Classical):
         """
         if not isinstance(cache, IESSetup):
             raise TypeError(f"Cache in {self.label} is not of type 'IESSetup'.")
+
         if charge is None:
             raise ValueError("Total molecular charge is required for IES.")
+
         return ies_energy(cache, positions, charge, solve_mode=solve_mode)

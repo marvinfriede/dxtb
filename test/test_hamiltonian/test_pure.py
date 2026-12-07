@@ -119,6 +119,7 @@ def test_pure_h0_matches_per_method_builder_and_explicit_refocc(
     overlap = torch.eye(
         ihelp.nao, dtype=positions.dtype, device=positions.device
     )
+
     # Include nonzero off-diagonal overlap elements so the explicit overlap is
     # observable in the returned H0 matrix.
     overlap = overlap + 0.05 * (torch.ones_like(overlap) - overlap)
@@ -181,6 +182,7 @@ def test_pure_h0_survives_prior_backward_and_integral_call_order(
     moved = positions + torch.tensor(
         [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0]], dtype=positions.dtype
     )
+
     # First ordering: overlap -> H0 -> dipole -> H0.
     dipole = build_dipole(integral_setup, positions)
     moved_leaf = moved.clone().requires_grad_()
@@ -222,6 +224,7 @@ def test_pure_gfn0_requires_charge() -> None:
 
     with pytest.raises(TypeError, match="overlap"):
         setup.hcore(positions)  # type: ignore[call-arg]
+
     with pytest.raises(ValueError, match="charge is required"):
         setup.hcore(positions, overlap)
 

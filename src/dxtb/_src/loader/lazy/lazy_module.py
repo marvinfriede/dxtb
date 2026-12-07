@@ -88,12 +88,12 @@ def attach_module(package_name: str, submodules: Sequence[str]) -> tuple[
         from dxtb._src.loader.lazy import attach_module
         __getattr__, __dir__, __all__ = attach_module(__name__, ["sub1", "sub2"])
     """
-
     __all__: list[str] = list(submodules)
 
     def __getattr__(name: str) -> Any:
         if name in submodules:
             return importlib.import_module(f"{package_name}.{name}")
+
         raise AttributeError(
             f"The module '{package_name}' has no attribute '{name}."
         )

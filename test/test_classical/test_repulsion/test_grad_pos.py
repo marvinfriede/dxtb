@@ -146,7 +146,6 @@ def calc_numerical_gradient(
     positions: Tensor, rep: Repulsion, cache: RepulsionSetup
 ) -> Tensor:
     """Calculate gradient numerically for reference."""
-
     n_atoms = positions.shape[0]
 
     # setup numerical gradient

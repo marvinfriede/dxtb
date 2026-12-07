@@ -77,6 +77,7 @@ def compute_1d_md_hermite(
         acc = terms[0]
         for term in terms[1:]:
             acc = acc + term
+
         return acc
 
     # E[(i, j)] = list over t = 0 .. i + j
@@ -89,15 +90,20 @@ def compute_1d_md_hermite(
             terms = []
             if t >= 1:
                 terms.append(xij * prev[t - 1])
+
             if t < n:
                 terms.append(x * prev[t])
+
             if t + 1 < n:
                 terms.append((t + 1) * prev[t + 1])
+
             out.append(total(terms))
+
         return out
 
     for i in range(1, la + 1):
         e_tab[(i, 0)] = step(e_tab[(i - 1, 0)], rpi)
+
     for i in range(la + 1):
         for j in range(1, lb + 1):
             e_tab[(i, j)] = step(e_tab[(i, j - 1)], rpj)
@@ -113,11 +119,15 @@ def compute_1d_md_hermite(
             terms = []
             if t >= 1:
                 terms.append(t * prev[t - 1])
+
             if t < n:
                 terms.append(rpc * prev[t])
+
             if t + 1 < n:
                 terms.append(xij * prev[t + 1])
+
             out.append(total(terms))
+
         m_tab.append(out)
 
     def contract(i: int, j: int, e: int) -> Tensor:

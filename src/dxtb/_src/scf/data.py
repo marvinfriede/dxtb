@@ -233,6 +233,7 @@ def mask_multipole_vector(
             f"Packed multipole shape {tuple(vec.shape)} does not match "
             f"layout size {layout.size}."
         )
+
     mono = torch.where(orbital_mask, vec[..., : layout.nao], 0.0)
     if not layout.has_dipole and not layout.has_quadrupole:
         return mono
@@ -245,7 +246,9 @@ def mask_multipole_vector(
         d = vec[..., off : off + 3 * layout.nat].reshape(*lead, layout.nat, 3)
         parts.append(torch.where(am, d, 0.0).reshape(*lead, 3 * layout.nat))
         off += 3 * layout.nat
+
     if layout.has_quadrupole:
         q = vec[..., off : off + 6 * layout.nat].reshape(*lead, layout.nat, 6)
         parts.append(torch.where(am, q, 0.0).reshape(*lead, 6 * layout.nat))
+
     return torch.cat(parts, dim=-1)

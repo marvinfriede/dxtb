@@ -89,6 +89,7 @@ def test_core_index_node_layout_conversion_and_stack(method, molecule) -> None:
     assert len(leaves) == 12
     for leaf, name in zip(leaves, _INDEX_FIELDS):
         assert leaf is getattr(index, name)
+
     assert spec.type is IndexHelper
     rebuilt = torch.utils._pytree.tree_unflatten(leaves, spec)
     assert isinstance(rebuilt, IndexHelper)
@@ -103,6 +104,7 @@ def test_core_index_node_layout_conversion_and_stack(method, molecule) -> None:
     assert converted is index
     for name in _INDEX_FIELDS:
         assert getattr(converted, name).dtype == torch.long
+
     cpu = index.to(device="cpu")
     assert isinstance(cpu, IndexHelper)
     assert cpu.shells_to_atom.device.type == "cpu"
@@ -225,6 +227,7 @@ def test_core_index_methods_match_indexhelper_and_gradients(
         )
     finally:
         torch._C._debug_only_display_vmap_fallback_warnings(False)
+
     assert not capsys.readouterr().err
     loop = torch.stack(
         [index.reduce_orbital_to_atom(values) for values in batched]

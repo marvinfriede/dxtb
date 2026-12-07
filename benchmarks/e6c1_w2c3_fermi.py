@@ -68,6 +68,7 @@ def rss_mib() -> float | None:
                 return float(line.split()[1]) / 1024.0
     except OSError:
         return None
+
     return None
 
 
@@ -175,6 +176,7 @@ def profile_map(prepared: Any, state: torch.Tensor, label: str) -> None:
         if record is not None:
             record["dense_solve_calls"] += 1
             record["dense_solve_seconds"] += time.perf_counter() - started
+
         return value
 
     spectral._matrix_fermi = measured_fermi
@@ -187,6 +189,7 @@ def profile_map(prepared: Any, state: torch.Tensor, label: str) -> None:
             profile_memory=True,
         ) as profiler:
             result = scf_map(state, prepared.inputs)
+
         duration = time.perf_counter() - started
     finally:
         spectral._matrix_fermi = original_fermi
@@ -211,6 +214,7 @@ def profile_map(prepared: Any, state: torch.Tensor, label: str) -> None:
             )
             entry["calls"] += event.count
             entry["self_cpu_seconds"] += event.self_cpu_time_total / 1.0e6
+
     emit(
         "matrix_fermi_profile",
         label=label,
@@ -270,8 +274,10 @@ def run_tmpda_profile(args: argparse.Namespace) -> None:
         count += 1
         if count == 1 or count % 20 == 0:
             emit("primal_map_progress", map_evaluations=count)
+
         if count in (25, 50, 75, 100, 125, 150):
             snapshots[f"map_evaluation_{count}"] = state.detach().clone()
+
         return scf_map(state, prepared.inputs)
 
     settings = _solver_settings(system.config.scf, DTYPE)
@@ -283,6 +289,7 @@ def run_tmpda_profile(args: argparse.Namespace) -> None:
             observed_map,
             eager=True,
         )
+
     emit(
         "primal_root_completed",
         duration_s=time.perf_counter() - started,
@@ -372,6 +379,7 @@ def run_solver_microbench(args: argparse.Namespace) -> None:
                             times.append(time.perf_counter() - started)
                 finally:
                     spectral.dense_solve = original
+
                 torch.testing.assert_close(
                     value,
                     oracle_value,
@@ -457,6 +465,7 @@ def run_control_flow_probe() -> None:
                 lambda item: item,
                 (value,),
             )
+
         return value.sum()
 
     def dynamic_loop(value: torch.Tensor, steps: torch.Tensor) -> torch.Tensor:
@@ -578,6 +587,7 @@ def run_mixed_power_vmap_check() -> None:
             assert off_diagonal.abs().max() == 0
         finally:
             spectral.dense_solve = original
+
         emit(
             "mixed_power_vmap",
             solver=name,

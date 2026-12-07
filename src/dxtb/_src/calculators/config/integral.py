@@ -39,22 +39,26 @@ class ConfigIntegrals:
                 f"The received integral level (`{self.level}`) is not an integer, "
                 f"but {type(self.level)}."
             )
+
         if not isinstance(self.driver, int):
             raise TypeError(
                 "The driver must be of type 'int' (use `ConfigIntegrals.create` "
                 f"for strings), got '{type(self.driver)}'."
             )
+
         if self.driver not in (
             labels.INTDRIVER_LIBCINT,
             labels.INTDRIVER_PYTORCH,
         ):
             raise ValueError(f"Unknown integral driver '{self.driver}'.")
+
         if self.algorithm is not None:
             if self.algorithm not in labels.INTALGORITHM_CHOICES:
                 raise ValueError(
                     f"Unknown integral algorithm '{self.algorithm}'. Choose one of: "
                     f"{', '.join(labels.INTALGORITHM_CHOICES)}."
                 )
+
             if self.driver == labels.INTDRIVER_LIBCINT:
                 raise ValueError(
                     "The integral algorithm can only be chosen for the PyTorch "
@@ -81,6 +85,7 @@ class ConfigIntegrals:
                     raise ValueError(
                         f"Integral driver '{driver}' requested, but the libcint interface is not installed."
                     )
+
                 driver = labels.INTDRIVER_LIBCINT
             elif low in labels.INTDRIVER_PYTORCH_STRS:
                 driver = labels.INTDRIVER_PYTORCH
@@ -92,6 +97,7 @@ class ConfigIntegrals:
                 labels.INTDRIVER_PYTORCH,
             ):
                 raise ValueError(f"Unknown integral driver '{driver}'.")
+
             if driver == labels.INTDRIVER_LIBCINT:
                 from dxtb._src.integral.driver.libcint.available import (
                     has_libcint,
@@ -119,6 +125,7 @@ class ConfigIntegrals:
                     f"Unknown integral algorithm '{algorithm}'. Choose one of: "
                     f"{', '.join(labels.INTALGORITHM_CHOICES)}."
                 )
+
             algorithm = algorithm.casefold()
 
         return cls(level=level, driver=driver, algorithm=algorithm)

@@ -105,6 +105,7 @@ class _RecordingSOSCF:
                     "level_shift": float(state.level_shift),
                 }
             )
+
         return proposal
 
 
@@ -216,6 +217,7 @@ def main() -> None:
             ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
         ).strip(),
     }
+
     # The orbital coordinate count is read from the actual final occupation
     # pattern, without constructing a dense Hessian.
     from dxtb._src.scf.orbital import build_orbital_model

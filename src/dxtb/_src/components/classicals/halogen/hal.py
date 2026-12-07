@@ -124,7 +124,6 @@ def setup_halogen(
     order = torch.argsort((~halogen_mask).to(torch.int8), dim=-1, stable=True)
 
     radii = ATOMIC_RADII(device=halogen.device, dtype=halogen.dtype)[numbers]
-
     return HalogenSetup(
         numbers=numbers,
         xbond=ihelp.spread_uspecies_to_atom(halogen.bond_strength),
@@ -316,6 +315,7 @@ class Halogen(Classical):
             updates["cutoff"] = torch.tensor(
                 self.cutoff, device=self.damp.device, dtype=self.damp.dtype
             )
+
         return updates
 
     @override
@@ -341,6 +341,7 @@ class Halogen(Classical):
             raise ValueError(
                 "IndexHelper is required for halogen bond correction."
             )
+
         return setup_halogen(self, numbers, ihelp)
 
     @override
@@ -366,4 +367,5 @@ class Halogen(Classical):
             raise TypeError(
                 f"Cache in {self.label} is not of type 'HalogenSetup'."
             )
+
         return halogen_energy(cache, positions)

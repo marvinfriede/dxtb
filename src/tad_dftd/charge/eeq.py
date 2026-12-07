@@ -60,4 +60,5 @@ def get_eeq_charges(
     model = EEQModel.param2019(device=positions.device, dtype=positions.dtype)
     if cutoff is not None:
         model = model.replace(cn=model.cn.replace(cutoff=cutoff))
+
     return model(struct, return_energy=False, solve_mode=solve_mode)

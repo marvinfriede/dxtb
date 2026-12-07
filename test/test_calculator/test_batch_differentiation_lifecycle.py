@@ -274,12 +274,14 @@ def test_batched_shared_and_per_lane_field_and_field_grad_semantics() -> None:
     # 3. Python sequences (including [tensor, None]) are rejected
     with pytest.raises(TypeError, match="field"):
         calc.energy(padded_pos, field=[f0, None])  # type: ignore[arg-type]
+
     with pytest.raises(TypeError, match="field_grad"):
         calc.energy(padded_pos, field_grad=[fg0, None])  # type: ignore[arg-type]
 
     # 4. Ambiguous shapes are clearly rejected
     with pytest.raises(ValueError, match="field must have shape"):
         calc.energy(padded_pos, field=torch.zeros((3, 3), **DD))
+
     with pytest.raises(ValueError, match="field_grad must have shape"):
         calc.energy(padded_pos, field_grad=torch.zeros((3, 3, 3), **DD))
 
@@ -304,18 +306,23 @@ def test_grad_mode_removed_and_authoritative_force_ad() -> None:
     for mode in ("autograd", "backward", "functorch", "row", "invalid"):
         with pytest.raises(TypeError, match="grad_mode"):
             calc.forces(pos, grad_mode=mode)
+
         with pytest.raises(TypeError, match="grad_mode"):
             calc.get_forces(pos, grad_mode=mode)
+
         with pytest.raises(TypeError, match="grad_mode"):
             calc.hessian(pos, grad_mode=mode)
+
         with pytest.raises(TypeError, match="grad_mode"):
             calc.calculate(["forces"], pos, grad_mode=mode)
+
         with pytest.raises(TypeError, match="grad_mode"):
             calc.get_property("forces", pos, grad_mode=mode)
 
     # Reject positional 4th argument on forces and get_forces
     with pytest.raises(TypeError):
         calc.forces(pos, 0, None, "autograd")  # type: ignore[misc]
+
     with pytest.raises(TypeError):
         calc.get_forces(pos, 0, None, "autograd")  # type: ignore[misc]
 
@@ -373,6 +380,7 @@ def test_all_13_setup_lifecycle_and_grad_mode_transitions() -> None:
         calc_2d = Calculator(
             padded_nums, par, opts={**opts, "batch_mode": 1}, **DD
         )
+
     assert not hasattr(calc_1d, "integrals")
     assert not hasattr(calc_2d, "integrals")
 
@@ -389,6 +397,7 @@ def test_all_13_setup_lifecycle_and_grad_mode_transitions() -> None:
     with torch.no_grad():
         _ = calc_1d.energy(pos_w1)
         _ = calc_2d.energy(padded_pos1)
+
     p2 = pos_w1.clone().requires_grad_(True)
     pb2 = padded_pos1.clone().requires_grad_(True)
     torch.testing.assert_close(calc_1d.forces(p2), f_ref, atol=1e-7, rtol=1e-7)
@@ -405,6 +414,7 @@ def test_all_13_setup_lifecycle_and_grad_mode_transitions() -> None:
         )
         e_inf = calc_inf_1d.energy(pos_w1.clone())
         eb_inf = calc_inf_2d.energy(padded_pos1.clone())
+
     torch.testing.assert_close(e_inf.clone(), e_ref, atol=1e-9, rtol=1e-9)
     torch.testing.assert_close(eb_inf[0].clone(), e_ref, atol=1e-9, rtol=1e-9)
 
@@ -457,6 +467,7 @@ def test_all_13_setup_lifecycle_and_grad_mode_transitions() -> None:
     # Transition 9: In-place Model parameter updates
     with torch.no_grad():
         gam_leaf.add_(0.04)
+
     e_ref_9, f_ref_9, g_ref_9 = fresh_ref(pos_w1, par)
     p9 = pos_w1.clone().requires_grad_(True)
     e9 = calc_1d.energy(p9)
@@ -472,6 +483,7 @@ def test_all_13_setup_lifecycle_and_grad_mode_transitions() -> None:
     par_replaced.set_differentiable("element", "O", "gam")
     with torch.no_grad():
         par_replaced.get("element.O.gam").sub_(0.03)
+
     calc_1d.model = Model(
         par=par_replaced,
         config=calc_1d.opts,
@@ -511,6 +523,7 @@ def test_all_13_setup_lifecycle_and_grad_mode_transitions() -> None:
     )
     calc_1d.type(torch.float64)
     calc_2d.type(torch.float64)
+
     # Also verify round-trip dtype conversion when Model.par has requires_grad=False
     calc_nograd_par = Calculator(num_w, GFN1_XTB, opts=opts, **DD)
     calc_nograd_par.type(torch.float32)
@@ -572,6 +585,7 @@ def test_caller_owned_components_are_not_mutated_and_exact_core_stays_active() -
     assert len(systems_het) == 2
     for sys_item in systems_het:
         assert isinstance(sys_item, System)
+
     assert user_d3.label == orig_d3_label
     res_het = calc_het.singlepoint(padded_pos)
     assert torch.isfinite(res_het.energy).all()
@@ -863,6 +877,7 @@ def test_inference_mode_param_module_ownership_and_identity() -> None:
     _ = calc_norm.energy(pos_w)
     for k, v in par_norm.named_parameters():
         assert v is norm_params_before[k]
+
     for k, v in par_norm.named_buffers():
         assert v is norm_buffers_before[k]
 
@@ -910,6 +925,7 @@ def test_inference_mode_param_module_ownership_and_identity() -> None:
             orig_h_gam_val.clone(), requires_grad=False
         )
         inf_buf = torch.zeros(1, **DD)
+
     assert inf_h_gam.is_inference() and inf_buf.is_inference()
     par_mixed.get("element.H.gam", unwrapped=False)._parameters["param"] = (
         inf_h_gam

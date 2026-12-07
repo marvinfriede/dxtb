@@ -163,6 +163,7 @@ def test_type_exception_safe(monkeypatch: pytest.MonkeyPatch) -> None:
         calls += 1
         if calls == 1:
             raise RuntimeError("injected rebuild failure")
+
         return orig_rebuild(self, model, dd)
 
     monkeypatch.setattr(SingleSystem, "rebuild", flaky_rebuild)

@@ -118,6 +118,7 @@ def _build_group_primitives(
                 pref=sqrtpi3 * torch.pow(oij, 1.5) * ci * cj,
             )
         )
+
     return tuple(out)
 
 
@@ -149,6 +150,7 @@ class PytorchIntegralSetup(Node):
                 "PyTorch integral setup alphas and coeffs must match "
                 "pair_plan.unique_angular."
             )
+
         batch_shape = self.alphas[0].shape[:-1] if self.alphas else ()
         for alpha, coeff in zip(self.alphas, self.coeffs):
             if (
@@ -187,14 +189,17 @@ def setup_integrals(
     """
     if ihelp.batch_mode != 0:
         raise ValueError("PyTorch integral setup requires one single System.")
+
     if not expansion.alphas:
         raise ValueError("PyTorch integral setup requires at least one shell.")
+
     dev = ihelp.device
     if expansion.alphas[0].device != dev:
         raise ValueError(
             f"IndexHelper device ({dev}) must match the device of the "
             f"expanded basis ({expansion.alphas[0].device})."
         )
+
     # Validate the kernel before creating the setup.
     kernel = get_kernel(algorithm)
     index = ihelp

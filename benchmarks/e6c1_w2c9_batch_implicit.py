@@ -74,6 +74,7 @@ def current_rss_mb() -> float | None:
                 return float(line.split()[1]) / 1024.0
     except OSError:
         return None
+
     return None
 
 
@@ -81,6 +82,7 @@ def peak_rss_mb() -> float:
     value = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     if sys.platform == "darwin":
         return value / (1024.0 * 1024.0)
+
     return value / 1024.0
 
 
@@ -91,6 +93,7 @@ def cpu_model() -> str | None:
                 return line.split(":", maxsplit=1)[1].strip()
     except OSError:
         return None
+
     return None
 
 
@@ -145,6 +148,7 @@ def setup_w2_model_and_system(
     for p in model.par.parameters():
         if p.is_floating_point():
             p.requires_grad_(trainable)
+
     system = model.setup(numbers)
     return model, system
 
@@ -196,12 +200,14 @@ def _instrument_implicit_solve():
             rhs_norm = torch.linalg.vector_norm(rhs_det, dim=dims)
         else:
             rhs_norm = torch.linalg.vector_norm(rhs_det)
+
         if res_det.ndim == rhs_det.ndim and res_det.ndim >= 2:
             res_norm = torch.linalg.vector_norm(
                 res_det, dim=tuple(range(1, res_det.ndim))
             )
         else:
             res_norm = res_det.abs()
+
         rel_res = (
             (res_norm / rhs_norm.clamp_min(torch.finfo(rhs.dtype).tiny))
             .cpu()
@@ -260,6 +266,7 @@ def run_kernel_ab_benchmark() -> dict[str, Any]:
         with torch.no_grad():
             m = scf_map(root_x, inputs)
             _ = free_energy_from_spectral(m.spectral, inputs)
+
         opt_no_grad_times.append(time.perf_counter() - t0)
 
     opt_fwd_times = []
@@ -285,6 +292,7 @@ def run_kernel_ab_benchmark() -> dict[str, Any]:
             with torch.no_grad():
                 m = scf_map(root_x, inputs)
                 _ = free_energy_from_spectral(m.spectral, inputs)
+
             base_no_grad_times.append(time.perf_counter() - t0)
 
         base_fwd_times = []
@@ -332,6 +340,7 @@ def run_batch_benchmark(
     indices = list(range(nconformers))
     if reverse_order:
         indices.reverse()
+
     numbers = all_numbers[0].to(device=DEVICE)
     positions = (
         all_positions[indices]
@@ -383,6 +392,7 @@ def run_batch_benchmark(
         )
     finally:
         imp_mod.implicit_solve = orig_solve
+
     backward_s = time.perf_counter() - bwd_t0
     total_s = time.perf_counter() - total_t0
     rss_after_backward = current_rss_mb()

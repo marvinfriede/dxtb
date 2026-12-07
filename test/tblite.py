@@ -189,6 +189,7 @@ class Structure:
                 changes.pop("uhf", None),
                 changes.pop("spin", None),
             )
+
         kwargs.update(changes)
         return Structure(**kwargs)
 
@@ -288,11 +289,14 @@ class Options:
                     f"Unsupported tblite option '{raw_key}'. "
                     f"Supported options are: {sorted(valid_fields)}."
                 )
+
             if key in normalized:
                 raise ValueError(
                     f"Duplicate specification for tblite option '{key}'."
                 )
+
             normalized[key] = value
+
         return cls(**normalized)
 
 
@@ -347,6 +351,7 @@ def _to_numpy_numbers(
             raise ValueError(
                 f"Atomic numbers must have an integer dtype, got {numbers.dtype}."
             )
+
         arr = numbers.detach().cpu().numpy().astype(np.int32, copy=True)
     else:
         raw = np.asarray(numbers)
@@ -354,15 +359,19 @@ def _to_numpy_numbers(
             raise ValueError(
                 f"Atomic numbers must have an integer dtype, got {raw.dtype}."
             )
+
         arr = raw.astype(np.int32, copy=True)
+
     if arr.ndim != 1 or arr.size == 0:
         raise ValueError(
             f"Expected 1D non-empty atomic numbers array, got shape {arr.shape}."
         )
+
     if np.any(arr <= 0):
         raise ValueError(
             "All atomic numbers passed to tblite must be positive (Z > 0)."
         )
+
     return np.ascontiguousarray(arr, dtype=np.int32)
 
 
@@ -376,13 +385,16 @@ def _to_numpy_positions(
             raise ValueError(
                 f"Positions must have a floating-point dtype, got {positions.dtype}."
             )
+
         arr = positions.detach().cpu().numpy().astype(np.float64, copy=True)
     else:
         arr = np.array(positions, dtype=np.float64, copy=True)
+
     if arr.shape != (nat, 3):
         raise ValueError(
             f"Expected positions of shape ({nat}, 3), got {arr.shape}."
         )
+
     return np.ascontiguousarray(arr, dtype=np.float64)
 
 
@@ -391,12 +403,15 @@ def _to_numpy_lattice(
 ) -> np.ndarray | None:
     if lattice is None:
         return None
+
     if isinstance(lattice, torch.Tensor):
         arr = lattice.detach().cpu().numpy().astype(np.float64, copy=True)
     else:
         arr = np.array(lattice, dtype=np.float64, copy=True)
+
     if arr.shape != (3, 3):
         raise ValueError(f"Expected lattice of shape (3, 3), got {arr.shape}.")
+
     return np.ascontiguousarray(arr, dtype=np.float64)
 
 
@@ -405,24 +420,30 @@ def _to_numpy_periodic(
 ) -> np.ndarray | None:
     if periodic is None:
         return None
+
     if isinstance(periodic, torch.Tensor):
         arr = periodic.detach().cpu().numpy().astype(bool, copy=True)
     else:
         arr = np.array(periodic, dtype=bool, copy=True)
+
     if arr.shape != (3,):
         raise ValueError(f"Expected periodic flags of shape (3,), got {arr.shape}.")
+
     return np.ascontiguousarray(arr, dtype=bool)
 
 
 def _to_scalar_float(value: Tensor | float | int | None) -> float | None:
     if value is None:
         return None
+
     if isinstance(value, torch.Tensor):
         if value.numel() != 1:
             raise ValueError(
                 f"Expected scalar tensor, got shape {tuple(value.shape)}."
             )
+
         return float(value.detach().cpu().item())
+
     return float(value)
 
 
@@ -431,6 +452,7 @@ def _to_scalar_int(
 ) -> int | None:
     if value is None:
         return None
+
     scalar = _to_scalar_float(value)
     assert scalar is not None
     rounded = round(scalar)
@@ -439,11 +461,13 @@ def _to_scalar_int(
             f"Expected an integer number of unpaired electrons for '{name}', "
             f"got {scalar!r}."
         )
+
     if rounded < 0:
         raise ValueError(
             f"Number of unpaired electrons '{name}' must be non-negative, "
             f"got {rounded}."
         )
+
     return int(rounded)
 
 
@@ -457,6 +481,7 @@ def _resolve_uhf(
         raise ValueError(
             f"Conflicting 'uhf' ({uhf_int}) and 'spin' ({spin_int}) values."
         )
+
     return uhf if uhf is not None else spin
 
 
@@ -503,6 +528,7 @@ def _coerce_structure(
             charge=charge if charge is not None else out.charge,
             uhf=override_uhf if override_uhf is not None else out.uhf,
         )
+
     return out
 
 
@@ -531,11 +557,13 @@ def _resolve_options(
             "Specify at most one of 'temperature' (Hartree) or "
             "'temperature_kelvin' (Kelvin)."
         )
+
     if isinstance(method, Options):
         if options is not None:
             raise ValueError(
                 "Pass 'Options' either as 'method' or 'options', not both."
             )
+
         base = method
         explicit_method = None
     else:
@@ -555,47 +583,65 @@ def _resolve_options(
     updates: dict[str, Any] = {}
     if explicit_method is not None:
         updates["method"] = explicit_method
+
     if accuracy is not None:
         updates["accuracy"] = accuracy
+
     if guess is not None:
         updates["guess"] = guess
+
     if max_iter is not None:
         updates["max_iter"] = max_iter
+
     if mixer_damping is not None:
         updates["mixer_damping"] = mixer_damping
+
     if save_integrals is not None:
         updates["save_integrals"] = save_integrals
+
     if temperature is not None:
         if base.temperature_kelvin is not None:
             raise ValueError(
                 "Conflicting 'temperature' override on Options with 'temperature_kelvin' set."
             )
+
         updates["temperature"] = temperature
+
     if temperature_kelvin is not None:
         if base.temperature is not None:
             raise ValueError(
                 "Conflicting 'temperature_kelvin' override on Options with 'temperature' set."
             )
+
         updates["temperature_kelvin"] = temperature_kelvin
+
     if verbosity is not None:
         updates["verbosity"] = verbosity
+
     if electric_field is not None:
         updates["electric_field"] = electric_field
+
     if spin_polarization is not None:
         updates["spin_polarization"] = spin_polarization
+
     if alpb_solvation is not None:
         updates["alpb_solvation"] = alpb_solvation
+
     if gbsa_solvation is not None:
         updates["gbsa_solvation"] = gbsa_solvation
+
     if gbe_solvation is not None:
         updates["gbe_solvation"] = gbe_solvation
+
     if gb_solvation is not None:
         updates["gb_solvation"] = gb_solvation
+
     if solvation is not None:
         updates["solvation"] = solvation
 
     if updates:
         return replace(base, **updates)
+
     return base
 
 
@@ -752,12 +798,15 @@ def tblite_singlepoint(
 
     if opts.max_iter is not None:
         calc.set("max-iter", int(opts.max_iter))
+
     if opts.temperature is not None:
         calc.set("temperature", float(opts.temperature))
     elif opts.temperature_kelvin is not None:
         calc.set("temperature", float(opts.temperature_kelvin) * KELVIN2AU)
+
     if opts.mixer_damping is not None:
         calc.set("mixer-damping", float(opts.mixer_damping))
+
     if opts.guess is not None:
         guess_code = (
             _GUESS_MAP[opts.guess.lower()]
@@ -765,6 +814,7 @@ def tblite_singlepoint(
             else int(opts.guess)
         )
         calc.set("guess", guess_code)
+
     if opts.save_integrals:
         calc.set("save-integrals", 1)
 
@@ -783,18 +833,25 @@ def tblite_singlepoint(
             raise ValueError(
                 f"Expected electric_field of shape (3,), got {field_np.shape}."
             )
+
         _field_vec = ffi.new("double[]", [float(x) for x in field_np])
         calc.add("electric-field", _field_vec)
+
     if opts.spin_polarization is not None:
         calc.add("spin-polarization", float(opts.spin_polarization))
+
     if opts.alpb_solvation is not None:
         _add_solvation_arg(calc, "alpb-solvation", opts.alpb_solvation)
+
     if opts.gbsa_solvation is not None:
         _add_solvation_arg(calc, "gbsa-solvation", opts.gbsa_solvation)
+
     if opts.gbe_solvation is not None:
         _add_solvation_arg(calc, "gbe-solvation", opts.gbe_solvation)
+
     if opts.gb_solvation is not None:
         _add_solvation_arg(calc, "gb-solvation", opts.gb_solvation)
+
     if opts.solvation is not None:
         calc.add(opts.solvation[0], *opts.solvation[1:])
 
@@ -822,6 +879,7 @@ def tblite_singlepoint(
             return torch.as_tensor(
                 arr, dtype=target_dtype, device=target_device
             )
+
         return arr
 
     energy_scalar = float(res.get("energy"))
@@ -839,7 +897,6 @@ def tblite_singlepoint(
         if opts.save_integrals
         else None
     )
-
     return TbliteResult(
         method=method_label,
         version=get_tblite_version(),

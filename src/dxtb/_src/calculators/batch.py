@@ -58,7 +58,9 @@ def _map_unique(
         key = id(s)
         if key not in seen:
             seen[key] = fn(s)
+
         out.append(seen[key])
+
     return tuple(out)
 
 
@@ -72,21 +74,28 @@ def _batch_arg(
         and not isinstance(val, bool)
     ):
         return val, False
+
     if not isinstance(val, Tensor):
         kind = "Tensor or Python number" if shp is None else "Tensor or None"
         raise TypeError(f"{name} must be a {kind}, not {type(val).__name__}.")
+
     if shp is None:
         if val.ndim == 0 or val.shape in ((1,), (1, 1)):
             return val.reshape(1), False
+
         if val.shape in ((nb,), (nb, 1)):
             return val.reshape(nb, 1), True
+
         raise ValueError(
             f"Batched {name} shape {tuple(val.shape)} incompatible with length {nb}."
         )
+
     if val.shape == shp:
         return val, False
+
     if val.shape == (nb, *shp):
         return val, True
+
     raise ValueError(
         f"{name} must have shape {shp} or {(nb, *shp)}, got {tuple(val.shape)}."
     )
@@ -98,6 +107,7 @@ def pad_atom_axes(
     """Right-pad ``items`` along ``atom_axes`` to ``max_nat`` and stack along dim 0."""
     if not atom_axes:
         return torch.stack(list(items), dim=0)
+
     ndim = items[0].ndim
     axes = {ax if ax >= 0 else ndim + ax for ax in atom_axes}
     out = []
@@ -108,6 +118,7 @@ def pad_atom_axes(
             for x in (0, (max_nat - t.shape[d]) if d in axes else 0)
         ]
         out.append(F.pad(t, spec) if any(spec) else t)
+
     return torch.stack(out, dim=0)
 
 
@@ -270,6 +281,7 @@ def make_runner(
             raise ValueError(
                 f"1D atomic numbers require batch_mode 0 or None, got {batch_mode!r}."
             )
+
         sys = _setup(model, numbers, dd)
         return sys.numbers, SingleSystem(sys)
 
@@ -306,6 +318,7 @@ def make_runner(
             raise ValueError(
                 "Conformer batch_mode=2 requires identical unpadded compositions."
             )
+
         nats.append(ni)
 
     if mode == 2:

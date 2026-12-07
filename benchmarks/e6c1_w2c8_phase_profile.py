@@ -77,6 +77,7 @@ def current_rss_mb() -> float | None:
                 return float(line.split()[1]) / 1024.0
     except OSError:
         return None
+
     return None
 
 
@@ -94,6 +95,7 @@ def cpu_model() -> str | None:
                 return line.split(":", maxsplit=1)[1].strip()
     except OSError:
         return None
+
     return None
 
 
@@ -126,6 +128,7 @@ def build_system(maxiter: int) -> tuple[Any, torch.Tensor, int]:
     for parameter in model.par.parameters():
         if parameter.is_floating_point():
             parameter.requires_grad_(False)
+
     trainable_parameters = sum(
         parameter.is_floating_point() and parameter.requires_grad
         for parameter in model.par.parameters()
@@ -168,6 +171,7 @@ def timed_patches() -> Iterator[dict[str, dict[str, float | int]]]:
                         else "iteration_raw_scf_map"
                     )
                     raw_map_count += 1
+
                 rows[row_label]["seconds"] += time.perf_counter() - started
                 rows[row_label]["calls"] += 1
 
@@ -248,6 +252,7 @@ def run_call(
         batch = input_positions.unsqueeze(0)
         result = torch.func.vmap(system.singlepoint, in_dims=(0,))(batch)
         energy = result.energy.sum()
+
     forward_seconds = time.perf_counter() - started
     backward_seconds = None
     gradient_summary = None
@@ -268,6 +273,7 @@ def run_call(
             seconds=backward_seconds,
             rss_mb=current_rss_mb(),
         )
+
     if route == "vmap":
         energy_value = energy.detach()
         density = result.density.detach()[0]
@@ -288,6 +294,7 @@ def run_call(
         )
         residual = None if result.residual is None else result.residual.detach()
         fenergy = result.fenergy.detach()
+
     return {
         "route": route,
         "mode": mode,
@@ -318,14 +325,17 @@ def main() -> None:
     for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         if os.environ.get(name) != "1":
             raise RuntimeError(f"{name} must be explicitly set to 1")
+
     if args.threads != 1:
         raise RuntimeError("W2c8 profiling uses one PyTorch intra-op thread")
+
     torch.set_num_threads(args.threads)
     torch.set_num_interop_threads(1)
 
     source = (ROOT / "src/dxtb/__init__.py").resolve()
     if Path(dxtb.__file__).resolve() != source:
         raise RuntimeError("dxtb import does not resolve to this worktree")
+
     from dxtb._src.wavefunction import filling
 
     emit(
@@ -387,6 +397,7 @@ def main() -> None:
     start_rss = current_rss_mb()
     with timed_patches() as timings:
         result = run_call(system, positions, args.route, args.mode)
+
     total = result["forward_seconds"] + (result["backward_seconds"] or 0.0)
     emit(
         "profile_completed",

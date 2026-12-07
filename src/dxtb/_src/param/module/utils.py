@@ -100,12 +100,14 @@ class ParamGetterMixin:
             if isinstance(node, nn.ModuleDict):
                 if not isinstance(k, str):
                     raise TypeError("Keys for ModuleDict must be of type str")
+
                 node = node[k]
                 continue
 
             if isinstance(node, nn.ModuleList):
                 if not isinstance(k, int):
                     raise TypeError("Keys for ModuleList must be of type int")
+
                 node = node[k]
                 continue
 
@@ -121,6 +123,7 @@ class ParamGetterMixin:
 
         if unwrapped and isinstance(node, ParameterModule):
             return node.param
+
         return node
 
     # Recursively set differentiable (requires_grad=True) for the parameter(s)
@@ -219,6 +222,7 @@ class ParamGetterMixin:
             if not p.is_floating_point():
                 if ignore_non_float:
                     return
+
                 raise TypeError(
                     "Cannot set a non-float value to be differentiable."
                 )
@@ -236,11 +240,13 @@ class ParamGetterMixin:
         if isinstance(module, (nn.ModuleDict, nn.ModuleList)):
             for child in module.children():
                 self._set_differentiable_recursive(child, ignore_non_numeric)
+
             return
 
         if isinstance(module, NonNumericValue):
             if ignore_non_numeric is True:
                 return
+
             raise TypeError(
                 "Cannot set a non-numeric value to be differentiable."
             )
@@ -261,6 +267,7 @@ class ParamGetterMixin:
         """
         if isinstance(self.parameter_tree, nn.ModuleDict):
             return key in self.parameter_tree
+
         return False
 
     def is_none(self, *keys: str | int) -> bool:
@@ -306,6 +313,7 @@ class ParamShortcutMixin(ParamGetterMixin):
         """
         if self.is_none("meta"):
             return None
+
         return SimpleNamespace(**self.get("meta", unwrapped=True))
 
     @property
@@ -317,6 +325,7 @@ class ParamShortcutMixin(ParamGetterMixin):
         elem = self.get("element", unwrapped=False)
         if not isinstance(elem, nn.ModuleDict):
             raise TypeError("The 'element' branch is not a ModuleDict.")
+
         return elem
 
 
@@ -391,7 +400,6 @@ class ParamElementsPairsMixin(ParamShortcutMixin):
                 )
 
             param_module = p[key]
-
             if not isinstance(param_module, ParameterModule):
                 raise TypeError(
                     f"Expected ParameterModule, got {type(param_module)}"
@@ -404,6 +412,7 @@ class ParamElementsPairsMixin(ParamShortcutMixin):
                 and not torch.is_inference_mode_enabled()
             ):
                 param_val = param_val.detach().clone()
+
             collected.append(torch.atleast_1d(param_val))
 
         if len(collected) > 0:
@@ -494,7 +503,6 @@ class ParamElementsPairsMixin(ParamShortcutMixin):
                         param_val = param_val.detach().clone()
 
                     value = param_val.view(-1)[0]
-
                 elif key2 in par_pair:
                     p = par_pair[key2]
                     assert isinstance(p, ParameterModule)
@@ -507,7 +515,6 @@ class ParamElementsPairsMixin(ParamShortcutMixin):
                         param_val = param_val.detach().clone()
 
                     value = param_val.view(-1)[0]
-
                 else:
                     value = torch.tensor(1.0, **self.dd)
 

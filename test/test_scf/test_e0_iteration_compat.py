@@ -287,6 +287,7 @@ def _full_result(
         warnings = tuple(msg for msg, _ in OutputHandler.warnings)
     finally:
         OutputHandler.clear_warnings()
+
     return result, warnings
 
 

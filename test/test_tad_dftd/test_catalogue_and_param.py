@@ -48,6 +48,7 @@ def test_model_catalogue_and_damping_validation() -> None:
         NotImplementedError, match="not supported in this release"
     ):
         resolve_charge_model_id("eeqbc", model="d4srev")
+
     with pytest.raises(
         NotImplementedError, match="not supported in this release"
     ):
@@ -81,12 +82,14 @@ def test_model_catalogue_and_damping_validation() -> None:
         "screened",
     ):
         validate_model_damping("d3", d)
+
     with pytest.raises(ValueError, match="not supported"):
         validate_model_damping("d3", "fermi")
 
     # D4 allows rational, zero, mzero, optimizedpower, screened
     for d in ("rational", "zero", "mzero", "optimizedpower", "screened"):
         validate_model_damping("d4", d)
+
     with pytest.raises(ValueError, match="not supported"):
         validate_model_damping("d4", "cso")
 
@@ -239,8 +242,10 @@ def test_element_ranges_padding_and_transform_validation_all_models() -> None:
 
         with pytest.raises(ValueError):
             torch.func.jacrev(_bad_fn)(pos2)
+
         with pytest.raises(ValueError):
             torch.func.jacfwd(_bad_fn)(pos2)
+
         with pytest.raises(ValueError):
             torch.func.vmap(_bad_fn)(pos2.unsqueeze(0))
 
@@ -259,6 +264,7 @@ def test_element_ranges_padding_and_transform_validation_all_models() -> None:
             (g_sh,) = torch.autograd.grad(e_sh.sum(), pos_sh)
             assert torch.isfinite(e_sh).all() and (e_sh.sum() < 0.0)
             assert torch.isfinite(g_sh).all()
+
             # Without external charges, auto-EEQ rejects Z > 103
             with pytest.raises(ValueError, match="unsupported element"):
                 dftd(
@@ -266,6 +272,7 @@ def test_element_ranges_padding_and_transform_validation_all_models() -> None:
                     p_bj,
                     model=m_ok,
                 )
+
         # D4Srev rejects Z >= 104 even when external charges are supplied
         with pytest.raises(ValueError, match="Unsupported atomic number"):
             dftd(
@@ -362,6 +369,7 @@ def test_compiled_unsupported_elements_all_models_and_backends(
     assert torch.isfinite(c_d4_ext(valid_hc, pos2, q2))
     assert torch.isfinite(c_d4_eeq(valid_hc, pos2))
     assert torch.isfinite(c_d4srev(valid_hc, pos2, q2))
+
     # Superheavy Z=118 succeeds in compiled D4 with external charges
     assert torch.isfinite(
         c_d4_ext(torch.tensor([1, 118], dtype=torch.long), pos2, q2)
@@ -372,6 +380,7 @@ def test_compiled_unsupported_elements_all_models_and_backends(
         t_bad = torch.tensor(bad_d1, dtype=torch.long)
         with pytest.raises(ValueError):
             validate_numbers(t_bad, model="d1")
+
         with pytest.raises((IndexError, RuntimeError)):
             _ = c_d1(t_bad, pos2).item()
 
@@ -379,6 +388,7 @@ def test_compiled_unsupported_elements_all_models_and_backends(
         t_bad = torch.tensor(bad_d2, dtype=torch.long)
         with pytest.raises(ValueError):
             validate_numbers(t_bad, model="d2")
+
         with pytest.raises((IndexError, RuntimeError)):
             _ = c_d2(t_bad, pos2).item()
 
@@ -386,6 +396,7 @@ def test_compiled_unsupported_elements_all_models_and_backends(
         t_bad = torch.tensor(bad_d3, dtype=torch.long)
         with pytest.raises(ValueError):
             validate_numbers(t_bad, model="d3")
+
         with pytest.raises((IndexError, RuntimeError)):
             _ = c_d3(t_bad, pos2).item()
 
@@ -393,6 +404,7 @@ def test_compiled_unsupported_elements_all_models_and_backends(
         t_bad = torch.tensor(bad_d3s, dtype=torch.long)
         with pytest.raises(ValueError):
             validate_numbers(t_bad, model="d3s")
+
         with pytest.raises((IndexError, RuntimeError)):
             _ = c_d3s(t_bad, pos2).item()
 
@@ -401,6 +413,7 @@ def test_compiled_unsupported_elements_all_models_and_backends(
         t_bad = torch.tensor(bad_d4_ext, dtype=torch.long)
         with pytest.raises(ValueError):
             validate_numbers(t_bad, model="d4", q=q2)
+
         with pytest.raises((IndexError, RuntimeError)):
             _ = c_d4_ext(t_bad, pos2, q2).item()
 
@@ -409,6 +422,7 @@ def test_compiled_unsupported_elements_all_models_and_backends(
         t_bad = torch.tensor(bad_d4_eeq, dtype=torch.long)
         with pytest.raises(ValueError):
             validate_numbers(t_bad, model="d4")
+
         with pytest.raises((IndexError, RuntimeError)):
             _ = c_d4_eeq(t_bad, pos2).item()
 
@@ -417,6 +431,7 @@ def test_compiled_unsupported_elements_all_models_and_backends(
         t_bad = torch.tensor(bad_srev, dtype=torch.long)
         with pytest.raises(ValueError):
             validate_numbers(t_bad, model="d4srev", q=q2)
+
         with pytest.raises((IndexError, RuntimeError)):
             _ = c_d4srev(t_bad, pos2, q2).item()
 
@@ -502,12 +517,16 @@ def test_integer_model_id_dispatch_and_validation() -> None:
     for d5_id in (50, DispersionModelId.D5, "d5", "dft-d5"):
         with pytest.raises(NotImplementedError, match="D5"):
             resolve_model_id(d5_id)
+
         with pytest.raises(NotImplementedError, match="D5"):
             get_model_metadata(d5_id)
+
         with pytest.raises(NotImplementedError, match="D5"):
             dftd(mol, p_bj, model=d5_id)
+
         with pytest.raises(NotImplementedError, match="D5"):
             get_properties(mol, model=d5_id)
+
         with pytest.raises(NotImplementedError, match="D5"):
             validate_numbers(mol.numbers, model=d5_id)
 
@@ -515,12 +534,16 @@ def test_integer_model_id_dispatch_and_validation() -> None:
     for invalid_int in (-10, -1, 0, 1, 9, 11, 29, 32, 39, 43, 49, 51, 99):
         with pytest.raises(ValueError, match="Unknown dispersion model ID"):
             resolve_model_id(invalid_int)
+
         with pytest.raises(ValueError, match="Unknown dispersion model ID"):
             get_model_metadata(invalid_int)
+
         with pytest.raises(ValueError, match="Unknown dispersion model ID"):
             dftd(mol, p_bj, model=invalid_int)
+
         with pytest.raises(ValueError, match="Unknown dispersion model ID"):
             get_properties(mol, model=invalid_int)
+
         with pytest.raises(ValueError, match="Unknown dispersion model ID"):
             validate_numbers(mol.numbers, model=invalid_int)
 
@@ -528,16 +551,22 @@ def test_integer_model_id_dispatch_and_validation() -> None:
     for bad_bool in (True, False):
         with pytest.raises(TypeError, match="Boolean value"):
             resolve_model_id(bad_bool)
+
         with pytest.raises(ValueError, match="Boolean value"):
             resolve_model_id(bad_bool)
+
         with pytest.raises(ValueError, match="Boolean value"):
             get_model_metadata(bad_bool)
+
         with pytest.raises(ValueError, match="Boolean value"):
             dftd(mol, p_bj, model=bad_bool)
+
         with pytest.raises(ValueError, match="Boolean value"):
             get_properties(mol, model=bad_bool)
+
         with pytest.raises(ValueError, match="Boolean value"):
             validate_numbers(mol.numbers, model=bad_bool)
+
         with pytest.raises(ValueError, match="Boolean value"):
             resolve_charge_model_id(bad_bool, model=40)
 
@@ -641,18 +670,21 @@ def test_a1h_dispatch_and_parameter_resolution_equivalence() -> None:
         )
         for k in p_d1:
             torch.testing.assert_close(p_al[k], p_d1[k], atol=0.0, rtol=0.0)
+
     for alias in ("fermi", "d2"):
         p_al = param.get_params(
             "PBE", model="d2", damping=alias, dtype=torch.float64
         )
         for k in p_d2:
             torch.testing.assert_close(p_al[k], p_d2[k], atol=0.0, rtol=0.0)
+
     for alias in ("bj", "rational"):
         p_al = param.get_params(
             "PBE", model="d3", damping=alias, dtype=torch.float64
         )
         for k in p_d3_bj:
             torch.testing.assert_close(p_al[k], p_d3_bj[k], atol=0.0, rtol=0.0)
+
     for alias in ("zero", "chg"):
         p_al = param.get_params(
             "PBE", model="d3", damping=alias, dtype=torch.float64
@@ -661,6 +693,7 @@ def test_a1h_dispatch_and_parameter_resolution_equivalence() -> None:
             torch.testing.assert_close(
                 p_al[k], p_d3_zero[k], atol=0.0, rtol=0.0
             )
+
     for alias in ("mzero", "zerom", "m-zero"):
         p_al = param.get_params(
             "BLYP", model="d3", damping=alias, dtype=torch.float64
@@ -669,6 +702,7 @@ def test_a1h_dispatch_and_parameter_resolution_equivalence() -> None:
             torch.testing.assert_close(
                 p_al[k], p_d3_mzero[k], atol=0.0, rtol=0.0
             )
+
     for alias in (
         "op",
         "optimizedpower",
@@ -863,8 +897,10 @@ def test_catalogue_metadata_is_consistent() -> None:
         assert {"bj", "bjm", "chg", "zerom", "op", "d1", "d2"}.isdisjoint(
             meta.allowed_dampings
         ), name
+
         # Functional parameter tables exist only for allowed dampings.
         assert set(meta.functional_dampings) <= set(meta.allowed_dampings)
+
         # ATM damping falls back to the D4 one for models without ATM.
         assert meta.atm_damping == (meta.default_damping_3b or "zero_d4")
 
@@ -876,6 +912,7 @@ def test_catalogue_metadata_is_consistent() -> None:
     # Aliases of allowed dampings are still accepted by the validation.
     for alias in ("bj", "bjm", "chg", "zerom", "op", "optimisedpower"):
         validate_model_damping("d3", alias)
+
     validate_model_damping("d1", "d1")
 
 

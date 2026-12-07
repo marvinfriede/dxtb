@@ -338,6 +338,7 @@ class ShortRangeBond(Classical):
             raise ValueError(
                 "IndexHelper is required for short-range bond correction."
             )
+
         return setup_srb(self, numbers, ihelp)
 
     @override
@@ -364,4 +365,5 @@ class ShortRangeBond(Classical):
             raise TypeError(
                 f"Cache in {self.label} is not of type 'ShortRangeBondSetup'."
             )
+
         return short_range_bond_energy(cache, positions)

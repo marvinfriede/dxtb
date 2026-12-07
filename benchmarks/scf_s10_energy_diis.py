@@ -55,6 +55,7 @@ def _config_anderson_settings(config: object) -> AndersonConvergerSettings:
     method = config.strategy.stages[0].converger
     if isinstance(method, AndersonConverger):
         return method.settings
+
     return AndersonConvergerSettings()
 
 
@@ -99,6 +100,7 @@ def main() -> None:
     if args.issue187:
         if args.case != "H2O":
             raise ValueError("--issue187 uses the H2O issue geometry.")
+
         positions = torch.tensor(
             [
                 [-2.95915993, 1.40005084, 0.24966306],
@@ -107,13 +109,16 @@ def main() -> None:
             ],
             dtype=dtype,
         )
+
     if args.stretch is not None:
         if args.case != "H2":
             raise ValueError("--stretch is only defined for H2.")
+
         positions = torch.tensor(
             [[0.0, 0.0, -0.5 * args.stretch], [0.0, 0.0, 0.5 * args.stretch]],
             dtype=dtype,
         )
+
     case = _prepare_case(
         model,
         sample_name=args.case,
@@ -127,6 +132,7 @@ def main() -> None:
         raise ValueError(
             "This fixed-occupation benchmark requires no active smearing."
         )
+
     problem = SCFProblem(inputs, SCFVariable.FOCK)
     guess = fock_initial_guess(
         unpack_charges(case.x, inputs.charge_layout), inputs

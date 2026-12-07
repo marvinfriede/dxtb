@@ -89,6 +89,7 @@ def directional_derivs(fn, eps0: torch.Tensor, v: torch.Tensor, nmax: int):
         def f(t: torch.Tensor) -> torch.Tensor:
             if n == 0:
                 return fn(eps0 + t * v)
+
             return jvp(nth(n - 1), (t,), (one,))[1]
 
         return f
@@ -112,6 +113,7 @@ def fixed_fermi_energy(offset: float = 0.0):
         if not stored:
             (ref, e_fermi), invalid, flags = real(*args, **kwargs)
             stored.append(((ref, e_fermi + offset), invalid, flags))
+
         return stored[0]
 
     filling._fermi_energy_search = search
@@ -134,6 +136,7 @@ class Case:
         self.nab = torch.tensor(nab, **dd)
         self.emo = emo.to(**dd)
         self.mask = mask
+
         # order 2**k is only violated if the spectrum is asymmetric
         self.generic = generic
 
@@ -150,6 +153,7 @@ class Case:
     def valid(self) -> torch.Tensor:
         if self.mask is None:
             return torch.ones_like(self.emo, dtype=torch.bool)
+
         return self.mask != 0
 
     def direction(self, seed: int) -> torch.Tensor:
@@ -234,6 +238,7 @@ def derivs(name: str, ktemp: float, steps: int, kind: str, nmax: int):
         case = CASES[name]
         v = case.direction(7) if kind == "rand" else case.shift()
         _CACHE[key] = _run(case, ktemp, steps, v, nmax)
+
     return _CACHE[key]
 
 
@@ -292,6 +297,7 @@ def exact_occupation(case: Case, ktemp: float):
             for _ in range(200):
                 mid = (lo + hi) / 2
                 lo, hi = (mid, hi) if count(mid) < nel else (lo, mid)
+
             mu = (lo + hi) / 2
 
             fs = [1 / (1 + mpmath.exp((x - mu) / kt)) for x in e]
@@ -412,6 +418,7 @@ def _fermi_reference(case: Case, ktemp: float):
         w = f * (1.0 - f)
         j = w[:, None] / kt * (w[None, :] / w.sum() - np.eye(len(e)))
         jac[idx][np.ix_(m, m)] = j
+
     return jac
 
 
@@ -585,6 +592,7 @@ def test_temperature_derivative():
         w = fermi(mu) * (1.0 - fermi(mu))
         dmu = (w * (mu - e) / k).sum() / w.sum()
         ref[0, c] = torch.tensor(w * (dmu / k - (mu - e) / k**2), **dd)
+
     assert torch.allclose(jac, ref, rtol=1e-9, atol=1e-12)
 
     def second(steps: int) -> torch.Tensor:
@@ -690,6 +698,7 @@ def test_extreme_spectrum_finite(
 def test_diff_steps(order: int, steps: int):
     """``k`` steps for order ``n``: ``k = ceil(log2(n + 1))``."""
     assert filling._diff_steps(order) == steps
+
     # exact through 2**k - 1, and one step fewer would not be enough
     assert 2**steps - 1 >= order
     assert steps == 0 or 2 ** (steps - 1) - 1 < order
@@ -730,6 +739,7 @@ def test_diff_order_default():
     ref = case.occupation(case.emo, kt).detach()
     for order in (0, 1, 3, 7, 15):
         occ = case.occupation(case.emo, kt, order).detach()
+
         # the steps move the value by (much) less than the threshold
         assert (occ - ref).abs().max() <= 1e-10
 
@@ -867,6 +877,7 @@ def test_electron_number_first_order(name: str, ktemp: float):
         for c in range(nc):
             if not exact[b, c]:
                 continue
+
             expected = torch.zeros_like(ref)
             expected[b, c] = ref[b, c]
             assert (jac[..., b, c] - expected).abs().max() <= 1e-10, (b, c)
@@ -910,6 +921,7 @@ def test_electron_number_gap(dtype: torch.dtype, gap: float):
         def f(t: torch.Tensor) -> torch.Tensor:
             if n == 0:
                 return fcn(case.nab.to(dtype) + t * v)
+
             return jvp(nth(n - 1), (t,), (one,))[1]
 
         return f
@@ -956,6 +968,7 @@ def test_electron_number_zero_temperature(padding: bool):
         return filling.get_fermi_occupation(n, emo, kt, mask=m)
 
     jac = jacrev(fcn)(nab)  # [2, n, 2]
+
     # the padded orbital (index 2) is skipped with a mask
     alpha, beta = (3, 1) if padding else (2, 1)
     ref = torch.zeros_like(jac)
@@ -1113,6 +1126,7 @@ def test_fermi_primal_search_shortcut_matches_fallback_across_regimes(
                 diff_order=3,
             )
             ref_g = jacfwd(eval_boundary)(z0)
+
         torch.testing.assert_close(
             opt_b.occupation, ref_b.occupation, atol=0.0, rtol=0.0
         )

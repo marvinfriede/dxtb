@@ -70,6 +70,7 @@ def _cpu_model() -> str:
                 return line.split(":", maxsplit=1)[1].strip()
     except OSError:
         pass
+
     return platform.processor() or "unknown"
 
 
@@ -87,6 +88,7 @@ def emit(output: Path, event: str, **values: Any) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(record, sort_keys=True, default=str) + "\n")
+
     print(json.dumps(record, sort_keys=True, default=str), flush=True)
 
 
@@ -125,6 +127,7 @@ def _validate_environment(output: Path) -> None:
         raise RuntimeError(
             f"Imported dxtb source {source_path} != expected {expected_source}"
         )
+
     emit(
         output,
         "environment",
@@ -218,6 +221,7 @@ def _single_scalar_mu_density(
     density = density.sum(dim=0)
     if l_inv is not None:
         density = l_inv.T @ density @ l_inv
+
     pair = active[0].unsqueeze(-1) & active[0].unsqueeze(-2)
     return torch.where(pair, density, torch.zeros_like(density))
 
@@ -275,10 +279,12 @@ def _scalar_occupation_oracle(
                 lower = middle
             else:
                 upper = middle
+
         chemical_potential = 0.5 * (lower + upper)
         occupations.append(
             torch.sigmoid((chemical_potential - spectrum) / thermal)
         )
+
     return torch.stack(occupations)
 
 
@@ -456,6 +462,7 @@ def _run_case(output: Path, name: str, diagonal: list[float]) -> None:
                 )
         except Exception as exc:  # Degenerate eigensolvers may reject backward.
             results[f"{label}_derivative_error"] = repr(exc)
+
         if label == "accepted":
             accepted_grad = grad.detach()
             accepted_second = second.detach()
@@ -550,6 +557,7 @@ def main() -> None:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if args.output.exists():
         args.output.unlink()
+
     _validate_environment(args.output)
     _run_case(args.output, "rotated_non_degenerate", [-0.5, 0.6, 4.0])
     _run_case(

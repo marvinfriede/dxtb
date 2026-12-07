@@ -127,12 +127,14 @@ def gather_gfn1_hscale(
                 value = shell_pair_param(
                     shell, angular_labels[i], angular_labels[j], dd
                 )
+
             if value is None:
                 value = (kii[i] + kii[j]) / 2.0
 
             # Assign symmetrically.
             result[i, j] = value
             result[j, i] = value
+
     return result
 
 
@@ -171,6 +173,7 @@ def setup_gfn1_h0(
     dd = validate_h0_inputs(
         "gfn1", numbers, par, ihelp, device=device, dtype=dtype
     )
+
     # Include valence-shell mask for GFN1's polarizing second H s-function
     common = gather_common_h0(numbers, par, dd=dd)
     hscale = gather_gfn1_hscale(ihelp, common["valence"], par, dd)
@@ -179,6 +182,7 @@ def setup_gfn1_h0(
     cn_fn = cn_d3 if cn is UNSET else cn
     if isinstance(cn_fn, CNModel):
         cn_fn = cn_fn.to(**dd)
+
     return H0Setup(
         ihelp=ihelp,
         hscale=hscale,

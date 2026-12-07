@@ -170,6 +170,7 @@ def test_package_data_completeness_and_wheel_simulation(tmp_path: Path) -> None:
     for p in pkg_dir.rglob("*"):
         if not p.is_file() or "__pycache__" in p.parts:
             continue
+
         rel = p.relative_to(pkg_dir).as_posix()
         if p.suffix == ".py" or any(fnmatch.fnmatch(rel, pat) for pat in patterns):
             dest = sim_pkg / rel

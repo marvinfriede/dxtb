@@ -64,7 +64,9 @@ class IntegralSetup(Node):
             assert isinstance(normalized, torch.device)
             if normalized != self.logical_device:
                 return {"logical_device": normalized}
+
             return {}
+
         device = (
             torch.device("cpu") if self.backend is None else self.backend.device
         )
@@ -77,6 +79,7 @@ class IntegralSetup(Node):
                 f"Unsupported integral level '{self.intlevel}'. The "
                 "quadrupole integral is the highest supported moment."
             )
+
         expected_backend = {
             labels.INTDRIVER_PYTORCH: PytorchIntegralSetup,
             labels.INTDRIVER_LIBCINT: LibcintIntegralSetup,
@@ -85,6 +88,7 @@ class IntegralSetup(Node):
             raise ValueError(
                 f"Unsupported integral driver '{self.driver_type}'."
             )
+
         if self.backend is not None and not isinstance(
             self.backend, expected_backend
         ):
@@ -104,6 +108,7 @@ class IntegralSetup(Node):
         """Return the PyTorch backend setup when selected."""
         if self.driver_type == labels.INTDRIVER_PYTORCH:
             return self.backend  # type: ignore[return-value]
+
         return None
 
     @property
@@ -111,6 +116,7 @@ class IntegralSetup(Node):
         """Return the libcint backend setup when selected."""
         if self.driver_type == labels.INTDRIVER_LIBCINT:
             return self.backend  # type: ignore[return-value]
+
         return None
 
     def to(
@@ -125,6 +131,7 @@ class IntegralSetup(Node):
             assert isinstance(logical_device, torch.device)
             if result.logical_device != logical_device:
                 result = result.replace(logical_device=logical_device)
+
         return result
 
 
@@ -158,13 +165,16 @@ def setup_integral_evaluation(
             "setup_integral_evaluation requires a ParamModule instance, "
             f"got {type(par).__name__}."
         )
+
     if intlevel < labels.INTLEVEL_OVERLAP:
         return None
+
     if ihelp.batch_mode != 0:
         raise ValueError(
             "setup_integral_evaluation requires a single System "
             "(batch_mode == 0)."
         )
+
     if driver_type not in (labels.INTDRIVER_PYTORCH, labels.INTDRIVER_LIBCINT):
         raise ValueError(f"Unknown integral driver '{driver_type}'.")
 
@@ -176,6 +186,7 @@ def setup_integral_evaluation(
             f"Atomic numbers are on {numbers.device}, not on the requested "
             f"device {target_device}."
         )
+
     target_dtype = par.dtype if dtype is None else dtype
 
     # Gaussians on the device of the inputs; libcint moves them to the CPU

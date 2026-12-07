@@ -315,10 +315,13 @@ def _normalized(
         if l < 0:
             out.append(c)
             continue
+
         vec0 = torch.zeros((1, 3), dtype=a.dtype, device=a.device)
         s = assemble_overlap_1d(kernel, (l, l), (a, a), (c, c), vec0)
+
         # reciprocal square root with a clamp; `eps` is a Python float so
         # `torch.compile` can trace it without introducing a `+ eps` bias
         eps = torch.finfo(a.dtype).eps
         out.append(c * torch.clamp(s[0, 0, 0], min=eps).rsqrt())
+
     return out

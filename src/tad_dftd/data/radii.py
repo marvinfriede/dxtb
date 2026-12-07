@@ -115,6 +115,7 @@ def get_damping_radius(
         }
         if key not in mapping:
             raise ValueError(f"Unknown damping radius kind '{kind}'.")
+
         kind_enum = mapping[key]
     else:
         kind_enum = DampingRadii(kind)
@@ -139,6 +140,7 @@ def get_damping_radius(
         zi = torch.clamp(numbers_i, min=0, max=max_vdw)
         zj = torch.clamp(numbers_j, min=0, max=max_vdw)
         out = table[zi, zj]
+
         # For Z > 103, mctc_data_vdwrad uses cov2vdw * get_covalent_rad(Z)
         cov_rad = COV_D3(device=dev, dtype=dt) * 0.75
         cov2vdw = 1.45
@@ -175,6 +177,7 @@ def get_damping_radius(
                 torch.sqrt(torch.where(pos, c8_over_c6, torch.ones_like(c8_over_c6))),
                 torch.zeros_like(c8_over_c6),
             )
+
         r4r2 = R4R2(device=dev, dtype=dt)
         ri = r4r2[numbers_i]
         rj = r4r2[numbers_j]

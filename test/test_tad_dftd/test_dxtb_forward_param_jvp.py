@@ -44,6 +44,7 @@ def _set_param(par: ParamModule, name: str, value: Tensor) -> None:
     mod = par.get_submodule(name.rsplit(".", 1)[0])
     if "param" in mod._parameters:  # pylint: disable=protected-access
         del mod._parameters["param"]  # pylint: disable=protected-access
+
     mod.param = value
 
 
@@ -139,6 +140,7 @@ def test_dftd_forward_jvp_matches_reverse_and_fd(
     minus = tuple(p - step * t for p, t in zip(detached, tangents))
     with torch.no_grad():
         fd_directional = (f(*plus) - f(*minus)) / (2.0 * step)
+
     torch.testing.assert_close(
         jvp_directional, fd_directional, atol=1.0e-7, rtol=1.0e-5
     )

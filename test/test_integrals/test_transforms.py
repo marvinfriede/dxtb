@@ -136,6 +136,7 @@ def test_pure_transform_pipeline_is_call_local_and_differentiable() -> None:
     for original, again, clone_value in zip(first, repeated, cloned):
         assert torch.allclose(original, again, atol=1e-12, rtol=1e-12)
         assert torch.allclose(original, clone_value, atol=1e-12, rtol=1e-12)
+
     assert not torch.allclose(first[1], second[1], atol=1e-10, rtol=1e-10)
     assert not torch.allclose(first[2], second[2], atol=1e-10, rtol=1e-10)
 

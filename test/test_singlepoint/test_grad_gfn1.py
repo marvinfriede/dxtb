@@ -207,7 +207,6 @@ def num_grad(
     dd: DD,
 ) -> Tensor:
     """Calculate gradient numerically for reference."""
-
     options = dict(
         opts,
         **{

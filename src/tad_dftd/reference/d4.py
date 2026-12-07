@@ -82,6 +82,7 @@ def _compute_d4_aiw_and_c6(
     else:
         if qkey == "gxtb":
             raise ValueError("g-xTB charges are not supported for D4")
+
         q_map = {
             "eeq": ("clsq", "clsh"),
             "gfn2": ("refq", "refh"),
@@ -143,7 +144,6 @@ def _compute_d4_aiw_and_c6(
         device=device, dtype=dtype
     )
     c6 = (3.0 / math.pi) * torch.einsum("w,irw,jsw->ijrs", weights, aiw, aiw)
-
     return refn, ngw, refcovcn, ref_q, aiw, c6
 
 
@@ -237,6 +237,7 @@ class D4Reference(Node):
                     ),
                     dtype,
                 )
+
             with torch._C._DisableFuncTorch(), torch.no_grad():  # pyright: ignore[reportAttributeAccessIssue]
                 refn, ngw, cn, q, aiw, c6 = _compute_d4_aiw_and_c6(
                     raw,
@@ -250,6 +251,7 @@ class D4Reference(Node):
                 _D4_CACHE[cache_key] = D4Reference(
                     refn=refn, ngw=ngw, cn=cn, q=q, aiw=aiw, c6=c6
                 )
+
         cached = _D4_CACHE[cache_key]
         return cls(
             refn=cached.refn.to(device=device),

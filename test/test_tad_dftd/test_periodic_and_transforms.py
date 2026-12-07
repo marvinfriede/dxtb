@@ -85,12 +85,14 @@ def _model_param(
             "rs6": torch.tensor(1.0, dtype=dtype),
             "alp": torch.tensor(23.0, dtype=dtype),
         }
+
     if model_name == "d2":
         return {
             "s6": torch.tensor(0.75, dtype=dtype),
             "rs6": torch.tensor(1.0, dtype=dtype),
             "alp": torch.tensor(20.0, dtype=dtype),
         }
+
     if model_name in ("d3", "d3s"):
         return {
             "s6": torch.tensor(1.0, dtype=dtype),
@@ -99,6 +101,7 @@ def _model_param(
             "a2": torch.tensor(4.4407, dtype=dtype),
             "s9": torch.tensor(1.0, dtype=dtype),
         }
+
     return {
         "s6": torch.tensor(1.0, dtype=dtype),
         "s8": torch.tensor(0.95948085, dtype=dtype),
@@ -414,6 +417,7 @@ class _MaxElementTracker(TorchDispatchMode):
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):  # type: ignore[no-untyped-def]
         if kwargs is None:
             kwargs = {}
+
         out = func(*args, **kwargs)
         tensors = (
             out
@@ -432,6 +436,7 @@ class _MaxElementTracker(TorchDispatchMode):
                     self.max_3d_elements = max(
                         self.max_3d_elements, sh[0] * sh[1] * sh[2]
                     )
+
         return out
 
 
@@ -448,6 +453,7 @@ def test_periodic_atm_2d_tile_shape_and_memory_bound(
     """
     with pytest.raises(ValueError, match="max_triples"):
         _periodic_tile_shape(10, 0)
+
     assert _periodic_tile_shape(0, 5) == (0, 0)
 
     for n_leg in (1, 2, 5, 13, 27, 81, 108):
@@ -483,6 +489,7 @@ def test_periodic_atm_2d_tile_shape_and_memory_bound(
         lattice=lattice,
         periodic=torch.tensor([True, True, True]),
     )
+
     # Cutoff 6.2 > lattice lengths (~4.6..5.0) ensures multiple images of the
     # same atom (including self-images shift != 0) are active, while shifts
     # built for 8.5 ensure most candidate periodic images are inactive.
@@ -530,6 +537,7 @@ def test_periodic_atm_2d_tile_shape_and_memory_bound(
     lat_ref = lattice.clone().detach().requires_grad_(True)
 
     e_ref = eval_atm(pos_ref, lat_ref, s9_ref, alp_ref, mt=2_000_000)
+
     # Padded atom (index 2) has exact zero energy
     assert e_ref[2].item() == 0.0
     assert torch.all(e_ref[[0, 1, 3]] != 0.0)
@@ -543,6 +551,7 @@ def test_periodic_atm_2d_tile_shape_and_memory_bound(
     g_pos_ref, g_lat_ref, g_s9_ref, g_alp_ref = torch.autograd.grad(
         e_ref.sum(), (pos_ref, lat_ref, s9_ref, alp_ref)
     )
+
     # Padded atom has zero nuclear force
     assert torch.all(g_pos_ref[2] == 0.0)
 
@@ -567,6 +576,7 @@ def test_periodic_atm_2d_tile_shape_and_memory_bound(
             assert ta * tb <= mt
             with _MaxElementTracker() as tracker:
                 res = _periodic_block_energy(*args, **kwargs)  # type: ignore[arg-type]
+
             # Inside _periodic_block_energy, c6_sys is (nat, nat) = (4, 4) = 16;
             # every leg-pair 2D tensor has ta * tb <= mt elements, and vec_jk has
             # ta * tb * 3 <= 3 * mt elements.
@@ -586,9 +596,11 @@ def test_periodic_atm_2d_tile_shape_and_memory_bound(
         e_t = eval_atm(pos_t, lat_t, s9_t, alp_t, mt=mt, ckpt=(mt == 7))
         assert len(recorded_tiles) > 10
         assert all(r * c <= mt for r, c in recorded_tiles)
+
         # Verify incomplete final tiles occur when n_leg is not divisible by block size
         if mt in (7, 11):
             assert len({(r, c) for r, c in recorded_tiles}) > 1
+
         assert max_tile_2d_alloc <= max(mt, int(numbers.shape[0]) ** 2)
         assert max_tile_3d_alloc <= 3 * mt
 
@@ -2018,6 +2030,7 @@ def test_periodic_wrapping_translation_permutation_and_supercell_invariance() ->
             **kw,
         )
         g1_pos, g1_lat = torch.autograd.grad(e1_atoms.sum(), (pos1, lat1))
+
         # Note: under integer shift r' = r + N @ L, the physical virial is
         # g_pos.T @ r + g_lat_total.T @ L == g1_pos.T @ pos1 + g1_lat.T @ L
         sig1 = g1_pos.T @ pos_wrapped_shift + g1_lat.T @ cell.lattice

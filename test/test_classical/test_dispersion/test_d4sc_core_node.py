@@ -85,6 +85,7 @@ def _setup_tensors(setup: DispersionD4SCSetup) -> list[Tensor]:
                 setup.tables.qref_eff,
             ]
         )
+
     return tensors
 
 
@@ -198,6 +199,7 @@ def test_implicit_d4sc_uses_system_setup_and_preserves_gradients() -> None:
             weights = super().weights(*args, **kwargs)
             if isinstance(weights, tuple):
                 return tuple(self.scale * value for value in weights)
+
             return self.scale * weights
 
     par = ParamModule(GFN2_XTB, **DD)
@@ -271,6 +273,7 @@ def test_independent_systems_and_alternate_d4sc_setup_authority() -> None:
     assert not [
         i for i in sub_system.interactions if type(i) is DispersionD4SC
     ]
+
     # The subclass is a custom interaction: no System setup, its own
     # get_cache.
     assert subclass.label in sub_system.interactions.labels

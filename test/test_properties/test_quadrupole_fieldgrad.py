@@ -152,8 +152,10 @@ def test_requires_field_gradient() -> None:
     calc = Calculator(numbers, GFN2_XTB, opts=opts, **dd)
     with pytest.raises(RuntimeError, match="electric field gradient"):
         calc.quadrupole(positions)
+
     with pytest.raises(RuntimeError, match="electric field gradient"):
         calc.get_quadrupole(positions)
+
     with pytest.raises(RuntimeError, match="electric field gradient"):
         calc.quadrupole_numerical(positions)
 

@@ -36,7 +36,6 @@ __all__ = [
 def get_short_version() -> str:
     pytorch_version = get_pytorch_version_short()
     python_version = get_python_version()
-
     return (
         f"* dxtb version {__version__} running with Python {python_version} "
         f"and PyTorch {pytorch_version}\n"

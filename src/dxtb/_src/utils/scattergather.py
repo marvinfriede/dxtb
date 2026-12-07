@@ -198,6 +198,7 @@ def gather_remove_negative_index(func: Gather) -> Gather:
     @wraps(func)
     def wrapper(x: Tensor, dim: int, idx: Tensor, *args: str) -> Tensor:
         mask = idx >= 0
+
         # Keep the validity mask in tensor space.  Reducing it to a Python
         # branch is not supported when structural indices are themselves
         # mapped (for example, stacked index tensors under vmap).
@@ -316,7 +317,6 @@ def scatter_reduce(
     Tensor
         Reduced tensor.
     """
-
     out_shape = list(x.shape)
     out_shape[dim] = (
         t2int(idx.max()) + 1 if output_size is None else output_size
@@ -330,7 +330,6 @@ def scatter_reduce(
         out = torch.full(out_shape, fill_value, device=x.device, dtype=x.dtype)
 
     output = torch.scatter_reduce(out, dim, idx, x, *args)  # type: ignore
-
     return output
 
 
@@ -357,6 +356,7 @@ def _masked_scatter_reduce_1d(
             fill_value=0,
             output_size=output_size,
         )
+
     if reduce == "mean":
         masked_x = torch.where(valid, x, torch.zeros_like(x))
         total = scatter_reduce(
@@ -378,6 +378,7 @@ def _masked_scatter_reduce_1d(
         return torch.where(
             counts > 0, total / counts.clamp(min=1), torch.zeros_like(total)
         )
+
     if reduce == "prod":
         masked_x = torch.where(valid, x, torch.ones_like(x))
         reduced = scatter_reduce(
@@ -397,6 +398,7 @@ def _masked_scatter_reduce_1d(
             output_size=output_size,
         )
         return torch.where(counts > 0, reduced, torch.zeros_like(reduced))
+
     if reduce in ("amin", "amax"):
         if x.is_floating_point():
             identity: float | int = (
@@ -405,6 +407,7 @@ def _masked_scatter_reduce_1d(
         else:
             info = torch.iinfo(x.dtype)
             identity = info.min if reduce == "amax" else info.max
+
         masked_x = torch.where(valid, x, torch.full_like(x, identity))
         reduced = scatter_reduce(
             masked_x,
@@ -423,6 +426,7 @@ def _masked_scatter_reduce_1d(
             output_size=output_size,
         )
         return torch.where(counts > 0, reduced, torch.zeros_like(reduced))
+
     raise ValueError(
         f"Unsupported reduction mode '{reduce}'. Supported modes are: "
         f"{', '.join(_SUPPORTED_REDUCTIONS)}."
@@ -471,12 +475,14 @@ def wrap_scatter_reduce(
             f"Unsupported reduction mode '{reduce}'. Supported modes are: "
             f"{', '.join(_SUPPORTED_REDUCTIONS)}."
         )
+
     if extra is True:
         idx = adapt_indexer_extra(x, dim, idx)
 
     if isinstance(dim, int):
         if output_size is not None and not isinstance(output_size, int):
             raise ValueError("One-axis output_size must be an integer.")
+
         return _masked_scatter_reduce_1d(
             x,
             dim,
@@ -495,6 +501,7 @@ def wrap_scatter_reduce(
             raise ValueError(
                 "Two-axis output_size must contain two dimensions."
             )
+
         sizes = output_size
 
     dim0, dim1 = dim

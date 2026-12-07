@@ -43,6 +43,7 @@ def _param(target: str, check: str):
     marks = []
     if check == "order3" or STATUS.get(key, {}).get("seconds", 0.0) > 30.0:
         marks.append(pytest.mark.slow)
+
     if any(k in target for k in ("overlap", "dipint", "quadint", "hcore")):
         marks.append(pytest.mark.integrals)
 
@@ -52,6 +53,7 @@ def _param(target: str, check: str):
     elif recorded["status"] != "pass":
         reason = f"{recorded['status']}: {recorded['message']}"
         marks.append(pytest.mark.xfail(strict=True, reason=reason))
+
     return pytest.param(target, check, marks=marks, id=key)
 
 
@@ -60,6 +62,7 @@ def _param(target: str, check: str):
 )
 def test_component(target: str, check: str) -> None:
     key = f"{target}:{check}"
+
     # Run canonical eigensolver cells in fresh subprocesses with intra-op,
     # inter-op, and BLAS thread pools constrained to one. The small-gap
     # order-3 finite-difference checker also uses a fixed cotangent so its

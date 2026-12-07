@@ -86,6 +86,7 @@ def test_ies_setup_is_frozen_and_cache_compatibility_is_fresh() -> None:
     assert isinstance(setup.cutoff, float)
     for name in ("numbers", "rcov", "cn_max", "cn_kcn"):
         assert isinstance(getattr(setup, name), torch.Tensor)
+
     assert not any(
         isinstance(getattr(setup, field.name), (ParamModule, Model, IES))
         for field in fields(setup)
@@ -245,6 +246,7 @@ def test_ies_parameter_gradients_reach_param_module(parameter: str) -> None:
         leaf_name = f"parameter_tree.element.Si.{parameter}.param"
     else:
         leaf_name = f"parameter_tree.{parameter}.param"
+
     leaf = dict(par.named_parameters())[leaf_name]
     leaf.requires_grad_(True)
     system = _model(par).setup(numbers)
@@ -353,6 +355,7 @@ def test_ies_model_state_and_setup_survive_calls_and_reset() -> None:
     # Raw mutation of the legacy object cannot change existing System output.
     with torch.no_grad():
         system.classicals.get_interaction("IES").eeq_kcn.fill_(9.0)
+
     torch.testing.assert_close(_energy(system, positions), before)
 
     calc = Calculator(
@@ -375,6 +378,7 @@ def test_ies_model_state_and_setup_survive_calls_and_reset() -> None:
 
     with torch.no_grad():
         leaf.add_(0.2)
+
     fresh = _model(par).setup(numbers)
     assert not torch.isclose(_energy(fresh, positions), calc_before)
 
@@ -436,12 +440,14 @@ def test_ies_duplicate_labels_are_rejected() -> None:
             config=Config.create(exclude=EXCLUDE),
             classical=(custom1,),
         ).setup(numbers)
+
     with pytest.raises(ValueError, match="share the label"):
         Model(
             par=par,
             config=Config.create(exclude=EXCLUDE),
             classical=(extension,),
         ).setup(numbers)
+
     with pytest.raises(ValueError, match="share the label"):
         Model(
             par=par,

@@ -359,6 +359,7 @@ def test_damping_object_dispatch_and_parameter_resolution() -> None:
         extra_kw: dict[str, Any] = {}
         if cfg.qmodel is not None:
             extra_kw["qmodel"] = cfg.qmodel
+
         e_nat = dftd(
             struct,
             cfg.param,
@@ -668,8 +669,10 @@ def test_all_seven_models_energy_and_forces_evaluation(
     assert isinstance(forces, np.ndarray)
     assert forces.shape == (3, 3)
     assert np.all(np.isfinite(forces))
+
     # Net translational force on an isolated molecule must vanish
     assert np.max(np.abs(forces.sum(axis=0))) < 1e-12
+
     # Input Atoms positions must not be mutated
     np.testing.assert_allclose(
         atoms.get_positions(), orig_pos, atol=0.0, rtol=0.0
@@ -764,6 +767,7 @@ def test_direct_numerical_parity_with_native_dftd(
     extra_kwargs: dict[str, Any] = {}
     if cfg.qmodel is not None:
         extra_kwargs["qmodel"] = cfg.qmodel
+
     es_native = dftd(
         structure,
         cfg.param,
@@ -999,6 +1003,7 @@ def test_molecular_forces_central_finite_differences(
 ) -> None:
     """Compare analytical autograd forces against central finite differences of ASE energy."""
     atoms = molecule("H2O")
+
     # Perturb slightly to break exact symmetry so all force components are non-trivial
     pos0 = atoms.get_positions().copy()
     pos0[0] += np.array([0.02, -0.01, 0.03])
@@ -1058,6 +1063,7 @@ def test_dtype_and_gradient_contexts() -> None:
         e_ng = atoms_ng.get_potential_energy()
         f_ng = atoms_ng.get_forces()
         assert not torch.is_grad_enabled()
+
     torch.testing.assert_close(e_ng, e64, atol=1e-14, rtol=1e-14)
     np.testing.assert_allclose(f_ng, f64, rtol=1e-13, atol=1e-13)
 
@@ -1069,6 +1075,7 @@ def test_dtype_and_gradient_contexts() -> None:
         e_im = atoms_im.get_potential_energy()
         f_im = atoms_im.get_forces()
         assert torch.is_inference_mode_enabled()
+
     torch.testing.assert_close(e_im, e64, atol=1e-14, rtol=1e-14)
     np.testing.assert_allclose(f_im, f64, rtol=1e-13, atol=1e-13)
 
@@ -1271,6 +1278,7 @@ def test_periodic_stress_central_finite_differences_and_virial_identity(
     extra_kw: dict[str, Any] = {}
     if model_name == "d4":
         extra_kw["q"] = torch.tensor(q_fixed, dtype=torch.float64)
+
     e_nat = dftd(
         s_native,
         cfg.param,
@@ -1319,6 +1327,7 @@ def test_periodic_stress_central_finite_differences_and_virial_identity(
     stress_voigt_fd = np.asarray(
         full_3x3_to_voigt_6_stress(stress_3x3_fd), dtype=np.float64
     )
+
     # Check Voigt ordering explicitly: xx, yy, zz, yz, xz, xy
     torch.testing.assert_close(
         stress_voigt_fd[0], stress_3x3_fd[0, 0], atol=1e-12, rtol=1e-14
@@ -1954,6 +1963,7 @@ def test_transactional_set_and_init_rollback() -> None:
     assert atoms_init.calc is None
     with pytest.raises((InputError, ValueError)):
         DFTD(atoms=atoms_init, method="nonexistent-functional", model="d4")
+
     assert atoms_init.calc is None
 
     # 2. Attached calculator: verify failed set() calls preserve all state
@@ -2018,6 +2028,7 @@ def test_transactional_set_and_init_rollback() -> None:
     standalone_config = standalone._resolved_config
     with pytest.raises((InputError, ValueError)):
         standalone.set(method="invalid-method", damping_hint={"2b": "zero"})
+
     assert standalone.parameters == standalone_params
     assert standalone._resolved_config is standalone_config
 
@@ -2038,6 +2049,7 @@ def test_failure_path_cache_consistency_scenarios(
         (PropertyNotImplementedError, ValueError), match="3D periodic"
     ):
         atoms_a.get_stress()
+
     assert "stress" not in calc_a.results
     torch.testing.assert_close(
         atoms_a.get_potential_energy(), e0, atol=1e-15, rtol=1e-15
@@ -2059,12 +2071,14 @@ def test_failure_path_cache_consistency_scenarios(
     atoms_b.set_array("q", np.array([0.0, np.nan, 0.0], dtype=np.float64))
     with pytest.raises(ValueError, match="non-finite"):
         atoms_b.get_potential_energy()
+
     assert calc_b.results == {}
 
     # Replace with wrong-shape charge array -> must raise ValueError and keep results empty
     atoms_b.arrays["q"] = np.zeros((3, 2), dtype=np.float64)
     with pytest.raises(ValueError, match="1D shape"):
         atoms_b.get_potential_energy()
+
     assert calc_b.results == {}
 
     # Restore valid charge array -> calculation succeeds and matches original energy
@@ -2079,6 +2093,7 @@ def test_failure_path_cache_consistency_scenarios(
     atoms_c.calc = calc_c
     with pytest.raises(ValueError, match="not found in 'atoms.arrays'"):
         atoms_c.get_potential_energy()
+
     assert calc_c.results == {}
 
     atoms_c.set_array("missing", q_valid.copy())
@@ -2093,6 +2108,7 @@ def test_failure_path_cache_consistency_scenarios(
     e_d = atoms_d.get_potential_energy()
     with pytest.raises((InputError, ValueError)):
         calc_d.set(method="invalid")
+
     torch.testing.assert_close(
         atoms_d.get_potential_energy(), e_d, atol=1e-15, rtol=1e-15
     )
@@ -2362,6 +2378,7 @@ def test_stateful_damping_and_mutable_param_cache_consistency(
         extra_kw: dict[str, Any] = {}
         if cfg.qmodel is not None:
             extra_kw["qmodel"] = cfg.qmodel
+
         e_t = dftd(
             struct,
             cfg.param,
@@ -2535,6 +2552,7 @@ def test_stateful_damping_and_mutable_param_cache_consistency(
     call_count = 0
     edp_1 = atoms.get_potential_energy()
     assert call_count == 1
+
     # Unchanged DampingParam hits cache
     assert atoms.get_potential_energy() == edp_1
     assert call_count == 1
@@ -2551,6 +2569,7 @@ def test_stateful_damping_and_mutable_param_cache_consistency(
     s8_tensor.fill_(float("nan"))
     with pytest.raises((InputError, ValueError), match="finite"):
         atoms.get_potential_energy()
+
     assert calc_dp.results == {}
 
     # 7. Native PyTorch autograd behavior is completely unaffected

@@ -53,12 +53,15 @@ def test_coordination_numbers_and_autograd(fn) -> None:
     mol = mctc.Structure(numbers=numbers, positions=positions)
     cn = fn(mol)
     assert cn.shape == (1, 4)
+
     # Real atoms have positive CN
     assert torch.all(cn[0, :3] > 0.0)
+
     # Both H atoms have equal CN by symmetry
     torch.testing.assert_close(
         cn[0, 2].item(), cn[0, 1].item(), atol=1e-12, rtol=0.0
     )
+
     # Padding atom has zero CN
     assert cn[0, 3].item() == 0.0
 
@@ -66,7 +69,9 @@ def test_coordination_numbers_and_autograd(fn) -> None:
     loss = cn.sum()
     (grad,) = torch.autograd.grad(loss, positions)
     assert torch.all(torch.isfinite(grad))
+
     # Translation invariance: sum of gradients over atoms is zero
     assert torch.allclose(grad.sum(dim=-2), torch.zeros(1, 3, dtype=torch.float64), atol=1e-12)
+
     # Padding atom gradient is zero
     assert torch.all(grad[0, 3] == 0.0)

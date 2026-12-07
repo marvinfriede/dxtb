@@ -145,6 +145,7 @@ def test_fermi_free_energy_exact_degeneracy_transforms_and_rotation() -> None:
     )
     for left, right in zip(ordinary, rotated, strict=True):
         torch.testing.assert_close(left, right, atol=2.0e-8, rtol=2.0e-8)
+
     torch.testing.assert_close(
         ordinary[1], ordinary[4], atol=2.0e-8, rtol=2.0e-8
     )
@@ -212,6 +213,7 @@ def test_exact_degenerate_public_partitions_ignore_reporting_rotation(
             orbital_energies, coefficients = original(hamiltonian, scf_inputs)
             if rotate:
                 coefficients = coefficients @ rotation
+
             return orbital_energies, coefficients
 
         monkeypatch.setattr(
@@ -250,6 +252,7 @@ def test_exact_degenerate_public_partitions_ignore_reporting_rotation(
                     )
                 )
             )
+
         torch.testing.assert_close(
             derivatives[0], derivatives[1], atol=2.0e-8, rtol=2.0e-8
         )
@@ -553,6 +556,7 @@ def test_no2_open_shell_free_energy_uses_channelwise_root(
         old_value = mulliken.get_atomic_populations(
             inputs.integrals.overlap, old_matrix, inputs.index
         ).sum()
+
     new_value = free_energy_from_spectral(spectral, inputs).sum()
     torch.testing.assert_close(new_value, old_value, atol=2.0e-12, rtol=2.0e-9)
     value = response(torch.zeros((), dtype=h0.dtype))
@@ -600,6 +604,7 @@ def test_low_temperature_partition_matches_legacy_forward_value(
         expected = mulliken.get_atomic_populations(
             case.inputs.integrals.overlap, legacy, case.inputs.index
         )
+
     new_value = free_energy_from_spectral(spectral, case.inputs)
     torch.testing.assert_close(new_value, expected, atol=2.0e-14, rtol=2.0e-9)
 

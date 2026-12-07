@@ -57,6 +57,7 @@ def contract_rc6(
     """
     if gw_j is None:
         gw_j = gw_i
+
     return einsum(
         "...ijab,...ia,...jb->...ij",
         *(rc6, gw_i, gw_j),
@@ -146,6 +147,7 @@ class AtomicC6(Node):
             weights_j = self.weights.reshape(-1, nref).index_select(
                 0, idx_j * nel + element_i
             )
+
         return torch.sum(rows * weights_j, dim=-1)
 
 
@@ -365,6 +367,7 @@ def _factors(
     if width is not None:
         table = table[..., :width, :width]
         weights = weights[..., :width]
+
     rc6 = table[numbers.unsqueeze(-1), elements]
     g = torch.einsum(subscripts, weights, rc6)
     return AtomicC6(partial=g, weights=weights, element=element)

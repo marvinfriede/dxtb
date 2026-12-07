@@ -101,6 +101,7 @@ def run(output: Path, baseline_path: Path, mode: str) -> None:
     """Run one implementation in the matched physical response harness."""
     if mode not in ("production", "matrix-shift"):
         raise ValueError(f"Unknown implementation mode: {mode}")
+
     mismatches = {
         key: (os.environ.get(key), value)
         for key, value in THREAD_ENV.items()
@@ -108,10 +109,12 @@ def run(output: Path, baseline_path: Path, mode: str) -> None:
     }
     if mismatches:
         raise RuntimeError(f"Thread environment mismatch: {mismatches}")
+
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     if torch.get_num_threads() != 1 or torch.get_num_interop_threads() != 1:
         raise RuntimeError("Expected one intra-op and inter-op thread")
+
     expected_source = (ROOT / "src/dxtb/__init__.py").resolve()
     if Path(dxtb.__file__).resolve() != expected_source:
         raise RuntimeError(
@@ -157,6 +160,7 @@ def run(output: Path, baseline_path: Path, mode: str) -> None:
 
         if mode == "matrix-shift":
             map_module.fermi_density_matrix = _shifted_density
+
         w2c2.emit = diagnostic_emit
         try:
             emit(
@@ -187,6 +191,7 @@ def run(output: Path, baseline_path: Path, mode: str) -> None:
             )
             if not bool(outcome.converged):
                 raise RuntimeError("Candidate primal SCF did not converge")
+
             emit(
                 "candidate_root_validated",
                 iterations=int(outcome.iterations.detach()),
@@ -225,6 +230,7 @@ def run(output: Path, baseline_path: Path, mode: str) -> None:
             gradient = gradients[0]
             if gradient is None or not bool(torch.isfinite(gradient).all()):
                 raise RuntimeError("Position response is nonfinite")
+
             candidate_energy = float(energy.detach())
             candidate_free_energy = float(free_energy.detach())
             torch.testing.assert_close(

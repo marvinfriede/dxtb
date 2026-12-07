@@ -497,6 +497,7 @@ def test_custom_multipole_hooks_implicit_matches_unrolled_and_fd(
                 interaction=(multipole, quad_only),
             ).setup(numbers)
             vals.append(sys_fd.singlepoint(base_pos).energy.sum())
+
         fd_grad = (vals[1] - vals[0]) / (2.0 * eps)
         torch.testing.assert_close(
             g_implicit[-1], fd_grad, rtol=1e-5, atol=1e-7
@@ -562,6 +563,7 @@ def _central_fd_jacobian(fn, x: Tensor, step: float = 1.0e-4) -> Tensor:
         dx[i] = step
         dx = dx.view_as(x)
         cols.append((fn(x + dx) - fn(x - dx)) / (2.0 * step))
+
     jac = torch.stack(cols, dim=-1)
     return jac.reshape(*jac.shape[:-1], *x.shape)
 
@@ -601,10 +603,11 @@ def test_system_vmap_forces_and_hessian_with_custom_components() -> None:
     torch.testing.assert_close(mapped_energies, expected_energies)
 
     forces = system.forces(pos_a)
-    hess = system.hessian(pos_a)
     torch.testing.assert_close(forces, -jacrev(energy_of_pos)(pos_a))
+
     # Unrolled AD of the energy truncates second derivatives; finite
     # differences of the forces converge to the exact Hessian.
+    hess = system.hessian(pos_a)
     hess_fd = -_central_fd_jacobian(system.forces, pos_a)
     torch.testing.assert_close(hess, hess_fd, rtol=1e-5, atol=1e-6)
 
@@ -644,12 +647,14 @@ def test_system_electric_and_vibrational_transforms_with_custom_components() -> 
     torch.testing.assert_close(
         system.dipole(pos), -jacrev(energy_of_field)(zero_field)
     )
+
     alpha_fd = _central_fd_jacobian(
         lambda f: system.dipole(pos, field=f), zero_field
     )
     torch.testing.assert_close(
         system.polarizability(pos), alpha_fd, rtol=1e-5, atol=1e-6
     )
+
     vib = system.vibration(pos)
     ir_res = system.ir(pos)
     raman_res = system.raman(pos)
@@ -724,16 +729,20 @@ def _extract_rst_python_blocks(rst_path: Path) -> list[str]:
             idx += 1
             while idx < len(lines) and not lines[idx].strip():
                 idx += 1
+
             block_lines: list[str] = []
             while idx < len(lines):
                 raw = lines[idx]
                 if raw.strip() and not raw.startswith(" "):
                     break
+
                 block_lines.append(raw)
                 idx += 1
+
             blocks.append(textwrap.dedent("\n".join(block_lines)))
         else:
             idx += 1
+
     return blocks
 
 
@@ -1001,6 +1010,7 @@ def test_duplicate_interaction_labels_rejected_across_setup_and_eval_modes() -> 
         opts: dict[str, Any] = {"verbosity": 0, "int_driver": "pytorch"}
         if bm != 0:
             opts["batch_mode"] = bm
+
         calc = Calculator(
             nums, GFN1_XTB, interaction=(inter_a, inter_b), opts=opts, **DD64
         )
@@ -1278,6 +1288,7 @@ def test_nonlinear_multipole_interaction_variational_and_second_derivatives() ->
                 interaction=(inter,),
             ).setup(numbers)
             total_e = sys_nl.singlepoint(p_in).energy.sum()
+
         first_grads = torch.autograd.grad(
             total_e,
             (p_in, c_sh3, u_at4, alpha_dp, alpha_qp, lam_md, lam_dq),
@@ -1295,6 +1306,7 @@ def test_nonlinear_multipole_interaction_variational_and_second_derivatives() ->
     torch.testing.assert_close(e_i1, e_u1, rtol=1e-9, atol=1e-10)
     for gi, gu in zip(g_i1, g_u1):
         torch.testing.assert_close(gi, gu, rtol=1e-6, atol=1e-7)
+
     torch.testing.assert_close(d2_i1, d2_u1, rtol=1e-4, atol=1e-5)
 
     # Central finite-difference check on lam_md in float64
@@ -1320,6 +1332,7 @@ def test_nonlinear_multipole_interaction_variational_and_second_derivatives() ->
             interaction=(inter_fd,),
         ).setup(numbers)
         fd_energies.append(sys_fd.singlepoint(pos_a).energy.sum())
+
     fd_grad_lam_md = (fd_energies[1] - fd_energies[0]) / (2.0 * eps)
     torch.testing.assert_close(g_i1[5], fd_grad_lam_md, rtol=1e-5, atol=1e-7)
 
@@ -1329,6 +1342,7 @@ def test_nonlinear_multipole_interaction_variational_and_second_derivatives() ->
     torch.testing.assert_close(e_ib, e_ub, rtol=1e-9, atol=1e-10)
     for gib, gub in zip(g_ib, g_ub):
         torch.testing.assert_close(gib, gub, rtol=1e-6, atol=1e-7)
+
     torch.testing.assert_close(d2_ib, d2_ub, rtol=1e-4, atol=1e-5)
 
 
@@ -1370,6 +1384,7 @@ def test_duplicate_custom_classical_labels_rejected_and_unique_labels_preserved(
     m_dup = LabelDependentClassical(weight=torch.tensor(0.12, **DD64))
     with pytest.raises(ValueError, match="LabelA"):
         Model(par=par64, config=cfg_excl, classical=(m_a, m_dup)).setup(numbers)
+
     with pytest.raises(ValueError, match="LabelA"):
         Calculator(
             nums_bm2,
@@ -1454,6 +1469,7 @@ def test_vmap_fallback_and_user_errors() -> None:
             )
             if dist.item() > 3.2:
                 raise ValueError("bond stretched past cutoff")
+
             return 0.5 * cache * positions.square().sum(dim=-1)
 
     calc_thresh = Calculator(
@@ -1505,6 +1521,7 @@ def test_vmap_fallback_and_user_errors() -> None:
     )
     with pytest.raises(RuntimeError, match="custom domain validation"):
         torch.func.vmap(calc_uerr.singlepoint)(torch.stack([pos_a, pos_b]))
+
     assert len(user_calls) == 1
 
 
@@ -1525,10 +1542,13 @@ class _SetupDataClassical(Classical):
         weights = torch.ones(numbers.shape, device=numbers.device)  # float32
         if self.kind == "namedtuple":
             return _TupleCache(k=self.k, weights=weights.to(self.k.dtype))
+
         if self.kind == "dtype":
             return (weights,)
+
         if self.kind == "dataclass":
             return _PlainData(weights)
+
         return HarmonicRestraintCache(
             force_constant=self.k, atom_weights=weights.to(self.k.dtype)
         )
@@ -1619,6 +1639,7 @@ def test_extra_component_of_another_dtype_is_rejected() -> None:
 
     with pytest.raises(DtypeError, match="extra component 'A'"):
         Model(par=par, classical=(a, b))
+
     with pytest.raises(DtypeError, match="extra component 'A'"):
         Calculator(numbers, GFN1_XTB, classical=[a, b], **DD64)
 

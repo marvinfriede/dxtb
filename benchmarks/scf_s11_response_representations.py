@@ -78,6 +78,7 @@ def _case_record(name: str, method: int, temperature: float):
     )
     if not record.converged:
         raise RuntimeError(f"{name} failed to certify at {temperature:g} K.")
+
     return case, record
 
 
@@ -244,6 +245,7 @@ def _measure_response(
                 - torch.linalg.solve(dense_operator.mT, adjoint_rhs)
             )
         )
+
     return result
 
 
@@ -277,8 +279,10 @@ def main() -> None:
         maximum_fractionality = float(
             torch.minimum(fractional_values, 1.0 - fractional_values).max()
         )
+
     if fractional_values.numel() == 0:
         maximum_fractionality = 0.0
+
     electron_count = torch.einsum(
         "ij,ji->", spectral.density, case.inputs.integrals.overlap
     )

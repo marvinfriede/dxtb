@@ -61,6 +61,7 @@ def _model(par: ParamModule, *, halogen: bool = True) -> Model:
     exclude = list(_EXCLUDE)
     if not halogen:
         exclude.append("hal")
+
     return Model(par=par, config=Config.create(exclude=tuple(exclude)))
 
 
@@ -517,11 +518,13 @@ def test_stale_component_mutation_does_not_change_system_setup() -> None:
     with torch.no_grad():
         system.classicals.get_interaction("Halogen").damp.fill_(10.0)
         system.classicals.get_interaction("Halogen").rscale.fill_(10.0)
+
     after = _classical_energy(system, positions.clone())
     torch.testing.assert_close(before, after)
 
     with torch.no_grad():
         rscale.mul_(1.1)
+
     fresh = model.setup(numbers)
     changed = _classical_energy(fresh, positions.clone())
     assert not torch.isclose(changed, after)
@@ -574,12 +577,14 @@ def test_duplicate_halogen_labels_are_rejected(with_subclass: bool) -> None:
         custom = Halogen(
             damp=base.damp, rscale=base.rscale, bond_strength=base.bond_strength
         ).to(**DD)
+
     with pytest.raises(ValueError, match="share the label"):
         Model(
             par=par,
             config=Config.create(exclude=_EXCLUDE),
             classical=(custom,),
         ).setup(numbers)
+
     if not with_subclass:
         second = Halogen(
             damp=base.damp, rscale=base.rscale, bond_strength=base.bond_strength

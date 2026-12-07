@@ -186,12 +186,16 @@ def slater_to_gauss(
 
     if not 1 <= ng <= 6:
         raise CGTOPrimitivesError()
+
     if zeta <= 0:
         raise CGTOSlaterExponentsError()
+
     if l > MAX_AZIMUTHAL:
         raise CGTOAzimuthalQuantumNumberError(MAX_AZIMUTHAL)
+
     if n > MAX_PRINCIPAL:
         raise CGTOPrincipalQuantumNumberError(MAX_PRINCIPAL)
+
     if n <= l:  # l ∊ [n-1, n-2, ..., 1, 0]
         raise CGTOQuantumNumberError()
 

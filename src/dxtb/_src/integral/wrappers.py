@@ -210,12 +210,14 @@ def hcore(
     numbers, positions = _extract_active_atoms(
         structure.numbers, structure.positions
     )
+
     # an unset charge means neutral, as everywhere for a Structure
     charge = 0 if structure.charge is None else structure.charge
 
     dd: DD = {"device": positions.device, "dtype": positions.dtype}
     pm = as_param_module(par, **dd)
     ihelp = IndexHelper.from_numbers(numbers, pm)
+
     # set up H0 first: it validates the method name of the parametrization
     setup = setup_h0(numbers, pm, ihelp, **dd)
     s = overlap(structure, pm, driver=driver)
@@ -233,6 +235,7 @@ def _validate_structure(structure: Structure, *, allow_batch: bool) -> None:
             f"{type(structure).__name__}. Use "
             "Structure(numbers=numbers, positions=positions)."
         )
+
     if structure.lattice is not None:
         raise ValueError("Periodic structures are not supported.")
 
@@ -241,20 +244,25 @@ def _validate_structure(structure: Structure, *, allow_batch: bool) -> None:
         raise ValueError(
             f"positions must have a floating-point dtype, got {positions.dtype}."
         )
+
     if positions.shape[-1] != 3:
         raise ValueError(
             "Expected positions of shape (..., nat, 3), "
             f"got {tuple(positions.shape)}."
         )
+
     if not allow_batch and numbers.ndim != 1:
         raise ValueError(
             f"Expected an unbatched Structure, got atomic numbers of shape "
             f"{tuple(numbers.shape)}."
         )
+
     if numbers.numel() == 0:
         raise ValueError("Atomic numbers tensor must not be empty.")
+
     if bool((numbers < 0).any()):
         raise ValueError("Atomic numbers must be non-negative.")
+
     if not bool((numbers > 0).any(dim=-1).all()):
         raise ValueError(
             "Every structure must contain at least one positive atomic number."
@@ -268,6 +276,7 @@ def _extract_active_atoms(
     mask = numbers > 0
     if bool(mask.all()):
         return numbers, positions
+
     return numbers[mask], positions[mask]
 
 
@@ -287,6 +296,7 @@ def _integral(
             if has_libcint is True
             else labels.INTDRIVER_PYTORCH
         )
+
     if driver not in (labels.INTDRIVER_LIBCINT, labels.INTDRIVER_PYTORCH):
         raise ValueError(f"Unknown integral driver '{driver}'.")
 
@@ -306,6 +316,7 @@ def _integral(
             numbers[batch_idx], positions[batch_idx]
         )
         matrices.append(_single(kind, n_active, p_active, pm, driver))
+
     return pack(matrices)
 
 

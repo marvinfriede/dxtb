@@ -484,6 +484,7 @@ def test_quadrupole_45deg_z_rotation_l2_vs_max_abs() -> None:
     )[4:]
 
     sqrt2 = math.sqrt(2.0)
+
     # Euclidean (Frobenius) norm is sqrt(2) in both orientations.
     torch.testing.assert_close(
         torch.linalg.vector_norm(packed_c_0),
@@ -497,6 +498,7 @@ def test_quadrupole_45deg_z_rotation_l2_vs_max_abs() -> None:
         atol=1.0e-15,
         rtol=1.0e-15,
     )
+
     # Componentwise max_abs changes from 1.0 at 0 deg to sqrt(2) at 45 deg.
     torch.testing.assert_close(
         packed_c_0.abs().amax(),
@@ -618,6 +620,7 @@ def test_scf_convergence_stopping_predicate_near_max_abs_boundary() -> None:
 
     res_0 = SCFConvergence.residual(delta_0)
     res_45 = SCFConvergence.residual(delta_45)
+
     # Both orientations have identical L2 norm = sqrt(2) * 1e-5 < x_atol = 1e-4,
     # but max_abs is 1.0e-5 at 0 deg vs sqrt(2) * 1e-5 at 45 deg.
     criterion = SCFConvergence(x_atol=1.0e-4, x_atol_max=1.2e-5)
@@ -860,6 +863,7 @@ def test_charge_mode_residual_orientation_sensitivity_is_orbital_anisotropy() ->
             mean_orb_q = system.ihelp.spread_shell_to_orbital(
                 shell_q / orb_per_shell
             )
+
             # Weight by sqrt(N_s) so sum_{mu in s} (mean_orb_q * sqrt(N_s))^2 = q_shell^2.
             iso_mono = mean_orb_q * sqrt_n_orb
             return Charges(

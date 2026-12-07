@@ -109,7 +109,6 @@ def attach_var(package_name: str, varnames: Sequence[str]) -> tuple[
             )
 
         module = importlib.import_module(f"{package_name}")
-
         return getattr(module, name)
 
     def __dir__() -> list[str]:
@@ -168,6 +167,7 @@ def attach_vars(module_vars: Mapping[str, Sequence[str]]) -> tuple[
             if name in varnames:
                 module = importlib.import_module(package_name)
                 return getattr(module, name)
+
         raise AttributeError(f"No module contains the variable '{name}'.")
 
     def __dir__() -> list[str]:

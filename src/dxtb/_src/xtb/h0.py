@@ -416,13 +416,16 @@ def validate_h0_inputs(
     )
     if numbers.device != target_device or ihelp.device != target_device:
         raise ValueError("All input tensors must be on the same device")
+
     if get_method(par) != method:
         raise ValueError(
             f"Expected {method.upper()}-xTB parametrization, "
             f"got {par.meta.name}."  # type: ignore[union-attr]
         )
+
     if par.is_none("hamiltonian"):
         raise RuntimeError("Parametrization does not specify Hamiltonian.")
+
     assert target_device is not None
     return {
         "device": target_device,
@@ -460,6 +463,7 @@ def shell_pair_param(
         if key in shell:
             # view(-1)[0] keeps the value as a tensor
             return shell[key].param.view(-1)[0].to(**dd)
+
     return None
 
 

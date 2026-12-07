@@ -90,8 +90,10 @@ def _periodic_tile_shape(n_leg: int, max_triples: int) -> tuple[int, int]:
     """
     if max_triples < 1:
         raise ValueError(f"'max_triples' must be >= 1, got {max_triples}.")
+
     if n_leg < 1:
         return 0, 0
+
     row_block = min(n_leg, max(1, math.isqrt(max_triples)))
     col_block = min(n_leg, max(1, max_triples // row_block))
     return row_block, col_block
@@ -149,6 +151,7 @@ def atm_term(
     if isinstance(cutoff2, Tensor) and cutoff2.ndim > 0:
         while cutoff2.ndim < r2ij.ndim:
             cutoff2 = cutoff2.unsqueeze(-1)
+
     eps = torch.finfo(r2ij.dtype).eps
     mask = (
         (r2ij <= cutoff2)
@@ -233,6 +236,7 @@ def dispersion_atm(
         zero = positions.sum(dim=-1) * 0.0 + c6.sum(dim=-1) * 0.0
         if adiw is not None:
             zero = zero + adiw.sum(dim=-1) * 0.0
+
         return zero.expand(out_shape).clone()
 
     radii = pair_radii(
@@ -576,6 +580,7 @@ def _periodic_block_energy(
     valid_jk = (r2ij >= eps) & (r2ik >= eps) & (r2jk >= eps)
     if keep_a is not None:
         valid_jk = valid_jk & keep_a.unsqueeze(1)
+
     if keep_b is not None:
         valid_jk = valid_jk & keep_b.unsqueeze(0)
 
@@ -598,6 +603,7 @@ def _periodic_block_energy(
     ) -> tuple[Tensor, Tensor, Tensor] | None:
         if a is None or b is None or table is None:
             return None
+
         return a.unsqueeze(1), b.unsqueeze(0), table[jk]
 
     rdamp_sides = sides(radii_a[0], radii_b[0], radii[0])
@@ -615,7 +621,6 @@ def _periodic_block_energy(
         width,
         valid_jk,
     )
-
     return torch.sum(term * c9) / 6.0
 
 

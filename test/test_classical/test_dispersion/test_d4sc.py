@@ -130,6 +130,7 @@ def test_batch(dtype: torch.dtype, name1: str, name2: str) -> None:
         assert result.charges.mono is not None
         ch_b = Charges(mono=result.charges.mono[b, :nao_b])
         per_sys_edisp.append(d4sc_b.get_energy(cache_b, ch_b, sys_b.ihelp))
+
     edisp = pack(per_sys_edisp)
     torch.testing.assert_close(edisp.cpu(), ref.cpu(), atol=10 * tol, rtol=tol)
 
@@ -224,6 +225,7 @@ def test_h3_7_d4sc_casimir_polder_derivatives_and_compatibility() -> None:
             res = super().weights(*args, **kwargs)
             if isinstance(res, tuple):
                 return tuple(r * self.scale for r in res)
+
             return res * self.scale
 
     scaled = _ScaledD4Model(qmodel="gfn2", cutoff=comp.model.cutoff)

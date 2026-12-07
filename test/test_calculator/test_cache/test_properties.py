@@ -248,6 +248,7 @@ def test_legacy_batch_modes_recompute_without_result_cache(
             dtype=positions.dtype,
         )
         looped.append(calc.singlepoint(positions, chrg=charge))
+
     torch.testing.assert_close(
         first.energy, torch.stack([value.energy for value in looped])
     )

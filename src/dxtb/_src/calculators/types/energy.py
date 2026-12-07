@@ -156,6 +156,7 @@ def accepted_kwargs(method: Any) -> frozenset[str]:
     }
     if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params):
         names |= SINGLEPOINT_OPTIONS
+
     return frozenset(names)
 
 
@@ -229,6 +230,7 @@ class EnergyCalculator(BaseCalculator):
         old = timer.cuda_sync
         if "cuda_sync_in_scf" in kwargs:
             timer.cuda_sync = bool(kwargs["cuda_sync_in_scf"])
+
         try:
             runner = self._active_runner()
             res = runner.run(
@@ -244,6 +246,7 @@ class EnergyCalculator(BaseCalculator):
                 _write_integrals(res, runner.systems[0], kwargs)
         finally:
             timer.cuda_sync = old
+
         self._ncalcs += 1
         return res
 
@@ -292,10 +295,12 @@ class EnergyCalculator(BaseCalculator):
     def _f0(self, field: Tensor | None) -> Tensor:
         if field is None:
             return torch.zeros(3, **self.dd)
+
         if not isinstance(field, Tensor):
             raise TypeError(
                 f"field must be a Tensor or None, not {type(field).__name__}."
             )
+
         return field
 
     def _bond_orders_from_result(self, result: Result) -> Tensor:
@@ -303,10 +308,12 @@ class EnergyCalculator(BaseCalculator):
             raise RuntimeError(
                 "Bond orders require overlap and density matrices."
             )
+
         if self.batch_mode in (0, 2):
             return get_bond_order(
                 result.overlap, result.density, self._runner.systems[0].ihelp
             )
+
         items = [
             get_bond_order(
                 result.overlap[b, : sys_b.ihelp.nao, : sys_b.ihelp.nao],
@@ -386,6 +393,7 @@ class EnergyCalculator(BaseCalculator):
         for name in direct:
             if name in req:
                 values[name] = call(name)
+
         if {"vibration", "frequencies", "normal_modes"} & req:
             vr = call("vibration")
             for k, v in (
@@ -395,6 +403,7 @@ class EnergyCalculator(BaseCalculator):
             ):
                 if k in req:
                     values[k] = v
+
         for aliases, base in (
             (("dipole_derivatives", "dipole_deriv"), "dipole_deriv"),
             (("polarizability_derivatives", "pol_deriv"), "pol_deriv"),
@@ -404,23 +413,29 @@ class EnergyCalculator(BaseCalculator):
                 for k in aliases:
                     if k in req:
                         values[k] = val
+
         if {"ir", "ir_intensities", "ir_intensity"} & req:
             ir_r = call("ir")
             if "ir" in req:
                 values["ir"] = ir_r
+
             for k in ("ir_intensities", "ir_intensity"):
                 if k in req:
                     values[k] = ir_r.ints
+
         if _RAMAN_ALIASES & req:
             rm_r = call("raman")
             if "raman" in req:
                 values["raman"] = rm_r
+
             for k in ("raman_intensities", "raman_intensity"):
                 if k in req:
                     values[k] = rm_r.ints
+
             for k in ("raman_depol", "rama_depol"):
                 if k in req:
                     values[k] = rm_r.depol
+
         return values
 
     def calculate(
@@ -481,12 +496,14 @@ class EnergyCalculator(BaseCalculator):
         )
         for name in self._calculate_methods(properties):
             accepted |= accepted_kwargs(getattr(self, name))
+
         unknown = sorted(set(kwargs) - accepted)
         if unknown:
             raise TypeError(
                 f"calculate() got an unexpected keyword argument {unknown[0]!r} "
                 "(none of the requested properties takes it)"
             )
+
         sp_kw = {k: v for k, v in kwargs.items() if k in _CALL_OPTS}
         res = (
             self.singlepoint(positions, chrg, spin, **sp_kw)
@@ -501,6 +518,8 @@ class EnergyCalculator(BaseCalculator):
                     values[name] = res.energy.sum(
                         -1, keepdim=kwargs.get("keepdim", False)
                     )
+
             if "bond_orders" in properties:
                 values["bond_orders"] = self._bond_orders_from_result(res)
+
         return values

@@ -109,7 +109,6 @@ class Param(BaseModel):
         """
         Clean the model from any ``None`` values.
         """
-
         return self.model_dump(exclude_none=True)
 
     @property
@@ -147,8 +146,10 @@ class Param(BaseModel):
         filepath = Path(filepath)
         if filepath.suffix == ".json":
             return cls.from_json_file(filepath)
+
         if filepath.suffix == ".toml":
             return cls.from_toml_file(filepath)
+
         if filepath.suffix in (".yaml", ".yml"):
             return cls.from_yaml_file(filepath)
 

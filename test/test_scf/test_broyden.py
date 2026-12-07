@@ -489,6 +489,7 @@ def test_broyden_full_physical_case_matrix(
         positions = torch.tensor(
             [[0.0, 0.0, -1.5], [0.0, 0.0, 1.5]], dtype=dtype
         )
+
     case = _case(
         molecule,
         method=method,

@@ -48,6 +48,7 @@ class _OrderedValue(Component):
         updates = super()._normalize()
         if not self.key:
             updates["key"] = self.label
+
         return updates
 
     def __hash__(self) -> int:

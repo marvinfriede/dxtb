@@ -126,9 +126,11 @@ def gather_gfn2_hscale(
                         "GFN2 Core Hamiltonian: missing shell parameters "
                         f"'{label_i}{label_i}'/'{label_j}{label_j}'."
                     )
+
                 value = 0.5 * (kii + kjj)
 
             result[i, j] = value * zmat[i, j]
+
     return result
 
 
@@ -167,6 +169,7 @@ def setup_gfn2_h0(
     dd = validate_h0_inputs(
         "gfn2", numbers, par, ihelp, device=device, dtype=dtype
     )
+
     # For GFN2-xTB all shells belong to the valence shell (no second H
     # s-shell), so the valence mask of the parametrization is all True.
     common = gather_common_h0(numbers, par, dd=dd)

@@ -93,7 +93,6 @@ class Driver:
     def _set_attr(self, attr: str) -> int | list[int]:
         # set charge to input from Namespace
         val = getattr(self.args, attr)
-
         if isinstance(val, list):
             raise NotImplementedError("Setting charges as list not working.")
 
@@ -120,6 +119,7 @@ class Driver:
 
         if timer.enabled is False and args.timer is True:
             timer.enable()
+
         timer.start("Setup")
 
         # logging.basicConfig(
@@ -261,6 +261,7 @@ class Driver:
 
             timer.print()
             print_grad(result.clone(), numbers)
+
             # io.OutputHandler.dump_warnings()
             return result
 
@@ -270,6 +271,7 @@ class Driver:
             timer.stop("Forces")
 
             print_grad(result.clone(), numbers)
+
             # io.OutputHandler.dump_warnings()
             return result
 
@@ -281,6 +283,7 @@ class Driver:
             timer.stop("Hessian")
 
             print(result.clone().detach())
+
             # io.OutputHandler.dump_warnings()
             return result
 
@@ -292,6 +295,7 @@ class Driver:
             timer.stop("Hessian")
 
             print(result.clone())
+
             # io.OutputHandler.dump_warnings()
             return result
 
@@ -316,6 +320,7 @@ class Driver:
         if args.raman is True:
             # TODO: Better handling here
             positions.requires_grad_(True)
+
             # TODO: Better print handling
             timer.start("Raman")
             raman_result = calc.raman(positions, chrg, field=field)

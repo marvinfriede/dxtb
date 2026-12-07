@@ -172,12 +172,14 @@ class System(Node):
         res = super().to(device=device, dtype=dtype)
         if dtype is not None and res._dtype != dtype:
             res = res.replace(_dtype=dtype)
+
         if (
             res.integral_setup is not None
             and res.integral_setup.logical_device != res.numbers.device
         ):
             iset = res.integral_setup.replace(logical_device=res.numbers.device)
             res = res.replace(integral_setup=iset)
+
         return res
 
     def singlepoint(
@@ -240,10 +242,12 @@ def _check_numbers(numbers: Tensor, max_element: int) -> None:
     """Check that ``numbers`` are valid atomic numbers of one molecule."""
     if not isinstance(numbers, Tensor):
         raise TypeError("Atomic numbers must be a torch.Tensor.")
+
     if numbers.ndim != 1 or numbers.numel() == 0:
         raise ValueError(
             f"Model.setup requires 1D numbers (nat,), got {tuple(numbers.shape)}."
         )
+
     if (
         numbers.is_floating_point()
         or numbers.is_complex()
@@ -258,6 +262,7 @@ def _check_numbers(numbers: Tensor, max_element: int) -> None:
     if raw is not None:
         if int(raw.min().item()) < 1:
             raise StructureError("Atomic number smaller than 1 found.")
+
         if int(raw.max().item()) > max_element:
             raise StructureError(
                 f"Atomic number larger than {max_element} found."
@@ -329,10 +334,13 @@ class Model:
             raise TypeError(
                 f"The parameters must be a `ParamModule`, got '{type(self.par)}'."
             )
+
         if not isinstance(self.classical, tuple):
             raise TypeError("The additional classicals must be a tuple.")
+
         if not isinstance(self.interaction, tuple):
             raise TypeError("The additional interactions must be a tuple.")
+
         if None in self.classical or None in self.interaction:
             raise TypeError("Additional components must not be None.")
 
@@ -341,6 +349,7 @@ class Model:
         for c in (*self.classical, *self.interaction):
             name = getattr(c, "label", type(c).__name__)
             check_dd(f"The extra component '{name}'", c, self.par.dd)
+
         _check_extra_components(self.classical, self.interaction)
         if any(
             type(i) in (efield.ElectricField, efield_grad.ElectricFieldGrad)
@@ -423,6 +432,7 @@ class Model:
                 algorithm=config.ints.algorithm,
                 **pdd,
             )
+
         OutputHandler.write_stdout("done\n", v=4)
 
         system = System(

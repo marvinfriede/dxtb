@@ -82,11 +82,13 @@ def run(water_count: int) -> dict[str, object]:
 
     with torch.no_grad():
         observable(root)
+
     counts = {}
     with torch.no_grad(), profile(
         activities=[ProfilerActivity.CPU], record_shapes=True
     ) as profiler:
         observable(root)
+
     for event in profiler.key_averages():
         if event.key in ("aten::linalg_solve", "aten::mm", "aten::matmul"):
             counts[event.key] = event.count
@@ -110,6 +112,7 @@ def run(water_count: int) -> dict[str, object]:
             started = time.perf_counter()
             function()
             samples.append(time.perf_counter() - started)
+
         timings[label] = samples
 
     direction = torch.ones_like(root) / max(1, root.numel()) ** 0.5

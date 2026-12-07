@@ -151,9 +151,11 @@ class _Damping:
         v = getattr(param, name)
         if v is not None:
             return v
+
         for key, default in self.defaults:
             if key == name:
                 return default
+
         raise ValueError(f"{self.label} requires the parameter '{name}'.")
 
 
@@ -208,6 +210,7 @@ class TwoBodyDamping(_Damping):
         d6 = torch.where(mask, self(pairs_d6, p_d6), zero)
         if not has_s8:
             return d6, zero
+
         pairs_d8 = PairData(
             distances=r,
             qq=one,
@@ -328,6 +331,7 @@ def scaled_radius(
     if rdamp is None:
         assert qq is not None
         rdamp = torch.sqrt(qq)
+
     return damping.value(param, "a1") * rdamp + damping.value(param, "a2")
 
 

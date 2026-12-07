@@ -82,6 +82,7 @@ class IRResult(BaseResult):
     def ints_unit(self, value: str) -> None:
         if value not in self.converter_ints:
             raise ValueError(f"Unsupported intensity unit: {value}")
+
         self._ints_unit = value
 
     # conversion
@@ -93,8 +94,10 @@ class IRResult(BaseResult):
         """
         if value == "freqs":
             return self._convert(self.freqs, unit, self.converter_freqs)
+
         if value == "ints":
             return self._convert(self.ints, unit, self.converter_ints)
+
         raise ValueError(f"Unsupported value for conversion: {value}")
 
     def use_common_units(self) -> None:

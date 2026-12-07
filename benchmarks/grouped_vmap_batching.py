@@ -84,6 +84,7 @@ def _build_inputs(case: str, seed: int = 7):
                 positions.shape, generator=generator, dtype=DTYPE
             )
             lanes.append((name, numbers, positions + noise))
+
     order = torch.randperm(len(lanes), generator=generator).tolist()
     lanes = [lanes[i] for i in order]
     names = [name for name, _, _ in lanes]
@@ -102,6 +103,7 @@ def _structure_counts(calc, numbers: torch.Tensor) -> dict[str, object]:
     groups: dict[int, int] = {}
     for system in systems:
         groups[id(system)] = groups.get(id(system), 0) + 1
+
     real_atoms = [int((row > 0).sum()) for row in numbers]
     real_aos = [int(s.ihelp.nao) for s in systems]
     info: dict[str, object] = {
@@ -155,6 +157,7 @@ def run_case(case: str, mode: str, repeats: int) -> dict[str, object]:
         if mode == "energy":
             with torch.no_grad():
                 result = calc.singlepoint(positions)
+
             energy = result.energy.sum()
         else:
             pos = positions.clone().requires_grad_(True)
@@ -162,6 +165,7 @@ def run_case(case: str, mode: str, repeats: int) -> dict[str, object]:
             energy = result.energy.sum()
             (forces,) = torch.autograd.grad(energy, pos)
             force_norm = float(forces.norm())
+
         timings.append(time.perf_counter() - start)
 
     info.update(
@@ -190,6 +194,7 @@ def _rss_bytes(pid: int) -> int:
                     return int(line.split()[1]) * 1024
     except FileNotFoundError:
         pass
+
     return 0
 
 
@@ -207,7 +212,9 @@ def _run_with_rss_limit(
                 process.kill()
                 killed = True
                 break
+
             time.sleep(0.2)
+
         returncode = process.wait()
         out.seek(0)
         err.seek(0)
@@ -264,7 +271,6 @@ def main() -> None:
     parser.add_argument("--mem-gib", type=float, default=8.0)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-
     if args.case is not None:
         print(json.dumps(run_case(args.case, args.mode, args.repeats)))
         return

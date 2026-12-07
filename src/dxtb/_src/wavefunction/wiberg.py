@@ -52,7 +52,6 @@ def get_bond_order(
     Tensor
         Wiberg bond orders.
     """
-
     # matrix product PS is not symmetric, since P and S do not commute.
     tmp = density @ overlap
 

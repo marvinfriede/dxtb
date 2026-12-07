@@ -53,6 +53,7 @@ def _central(fn, x: torch.Tensor, h: float) -> torch.Tensor:
         fp = fn(xp.reshape(x.shape)).detach()
         fm = fn(xm.reshape(x.shape)).detach()
         cols.append((fp - fm) / (2 * h))
+
     out = torch.stack(cols, dim=-1)
     return out.reshape(*out.shape[:-1], *x.shape)
 
@@ -134,6 +135,7 @@ def main() -> None:
             arrays: dict[str, np.ndarray] = {}
             for name in names:
                 arrays.update(references(method, driver, name))
+
             meta = {
                 "method": method,
                 "driver": driver,

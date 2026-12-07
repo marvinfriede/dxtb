@@ -69,12 +69,14 @@ class DampingParam(Node):
         if hasattr(self, name):
             val = getattr(self, name)
             return default if val is None else val
+
         return default
 
     def __contains__(self, name: object) -> bool:
         """Dictionary-compatible ``in`` check for non-None parameters."""
         if not isinstance(name, str) or not hasattr(self, name):
             return False
+
         return getattr(self, name) is not None
 
     def __getitem__(self, name: str) -> Any:
@@ -83,6 +85,7 @@ class DampingParam(Node):
             val = getattr(self, name)
             if val is not None:
                 return val
+
         raise KeyError(name)
 
     @classmethod
@@ -113,8 +116,10 @@ class DampingParam(Node):
         }
         for key in ("mbd", "doi", "citation"):
             values.pop(key, None)
+
         if not atm:
             values.pop("s9", None)
+
         return cls(**values)
 
     @classmethod
@@ -134,6 +139,7 @@ class DampingParam(Node):
         for key, val in values.items():
             if key not in fields or val is None:
                 continue
+
             if key in cls._context_names:
                 kwargs[key] = val
             elif isinstance(val, Tensor):
@@ -145,6 +151,7 @@ class DampingParam(Node):
                 kwargs[key] = torch.tensor(val, device=device, dtype=dtype)
             else:
                 kwargs[key] = val
+
         return cls(**kwargs)
 
 
@@ -161,4 +168,5 @@ def as_damping_param(param: ParamInput) -> DampingParam:
     """
     if isinstance(param, DampingParam):
         return param
+
     return DampingParam(**param)

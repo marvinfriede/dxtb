@@ -207,6 +207,7 @@ def _snapshot_damping_param(
                 else float(val)
             )
             items.append((name, fval))
+
     return tuple(items)
 
 
@@ -236,17 +237,20 @@ class _ResolvedConfig:
         """
         if type(self.damping) is not Damping:
             return False
+
         two = self.damping.two
         if type(two) not in _STATELESS_2B_TYPES or getattr(
             two, "__dict__", None
         ):
             return False
+
         three = self.damping.three
         if three is not None and (
             type(three) not in _STATELESS_3B_TYPES
             or getattr(three, "__dict__", None)
         ):
             return False
+
         return True
 
     def has_param_drift(self, parameters: Mapping[str, Any]) -> bool:
@@ -293,6 +297,7 @@ def _resolve_device(device: str | torch.device | Any) -> torch.device:
             raise _ConfigurationError(
                 f"CUDA device '{device}' requested, but CUDA is not available."
             )
+
         if (
             resolved.index is not None
             and resolved.index >= torch.cuda.device_count()
@@ -301,6 +306,7 @@ def _resolve_device(device: str | torch.device | Any) -> torch.device:
                 f"CUDA device index {resolved.index} is out of range "
                 f"(available devices: {torch.cuda.device_count()})."
             )
+
         return resolved
 
     if resolved.type == "mps":
@@ -310,6 +316,7 @@ def _resolve_device(device: str | torch.device | Any) -> torch.device:
             raise _ConfigurationError(
                 f"MPS device '{device}' requested, but MPS is not available."
             )
+
         return resolved
 
     raise _ConfigurationError(
@@ -322,6 +329,7 @@ def _resolve_dtype(dtype: str | torch.dtype | Any) -> torch.dtype:
     if isinstance(dtype, torch.dtype):
         if dtype in (torch.float64, torch.float32):
             return dtype
+
         raise _ConfigurationError(
             f"Unsupported dtype '{dtype}'; expected torch.float64 or torch.float32."
         )
@@ -330,6 +338,7 @@ def _resolve_dtype(dtype: str | torch.dtype | Any) -> torch.dtype:
         key = dtype.lower().strip()
         if key in _DTYPE_ALIASES:
             return _DTYPE_ALIASES[key]
+
         raise _ConfigurationError(
             f"Unknown dtype '{dtype}'; expected 'float64' or 'float32'."
         )
@@ -372,11 +381,13 @@ def _validate_tweaks_mapping(
             raise _InvalidTypeConfigurationError(
                 f"Damping parameter '{key}' must be a real number, not bool."
             )
+
         if isinstance(value, torch.Tensor):
             if value.numel() != 1 or not torch.is_floating_point(value):
                 raise _ConfigurationError(
                     f"Tensor damping parameter '{key}' must be a scalar floating-point tensor."
                 )
+
             fval = float(value.detach().cpu().item())
         elif isinstance(value, Real):
             fval = float(value)
@@ -389,6 +400,7 @@ def _validate_tweaks_mapping(
             raise _ConfigurationError(
                 f"Damping parameter '{key}' must be finite, got {fval}."
             )
+
         cleaned[key] = fval
 
     return cleaned
@@ -417,6 +429,7 @@ def _resolve_damping(
                 "Expected 'damping_hint.two' to be a TwoBodyDamping instance, "
                 f"got '{type(damping_hint.two).__name__}'."
             )
+
         if damping_hint.three is not None and not isinstance(
             damping_hint.three, ThreeBodyDamping
         ):
@@ -424,6 +437,7 @@ def _resolve_damping(
                 "Expected 'damping_hint.three' to be a ThreeBodyDamping instance "
                 f"or None, got '{type(damping_hint.three).__name__}'."
             )
+
         raw_2b: Any = damping_hint.two
         raw_3b: Any = (
             False if damping_hint.three is None else damping_hint.three
@@ -438,6 +452,7 @@ def _resolve_damping(
                 f"Unknown key(s) in 'damping_hint': {', '.join(unknown)}; "
                 "expected '2b' and/or '3b'."
             )
+
         raw_2b = damping_hint.get("2b")
         raw_3b = damping_hint.get("3b")
     else:
@@ -526,6 +541,7 @@ def _resolve_damping(
         assert isinstance(d3_spec, (str, bool))
         with _config_errors():
             resolved = damping_from_name(d2_name, d3_spec, model=meta.name)
+
         return resolved, d2_name, d3_spec, raw_2b_clean
 
     if two_obj is None:
@@ -564,6 +580,7 @@ def _resolve_parameters(
             raise _InvalidTypeConfigurationError(
                 f"Expected 'method' to be a functional name string or None, got '{type(method).__name__}'."
             )
+
         method_clean = method.strip()
         if not method_clean:
             raise _ConfigurationError(
@@ -592,6 +609,7 @@ def _resolve_parameters(
                 f"No {meta.label} functional parameters are available for "
                 f"two-body damping '{raw_2b_hint or d2_name}'."
             )
+
         if d3_spec not in (False, meta.default_damping_3b) and (
             "s9" not in tweaks
         ):
@@ -640,6 +658,7 @@ def _resolve_parameters(
                 "Either a functional 'method' name or explicit 'params_tweaks' "
                 "must be provided."
             )
+
         dparam = DampingParam.from_dict(tweaks, device=device, dtype=dtype)
 
     if (dparam.sxc is None) != (dparam.rsxc is None):
@@ -713,11 +732,13 @@ def _resolve_cutoff(
             raise _InvalidTypeConfigurationError(
                 f"Cutoff '{key}' must be a real number in Angstrom, got '{type(val).__name__}'."
             )
+
         fval = float(val)
         if not math.isfinite(fval):
             raise _ConfigurationError(
                 f"Cutoff '{key}' must be finite, got {fval}."
             )
+
         if key in ("width2", "width3"):
             if fval < 0.0:
                 raise _ConfigurationError(
@@ -727,6 +748,7 @@ def _resolve_cutoff(
             raise _ConfigurationError(
                 f"Cutoff '{key}' must be strictly positive, got {fval}."
             )
+
         converted[key] = fval / Bohr
 
     return Cutoff.from_model(meta.name, **converted)
@@ -796,6 +818,7 @@ def _resolve_charge_options(
                 f"Dispersion model '{meta.label}' does not use atomic partial "
                 "charges ('charges_key' is only supported for D4, D4S, and D4Srev)."
             )
+
         resolved_key = charges_key.strip()
 
     if qmodel not in (None, "eeq") and resolved_key is None:
@@ -826,6 +849,7 @@ def _resolve_config(
         raw_model = parameters.get("model")
         if raw_model is None:
             raw_model = default_model
+
         try:
             model_id = resolve_model_id(raw_model)
         except NotImplementedError:
@@ -868,7 +892,6 @@ def _resolve_config(
             device=device,
             dtype=dtype,
         )
-
         return _ResolvedConfig(
             model_id=model_id,
             meta=meta,
@@ -890,6 +913,7 @@ def _copy_parameter_value(value: Any) -> Any:
     """Copy mutable mapping containers while preserving object instances."""
     if isinstance(value, Mapping):
         return {k: _copy_parameter_value(v) for k, v in value.items()}
+
     return value
 
 
@@ -909,14 +933,19 @@ def _parameters_equal(old: Any, new: Any) -> bool:
         new, _ALWAYS_UNEQUAL_PARAM_TYPES
     ):
         return False
+
     if old is new:
         return True
+
     if type(old) is not type(new):
         return False
+
     if isinstance(old, Mapping) and isinstance(new, Mapping):
         if old.keys() != new.keys():
             return False
+
         return all(_parameters_equal(old[k], new[k]) for k in old)
+
     try:
         return bool(old == new)
     except Exception:
@@ -938,6 +967,7 @@ def _resolve_total_charge(
             raise ValueError(
                 "ASE 'initial_charges' array contains non-finite values."
             )
+
         total_q = float(init_q.sum()) if init_q.size > 0 else 0.0
 
     return torch.tensor(total_q, dtype=cfg.dtype, device=cfg.device)
@@ -1020,6 +1050,7 @@ def _build_structure(
         raise ValueError(
             f"Expected positions of shape ({raw_numbers.size}, 3), got {raw_positions.shape}."
         )
+
     if not np.all(np.isfinite(raw_positions)):
         raise ValueError("Atomic positions contain non-finite values.")
 
@@ -1059,6 +1090,7 @@ def _build_structure(
             raise ValueError(
                 "Periodic cell vectors must be a finite (3, 3) array."
             )
+
         det_cell = float(np.linalg.det(raw_cell))
         if is_3d_pbc and abs(det_cell) <= 1.0e-12:
             if need_stress:
@@ -1066,6 +1098,7 @@ def _build_structure(
                     "Stress is not defined for a degenerate 3D periodic cell "
                     "with zero volume."
                 )
+
             raise ValueError(
                 "3D periodic cell vectors are singular (cell volume is zero)."
             )
@@ -1134,6 +1167,7 @@ def _calculate_energy_and_derivatives(
         extra_kwargs: dict[str, Any] = {}
         if cfg.qmodel is not None:
             extra_kwargs["qmodel"] = cfg.qmodel
+
         if q_external is not None:
             extra_kwargs["q"] = q_external
 
@@ -1377,6 +1411,7 @@ class DFTD(Calculator):
                 or not _parameters_equal(old_val, val)
             ):
                 changed_parameters[key] = val
+
             self.parameters[key] = val
 
         self._resolved_config = new_resolved_config
@@ -1410,6 +1445,7 @@ class DFTD(Calculator):
         if self.atoms is not None and cfg is not None:
             if not cfg.cacheable_damping and "damping_state" not in changes:
                 changes.append("damping_state")
+
             if (
                 cfg.has_param_drift(self.parameters)
                 and "params_tweaks" not in changes
@@ -1453,6 +1489,7 @@ class DFTD(Calculator):
                         else:
                             ref_f64 = ref.astype(np.float64, copy=False)
                             ref_finite = bool(np.all(np.isfinite(ref_f64)))
+
                         if not (
                             np.all(np.isfinite(curr_f64))
                             and ref_finite
@@ -1473,6 +1510,7 @@ class DFTD(Calculator):
         """Return a calculated property, checking state even when ``atoms`` is omitted."""
         if atoms is None:
             atoms = self.atoms
+
         return super().get_property(
             name, atoms=atoms, allow_calculation=allow_calculation
         )
@@ -1527,6 +1565,7 @@ class DFTD(Calculator):
         try:
             if param_drift:
                 self._resolved_config = self._resolve_current_config()
+
             assert self._resolved_config is not None
 
             new_results = _calculate_energy_and_derivatives(
@@ -1537,6 +1576,7 @@ class DFTD(Calculator):
         except _StressNotDefinedError:
             if not had_cached_results:
                 self.reset()
+
             raise
         except Exception:
             self.reset()

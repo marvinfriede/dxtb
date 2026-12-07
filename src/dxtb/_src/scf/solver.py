@@ -100,6 +100,7 @@ class SCFConvergence:
         """Compute L2 and max-abs norms of ``delta`` after optional projection."""
         if projection is not None:
             delta = projection(delta)
+
         return SCFResidual(
             l2=torch.linalg.vector_norm(delta), max_abs=delta.abs().amax()
         )
@@ -141,6 +142,7 @@ class SCFSolverSettings:
     def __post_init__(self) -> None:
         if self.maxiter < 0:
             raise ValueError("The SCF solver requires maxiter >= 0.")
+
         for k, v in (("x_atol", self.x_atol), ("x_atol_max", self.x_atol_max)):
             if not math.isfinite(v) or v < 0.0:
                 raise ValueError(f"SCF {k} must be finite and non-negative.")
@@ -214,6 +216,7 @@ def fermi_failure_code(status: FermiStatus | None, *, like: Tensor) -> Tensor:
     z = torch.zeros((), dtype=torch.int64, device=like.device)
     if status is None:
         return z
+
     dev = like.device
     c = torch.where(
         ~status.electron_count_ok.to(dev).all(), FERMI_FAILURE_ELECTRON_COUNT, z
@@ -242,6 +245,7 @@ def _fermi_terminal(status: FermiStatus | None, *, like: Tensor) -> Tensor:
     """Return whether ``status`` reports an unrecoverable Fermi error."""
     if status is None:
         return torch.zeros((), dtype=torch.bool, device=like.device)
+
     dev = like.device
     return (
         status.invalid_temperature.to(dev).any()
@@ -284,6 +288,7 @@ def _nan_to_num_leaf(val: Any) -> Any:
         val.is_floating_point() or val.is_complex()
     ):
         return torch.nan_to_num(val, nan=0.0, posinf=0.0, neginf=0.0)
+
     return val
 
 
@@ -296,6 +301,7 @@ def _tree_is_finite(tree: Any, *, like: Tensor) -> Tensor:
     ]
     if not checks:
         return torch.ones((), dtype=torch.bool, device=like.device)
+
     return torch.stack(checks).all()
 
 
@@ -303,9 +309,11 @@ def _can_stop_fixed_trip_early(active: Tensor) -> bool:
     """Return ``True`` on CPU when no lane remains active after unwrapping."""
     if active.device.type != "cpu":
         return False
+
     raw = unwrap_functorch_tensor(active, allow_vmap=True)
     if raw is None:
         return False
+
     with disable_functorch():
         return not bool(raw.any())
 
@@ -401,6 +409,7 @@ def _solve_raw_primal_cpu(
             )
             prop0 = sel.propose(problem, x0, last_raw, cstate, ctx0)
             px, cstate = prop0.x, prop0.state
+
         cur_x = p_state(px) if p_state else px
 
     iters = 1
@@ -412,6 +421,7 @@ def _solve_raw_primal_cpu(
     for idx in range(settings.maxiter):
         if not active:
             break
+
         trips += 1
         cand_raw, cx, cres, cfin_t, cterm_t, cfs = _eval_cand_raw(
             cur_x, problem, p_state, p_res, p_fock
@@ -421,9 +431,11 @@ def _solve_raw_primal_cpu(
         if cfs is not None:
             if first_ff == FERMI_FAILURE_NONE:
                 first_ff = int(fermi_failure_code(cfs, like=x0))
+
             f_ok = bool(_fermi_ok(cfs, like=x0).all())
         else:
             f_ok = True
+
         conv_now = (
             cfin
             and f_ok
@@ -449,13 +461,16 @@ def _solve_raw_primal_cpu(
             )
             prop = sel.propose(problem, cur_x, cand_raw, cstate, ctx)
             px, cstate = prop.x, prop.state
+
         mx = p_state(px) if (trans and p_state) else px
         if dyn.enabled and trans and bool(cres.l2 < dyn.threshold):
             damp_val = damp_val.new_tensor(dyn.factor)
             damp_sw = True
+
         map_in_x = cur_x
         if trans:
             cur_x = mx
+
         last_raw = cand_raw
         iters += 1
         res_l2, res_max = cres.l2, cres.max_abs
@@ -465,6 +480,7 @@ def _solve_raw_primal_cpu(
 
     if has_raw_mix:
         cstate = sel.materialize_raw(cstate)  # type: ignore[attr-defined]
+
     state = _SolverControlState(
         current_x=cur_x,
         map_input_x=map_in_x,
@@ -556,6 +572,7 @@ def _solve_map(
     for idx in range(settings.maxiter):
         if _can_stop_fixed_trip_early(state.active):
             break
+
         cand, cx, cres, cfin, cterm = _eval_cand(
             state.current_x, map_fn, p_state, p_res, p_fock
         )
@@ -576,6 +593,7 @@ def _solve_map(
             conv_ev = (
                 state.active & pred.converged(cres) & cfin & f_ok & ~term_ev
             )
+
         trans = state.active & ~conv_ev & ~term_ev
         trans_ok = _scalar_true_host(trans)
 
@@ -651,6 +669,7 @@ def _solve_map(
             terminal_failed=state.terminal_failed | term_ev,
             executed_trips=state.executed_trips + 1,
         )
+
     return _solver_outcome(state, maxiter=settings.maxiter)
 
 

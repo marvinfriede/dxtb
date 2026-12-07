@@ -84,6 +84,7 @@ def _cpu_model() -> str:
                 return line.split(":", maxsplit=1)[1].strip()
     except OSError:
         pass
+
     return platform.processor() or "unknown"
 
 
@@ -93,6 +94,7 @@ def _emit(path: Path, event: str, **values: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(record, sort_keys=True, default=str) + "\n")
+
     print(json.dumps(record, sort_keys=True, default=str), flush=True)
 
 
@@ -105,6 +107,7 @@ def _configure(path: Path) -> None:
     }
     if mismatches:
         raise RuntimeError(f"Thread environment mismatch: {mismatches}")
+
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     if (torch.get_num_threads(), torch.get_num_interop_threads()) != (1, 1):
@@ -114,6 +117,7 @@ def _configure(path: Path) -> None:
     expected = str((ROOT / "src/dxtb/__init__.py").resolve())
     if source != expected:
         raise RuntimeError(f"Imported {source}; expected {expected}")
+
     _emit(
         path,
         "environment",
@@ -163,6 +167,7 @@ def _state(
         prefix = torch.arange(values.shape[-1], device=values.device)
         channel_mask = (prefix < active_count.unsqueeze(-1)).unsqueeze(-2)
         channel_mask = channel_mask.expand_as(channel_energies)
+
     return filling._get_fermi_occupation_core_state(
         electrons,
         channel_energies,
@@ -212,6 +217,7 @@ def _shift_density(
         active_pair = torch.ones_like(density, dtype=torch.bool)
     else:
         active_pair = active.unsqueeze(-1) & active.unsqueeze(-2)
+
     density_finite = torch.where(
         active_pair, torch.isfinite(density), torch.ones_like(active_pair)
     ).all(dim=(-1, -2))
@@ -278,6 +284,7 @@ def _candidate_free_energy_trace(
                 temperature,
                 active,
             )
+
         previous_density = density
         previous_shift = shift
         return density
@@ -320,6 +327,7 @@ def _candidate_density(
         structural_mask = state.orbital_mask
         if structural_mask is not None and structural_mask.ndim == h.ndim:
             structural_mask = structural_mask.select(-2, 0)
+
     li = None if l_inv is None else l_inv.to(device=h.device, dtype=dtype)
     h, spectral, active = _prepare_matrix(h, li, structural_mask)
     h = h.unsqueeze(-3).expand(*electrons.shape, *h.shape[-2:])
@@ -361,6 +369,7 @@ def _candidate_density(
             slope = _trace_square_slope(density, safe_kt)
         else:
             slope = _matmul_slope(density, safe_kt)
+
         safe_slope = torch.where(
             slope.abs() > torch.finfo(dtype).tiny, slope, 1.0
         )
@@ -387,6 +396,7 @@ def _candidate_density(
     density = density + (target - target.detach())[..., None, None] * response
     if li is not None:
         density = li.transpose(-2, -1) @ density @ li
+
     pair = active.unsqueeze(-1) & active.unsqueeze(-2)
     density = torch.where(pair, density, torch.zeros_like(density))
     return density.sum(-3).to(dtype=hamiltonian.dtype)
@@ -537,6 +547,7 @@ def _check_physical_fixture(
         factor = torch.linalg.inv(l_inv)
         overlap = factor @ factor.T
         count = torch.diagonal(actual @ overlap).sum()
+
     _assert_close(
         count,
         electrons.sum(),
@@ -615,6 +626,7 @@ def _check_physical_fixture(
                     [0.07, -0.03], dtype=hamiltonian.dtype
                 )
                 current_kt = kt
+
             current_state = _state(h, e, current_kt, mask, l_inv)
             current = (
                 _candidate_density(
@@ -864,6 +876,7 @@ def _check_shift_derivatives(output: Path) -> None:
                     value = _shift_density(initial, shift, temperature)
                 else:
                     value = _matrix_fermi(h, shift, temperature, active)
+
                 return (value * direction).sum()
 
             point = torch.zeros((), dtype=DTYPE)
@@ -881,6 +894,7 @@ def _check_shift_derivatives(output: Path) -> None:
                     rtol=3e-7,
                     label=f"{name} matrix-shift {variable} derivative {order}",
                 )
+
         active = torch.ones(2, dtype=torch.bool)
 
         def shift_reference(parameter: torch.Tensor) -> torch.Tensor:
@@ -901,6 +915,7 @@ def _check_shift_derivatives(output: Path) -> None:
             shift_reference,
             delta,
         )
+
     _emit(output, "matrix_shift_derivatives", max_abs=reports)
 
 
@@ -968,6 +983,7 @@ def _check_shift_conditioning(output: Path) -> None:
                 > float(max_ratio),
             }
         )
+
     _emit(output, "shift_conditioning", cases=entries)
 
     boundary = float(max_ratio)
@@ -995,6 +1011,7 @@ def _check_shift_conditioning(output: Path) -> None:
                     rtol=2e-10,
                     label="matrix shift guard boundary parity",
                 )
+
             boundary_cases.append(
                 {
                     "ratio": float(ratio),
@@ -1003,6 +1020,7 @@ def _check_shift_conditioning(output: Path) -> None:
                     "direct_max_abs": error,
                 }
             )
+
     _emit(
         output,
         "shift_guard_boundary",
@@ -1021,6 +1039,7 @@ def _time_operation(function: Any, repeats: int = 7) -> dict[str, float]:
         start = time.perf_counter()
         function()
         samples.append(time.perf_counter() - start)
+
     return {
         "median_seconds": statistics.median(samples),
         "min_seconds": min(samples),
@@ -1106,6 +1125,7 @@ def _benchmark_trace_square(output: Path) -> None:
         }
         records.append(record)
         _emit(output, "trace_square_performance", **record)
+
     _emit(output, "trace_square_performance_summary", dimensions=records)
 
 
@@ -1187,6 +1207,7 @@ def _run(output: Path) -> None:
             temperature = kt + parameter * 0.015
         else:
             e = electrons + parameter * torch.tensor([0.07, -0.03], dtype=dtype)
+
         current_state = _state(h, e, temperature)
         value = (
             _candidate_free_energy_trace(h, e, temperature, current_state)
@@ -1219,6 +1240,7 @@ def _run(output: Path) -> None:
                 rtol=5e-7,
                 label=f"free energy {variable} derivative order {order}",
             )
+
     _emit(
         output,
         "free_energy_matrix_shift",
@@ -1287,6 +1309,7 @@ def _run(output: Path) -> None:
         ),
     ):
         slope_derivatives[name] = float(derivative(zero))
+
     _assert_close(
         torch.tensor(slope_derivatives["grad"], dtype=dtype),
         torch.tensor(slope_derivatives["grad_reference"], dtype=dtype),
@@ -1352,6 +1375,7 @@ def _run(output: Path) -> None:
             label=f"candidate Hamiltonian directional derivative order {order}",
         )
         derivative_diffs[str(order)] = error
+
     _emit(output, "candidate_derivatives", max_abs=derivative_diffs)
 
     def corrected_candidate(parameter: torch.Tensor) -> torch.Tensor:

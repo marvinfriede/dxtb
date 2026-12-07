@@ -137,6 +137,7 @@ class InteractionList(ComponentList[Interaction]):
         for interaction in self.components:
             if type(interaction) not in BUILTIN_INTERACTIONS:
                 continue
+
             setup = interaction.get_setup(numbers, ihelp)
             if setup is not None:
                 setups[interaction.label] = setup
@@ -193,6 +194,7 @@ class InteractionList(ComponentList[Interaction]):
                     cache,
                     {"device": positions.device, "dtype": positions.dtype},
                 )
+
             if cache is not None:
                 caches[label] = cache
 
@@ -219,7 +221,6 @@ class InteractionList(ComponentList[Interaction]):
         Tensor
             Potential vector for each orbital partial charge.
         """
-
         # create empty potential
         pot = Potential(mono=torch.zeros_like(charges.mono))
 

@@ -190,6 +190,7 @@ def test_custom_model_subclass_is_reconstructed_for_direct_compatibility() -> (
             result = super().weights(*args, **kwargs)
             if isinstance(result, tuple):
                 return tuple(1.05 * value for value in result)
+
             return 1.05 * result
 
     model = interaction.model
@@ -275,6 +276,7 @@ def test_setup_parameters_retain_parammodule_gradient() -> None:
     leaves = [par.get(f"dispersion.d4.{name}") for name in active]
     for leaf in leaves:
         leaf.requires_grad_(True)
+
     interaction = new_d4sc(numbers, par, **DD)
     assert interaction is not None
     setup = setup_d4sc(interaction, numbers)
@@ -292,6 +294,7 @@ def test_setup_parameters_retain_parammodule_gradient() -> None:
     leaves2 = [par2.get(f"dispersion.d4.{name}") for name in active]
     for leaf in leaves2:
         leaf.requires_grad_(True)
+
     interaction2 = new_d4sc(numbers, par2, **DD)
     assert interaction2 is not None
     data2 = build_d4sc_cache(setup_d4sc(interaction2, numbers), positions)
@@ -355,6 +358,7 @@ def test_stale_component_mutation_does_not_change_existing_setup() -> None:
     leaf_before = original_leaf.clone()
     with torch.no_grad():
         interaction.param["a1"] = interaction.param["a1"] + 0.2
+
     torch.testing.assert_close(original_leaf, leaf_before)
     torch.testing.assert_close(energy(setup), before)
 
@@ -375,6 +379,7 @@ def test_stale_component_mutation_does_not_change_existing_setup() -> None:
     leaf = par.get("dispersion.d4.a1")
     with torch.no_grad():
         leaf.add_(0.2)
+
     fresh = _model(par, exclude=("es2", "es3", "aes2")).setup(numbers)
     fresh_setup = fresh.interaction_setup.get("DispersionD4SC")
     assert fresh_setup is not None
@@ -651,6 +656,7 @@ def test_non_default_models_use_model_weights(variant: str) -> None:
         model = D4Model(qmodel="gfn2", ref=load_d4(qmod="gfn2", **DD))
     else:
         model = D4Model(qmodel="gfn2", ga=ga)
+
     custom = interaction.replace(model=model)
 
     data = build_d4sc_cache(setup_d4sc(custom, numbers), positions)

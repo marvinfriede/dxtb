@@ -92,6 +92,7 @@ def _hook_multipole_flags(func: Any) -> tuple[bool, bool]:
     cached = _HOOK_MULTIPOLE_FLAGS.get(func)
     if cached is not None:
         return cached
+
     try:
         params = inspect.signature(func).parameters
     except (TypeError, ValueError):
@@ -108,6 +109,7 @@ def _hook_multipole_flags(func: Any) -> tuple[bool, bool]:
                 "qqp" in params
                 and params["qqp"].kind != inspect.Parameter.POSITIONAL_ONLY,
             )
+
     _HOOK_MULTIPOLE_FLAGS[func] = res
     return res
 
@@ -146,12 +148,15 @@ def call_multipole_hook(
     """
     if flags is None:
         flags = _hook_multipole_flags(getattr(hook, "__func__", hook))
+
     accepts_qdp, accepts_qqp = flags
     kwargs: dict[str, Tensor | None] = {}
     if accepts_qdp:
         kwargs["qdp"] = qdp
+
     if accepts_qqp:
         kwargs["qqp"] = qqp
+
     return hook(*args, **kwargs)
 
 
@@ -347,7 +352,6 @@ class Interaction(Component):
         Potential
             Orbital- and multipole-resolved potentials.
         """
-
         assert charges.mono is not None
         plan = _build_pair_potential_plan(((self, cache),))
         vm, vd, vq = plan._eval_items(
@@ -565,6 +569,7 @@ class Interaction(Component):
                 qdp=charges.dipole,
                 qqp=charges.quadrupole,
             )
+
         if has_sh:
             esh = call_multipole_hook(
                 self.get_monopole_shell_energy,
@@ -575,11 +580,13 @@ class Interaction(Component):
             )
             esh_at = ihelp.reduce_shell_to_atom(esh)
             e = esh_at if e is None else (e + esh_at)
+
         if has_dp:
             edp = self.get_dipole_atom_energy(
                 cache, qat=qat, qdp=charges.dipole, qqp=charges.quadrupole
             )
             e = edp if e is None else (e + edp)
+
         if has_qp:
             eqp = self.get_quadrupole_atom_energy(
                 cache, qat=qat, qdp=charges.dipole, qqp=charges.quadrupole
@@ -787,6 +794,7 @@ class InteractionPotentialPlan:
                 )
                 if cur is not None:
                     total = cur if total is None else (total + cur)
+
             return total
 
         vsh = accumulate(self.sh_ops, qsh)
@@ -797,6 +805,7 @@ class InteractionPotentialPlan:
         if vat is not None:
             vat_sh = ihelp.spread_atom_to_shell(vat)
             vsh = vat_sh if vsh is None else (vsh + vat_sh)
+
         vmono = (
             torch.zeros_like(mono)
             if vsh is None
@@ -815,6 +824,7 @@ class InteractionPotentialPlan:
         """Evaluate raw ``(vmono, vdip, vquad)`` across ``InteractionEntry`` items."""
         if not entries:
             return torch.zeros_like(mono), None, None
+
         if self.has_custom_get_pot:
             pot = self.eval_potential(
                 entries,
@@ -823,6 +833,7 @@ class InteractionPotentialPlan:
             )
             assert pot.mono is not None
             return pot.mono, pot.dipole, pot.quadrupole
+
         return self._eval_items(
             entries, mono, dipole, quadrupole, ihelp, is_pairs=False
         )
@@ -837,13 +848,16 @@ class InteractionPotentialPlan:
         assert charges.mono is not None
         if not entries:
             return Potential(mono=torch.zeros_like(charges.mono))
+
         if self.has_custom_get_pot:
             pot = Potential(mono=torch.zeros_like(charges.mono))
             for ent in entries:
                 pot = pot + ent.component.get_potential(
                     ent.cache, charges, ihelp
                 )
+
             return pot
+
         vm, vd, vq = self.eval_tensors(
             entries,
             charges.mono,
@@ -886,16 +900,20 @@ def _build_pair_potential_plan(
             need_dip = True
             need_quad = True
             continue
+
         sh_res = getattr(cache, "shell_resolved", None)
         for name in _POTENTIAL_HOOKS:
             fn = getattr(cls, name)
             if fn is getattr(Interaction, name):
                 continue
+
             # a cache may select the shell- or atom-resolved monopole hook
             if name == "get_monopole_shell_potential" and sh_res is False:
                 continue
+
             if name == "get_monopole_atom_potential" and sh_res is True:
                 continue
+
             ad, aq = _hook_multipole_flags(fn)
             need_dip = need_dip or ad
             need_quad = need_quad or aq
@@ -941,6 +959,7 @@ def accumulate_interaction_potentials(
     assert charges.mono is not None
     if not entries:
         return Potential(mono=torch.zeros_like(charges.mono))
+
     return build_interaction_potential_plan(entries).eval_potential(
         entries, charges, ihelp
     )

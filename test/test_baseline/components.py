@@ -163,6 +163,7 @@ def _classical(name: str, method: str) -> Target:
             comp = cl.new_repulsion(unique, par, **DD)
         else:
             raise KeyError(name)
+
         assert comp is not None
         cache = comp.get_cache(numbers, ihelp)
         if name == "dispersion" and method == "gfn2":
@@ -174,6 +175,7 @@ def _classical(name: str, method: str) -> Target:
                 lambda x: dispersion_d4_energy(cache, x, 0.0),
                 _leaf(positions),
             )
+
         return (lambda x: comp.get_energy(x, cache)), _leaf(positions)
 
     return build
@@ -290,6 +292,7 @@ def _interaction(name: str) -> Target:
             comp = dispersion.new_d4sc(numbers, par, **DD)
         else:
             raise KeyError(name)
+
         assert comp is not None
         cache = comp.get_cache(
             numbers=numbers, positions=positions, ihelp=ihelp
@@ -454,10 +457,13 @@ def _integral(kind: str, algorithm: str = "os", method: str = "gfn2") -> Target:
             )
             if kind == "overlap":
                 return build_overlap(setup, x)
+
             if kind == "dipint":
                 return build_dipole(setup, x)
+
             if kind == "quadint":
                 return build_quadrupole(setup, x)
+
             raise KeyError(kind)
 
         return f, _leaf(positions)
@@ -557,6 +563,7 @@ def _eigensolver(spectrum: str, filling: str) -> Target:
         else:
             evals = torch.tensor([-1.0, -0.6, -0.3, -0.299, 0.8], **DD)
             nocc = 3
+
         h0 = q @ torch.diag(evals) @ q.T
         s = torch.eye(n, **DD) + 0.05 * (q[:, :1] @ q[:, :1].T)
         l_inv = storch.inv_cholesky_factor(s, is_posdef=True)
@@ -783,6 +790,7 @@ def run_check(target: str, check: str) -> ComponentResult:
     start = time.perf_counter()
     try:
         f, x = TARGETS[target]()
+
         # The zero-temperature Aufbau target has a narrow local regime at its
         # 1e-3 Eh gap; use the FD step established by its stable sweep.
         eps = 1.0e-7 if target == "eigensolver.small_gap_aufbau" else 1.0e-6
@@ -810,6 +818,7 @@ def run_check(target: str, check: str) -> ComponentResult:
             ):
                 where = f"{frame.filename.split('/src/')[-1]}:{frame.lineno}"
                 break
+
         status = (
             "fail"
             if isinstance(e, AssertionError)
@@ -819,4 +828,5 @@ def run_check(target: str, check: str) -> ComponentResult:
         first = str(e).strip().splitlines()[0][:300] if str(e).strip() else ""
         msg = f"{type(e).__name__}: {first}" + (f" [{where}]" if where else "")
         return ComponentResult(status, time.perf_counter() - start, msg)
+
     return ComponentResult("pass", time.perf_counter() - start)

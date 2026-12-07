@@ -82,6 +82,7 @@ def test_get_method_fail() -> None:
     pm = ParamModule(par)
     with pytest.raises(ValueError, match="Unsupported Hamiltonian type"):
         get_method(pm)
+
     numbers = torch.tensor([1])
     ihelp = IndexHelper.from_numbers(numbers, pm)
     with pytest.raises(ValueError, match="Unsupported Hamiltonian type"):

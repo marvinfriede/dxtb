@@ -72,6 +72,7 @@ class _MapCloneCounter(TorchDispatchMode):
             and any(args[0] is value for value in self.maps)
         ):
             self.count += 1
+
         return func(*args, **(kwargs or {}))
 
 
@@ -267,6 +268,7 @@ def test_dtype_and_calculator_type_on_empty_setup(
     assert system.singlepoint(positions).energy.dtype == torch.float32
     with pytest.raises(DtypeError, match="Dtype mismatch"):
         system.singlepoint(positions.to(torch.float64))
+
     with pytest.raises(DeviceError, match="Device mismatch"):
         system.singlepoint(positions.to(device="meta"))
 
@@ -339,6 +341,7 @@ def test_captured_index_maps_and_zero_clones_during_singlepoint(
     )
     with clone_counter:
         system.singlepoint(positions)
+
     assert len(prepared) == 1
     assert prepared[0].index is expected_index
     assert constructions == 0

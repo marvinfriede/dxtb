@@ -79,8 +79,10 @@ class TrapezoidIntegrator:
         if isinstance(frequencies, Tensor):
             if device is None:
                 device = frequencies.device
+
             if dtype is None:
                 dt = frequencies.dtype
+
             freq_64 = frequencies.to(device=device, dtype=torch.float64)
         else:
             raw = DEFAULT_TRAPZ_FREQUENCIES if frequencies is None else frequencies
@@ -93,6 +95,7 @@ class TrapezoidIntegrator:
         w_64[0] = 0.5 * (freq_64[1] - freq_64[0])
         if freq_64.shape[0] > 2:
             w_64[1:-1] = 0.5 * (freq_64[2:] - freq_64[:-2])
+
         w_64[-1] = 0.5 * (freq_64[-1] - freq_64[-2])
 
         cp_w_64 = (3.0 / math.pi) * w_64
@@ -140,6 +143,7 @@ class TrapezoidIntegrator:
         w = self.weights.to(device=pol.device, dtype=pol.dtype)
         if dim != -1 and dim != pol.ndim - 1:
             pol = pol.movedim(dim, -1)
+
         return torch.sum(pol * w, dim=-1)
 
     def integrate_c6(self, alpha_i: Tensor, alpha_j: Tensor) -> Tensor:

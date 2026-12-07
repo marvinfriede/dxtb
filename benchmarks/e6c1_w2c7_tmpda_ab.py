@@ -64,8 +64,10 @@ def main() -> None:
     for index, value in enumerate(forwarded):
         if value == "--threads" and index + 1 < len(forwarded):
             threads = int(forwarded[index + 1])
+
     if threads != 1:
         raise RuntimeError("W2c7 A/B measurements require one thread")
+
     expected_source = (ROOT / "src/dxtb/__init__.py").resolve()
     if Path(dxtb.__file__).resolve() != expected_source:
         raise RuntimeError(

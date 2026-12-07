@@ -62,6 +62,7 @@ def _legendre_eval(n: int, z: float) -> tuple[float, float]:
     """Evaluate Legendre polynomial P_n(z) and its derivative P'_n(z)."""
     if n == 0:
         return 1.0, 0.0
+
     if n == 1:
         return z, 1.0
 
@@ -113,6 +114,7 @@ def gauss_legendre_1d(
             if abs(z - zold) <= tol:
                 converged = True
                 break
+
         if not converged:
             raise RuntimeError("Gauss-Legendre root iteration failed.")
 
@@ -167,8 +169,10 @@ class GaussLegendreIntegrator:
         if isinstance(scale, Tensor):
             if device is None:
                 device = scale.device
+
             if dtype is None:
                 dt = scale.dtype
+
             omega0_64 = scale.to(device=device, dtype=torch.float64)
         else:
             omega0_64 = torch.tensor(scale, device=device, dtype=torch.float64)
@@ -223,6 +227,7 @@ class GaussLegendreIntegrator:
         w = self.weights.to(device=pol.device, dtype=pol.dtype)
         if dim != -1 and dim != pol.ndim - 1:
             pol = pol.movedim(dim, -1)
+
         return torch.sum(pol * w, dim=-1)
 
     def integrate_c6(self, alpha_dd_i: Tensor, alpha_dd_j: Tensor) -> Tensor:

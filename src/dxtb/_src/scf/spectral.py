@@ -167,6 +167,7 @@ def stop_gradient(x: Tensor) -> Tensor:
     """
     if not (x.is_floating_point() or x.is_complex()):
         return x
+
     return x.detach() if is_compiling() else _StopGradient.apply(x)
 
 
@@ -230,6 +231,7 @@ class _SylvesterSolve(torch.autograd.Function):
         if evecs is None:
             # Diagonal primal Y = diag(d): b_sym / (d_i + d_j) is already symmetric.
             return b_sym / denom
+
         return _from_eig((evecs.mT @ b_sym @ evecs) / denom, evecs)
 
     @staticmethod
@@ -255,6 +257,7 @@ class _SylvesterSolve(torch.autograd.Function):
         if dy is not None:
             # Y dZ + dZ Y = dB - (dY Z + Z dY)
             rhs = rhs - (dy @ z + z @ dy)
+
         return _SylvesterSolve.apply(y, rhs, evecs, diag_vals)
 
     @staticmethod
@@ -262,6 +265,7 @@ class _SylvesterSolve(torch.autograd.Function):
         ctx: Any, dz: Tensor
     ) -> tuple[Tensor | None, Tensor | None, None, None]:
         y, z, evecs, diag_vals = ctx.saved_tensors
+
         # Solve adjoint Sylvester Y W + W Y = sym(dz)
         w = _SylvesterSolve.apply(y, _sym(dz), evecs, diag_vals)
         gy = -_sym(w @ z + z @ w) if ctx.needs_input_grad[0] else None
@@ -332,7 +336,9 @@ class _SymmetricInverseSqrt(torch.autograd.Function):
         ovlp, x, evecs, sqrt_evals = ctx.saved_for_forward
         if ds is None:
             return torch.zeros_like(x), None, None
+
         s_sym, ds_sym = _sym(ovlp), _sym(ds)
+
         # S^{1/2} dX + dX S^{1/2} = -X dS X with Y = sym(S X) = S^{1/2}
         dx = _SylvesterSolve.apply(
             _sym(s_sym @ x), -(x @ ds_sym @ x), evecs, sqrt_evals
@@ -346,6 +352,7 @@ class _SymmetricInverseSqrt(torch.autograd.Function):
         del _du, _ds
         if dx is None:
             return None
+
         ovlp, x, evecs, sqrt_evals = ctx.saved_tensors
         s_sym = _sym(ovlp)
         w = _SylvesterSolve.apply(_sym(s_sym @ x), _sym(dx), evecs, sqrt_evals)
@@ -382,9 +389,11 @@ def _scalar_true_host(flag: Tensor) -> bool:
     """Return ``True`` on CPU when unbatched scalar ``flag`` is ``True``."""
     if flag.device.type != "cpu" or flag.ndim != 0:
         return False
+
     raw = unwrap_functorch_tensor(flag, allow_vmap=False)
     if raw is None or raw.ndim != 0:
         return False
+
     with disable_functorch():
         return bool(raw.all())
 
@@ -393,11 +402,14 @@ def _all_true_host(mask: Tensor | None) -> bool:
     """Return ``True`` on CPU when ``mask`` is ``None`` or all-``True``."""
     if mask is None:
         return True
+
     if mask.device.type != "cpu":
         return False
+
     raw = unwrap_functorch_tensor(mask, allow_vmap=True)
     if raw is None:
         return False
+
     with disable_functorch():
         return bool(raw.all().item())
 
@@ -416,6 +428,7 @@ def _prepare_matrix(
         if all_active is not None
         else _all_true_host(mask)
     )
+
     # When every orbital is active (unpadded 1D System or uniform conformer
     # vmap), there are no inactive padding orbitals to mask or shift above the
     # spectrum, avoiding (nao, nao) boolean masks, eye(nao), and Gershgorin row
@@ -423,6 +436,7 @@ def _prepare_matrix(
     if is_all:
         if l_inv is not None:
             matrix = l_inv @ matrix @ l_inv.mT
+
         active = (
             mask
             if (mask is not None and mask.shape == matrix.shape[:-1])
@@ -445,6 +459,7 @@ def _prepare_matrix(
     if l_inv is not None:
         li = torch.where(pair, l_inv, 0.0)
         matrix = li @ matrix @ li.mT
+
     # Gershgorin upper bound: sentinel > max active eigenvalue so inactive
     # padding sits strictly above the active spectrum.
     cnt = active.sum(-1).clamp_min(1).to(matrix.dtype)
@@ -465,9 +480,11 @@ def _eigen_tanh_step_count(spow: Tensor) -> int:
     """Return bounded doubling count on CPU, or static fallback otherwise."""
     if is_compiling() or spow.device.type != "cpu":
         return _FERMI_EIGEN_TANH_FALLBACK_STEPS
+
     raw = unwrap_functorch_tensor(spow, allow_vmap=True)
     if raw is None or raw.numel() == 0:
         return _FERMI_EIGEN_TANH_FALLBACK_STEPS
+
     with disable_functorch():
         return max(0, min(_FERMI_EIGEN_TANH_MAX_STEPS, int(raw.amax().item())))
 
@@ -572,8 +589,10 @@ def _fermi_gamma1(
     """
     if f is None:
         f = torch.sigmoid(-evals)
+
     if diff is None:
         diff = evals.unsqueeze(-1) - evals.unsqueeze(-2)
+
     sf = torch.sqrt((f * (1.0 - f)).clamp_min(0.0))
     small = diff.abs() <= _FERMI_DK1_SMALL
     d2 = torch.where(small, diff * diff, 0.0)
@@ -660,6 +679,7 @@ def _fermi2_eig_inputs(
         )
     else:
         x_eig = torch.diag_embed(evals)
+
     return x_eig, _to_eig(e1, evecs), _to_eig(e2, evecs)
 
 
@@ -695,15 +715,18 @@ class _FermiFrechet2(torch.autograd.Function):
     ) -> Tensor:
         del _du, _dl
         x, e1, e2, evecs, evals = ctx.saved_for_forward
+
         # When x has no tangent, D^2 f(x)[e1, e2] is purely bilinear in (e1, e2)
         # and stays in order-2 DK2 without invoking EigenTanh.
         if dx is None:
             out: Tensor | None = None
             if de1 is not None:
                 out = _FermiFrechet2.apply(x, de1, e2, evecs, evals)
+
             if de2 is not None:
                 term = _FermiFrechet2.apply(x, e1, de2, evecs, evals)
                 out = term if out is None else out + term
+
             return torch.zeros_like(e1) if out is None else out
 
         x_eig, e1_eig, e2_eig = _fermi2_eig_inputs(x, e1, e2, evecs, evals)
@@ -728,8 +751,10 @@ class _FermiFrechet2(torch.autograd.Function):
     ) -> tuple[Tensor | None, Tensor | None, Tensor | None, None, None]:
         if gout is None:
             return None, None, None, None, None
+
         x, e1, e2, evecs, evals = (_unwrap_dead(t) for t in ctx.saved_tensors)
         gout = _unwrap_dead(gout)
+
         # Symmetry of the trilinear form <G, D^2 f(x)[E1, E2]> lets VJP wrt
         # (e1, e2) stay in order-2 DK2 whenever x does not require a gradient.
         if not ctx.needs_input_grad[0]:
@@ -804,9 +829,11 @@ class _FermiFrechet1(torch.autograd.Function):
         out: Tensor | None = None
         if de is not None:
             out = _FermiFrechet1.apply(x, de, evecs, evals)
+
         if dx is not None:
             term = _FermiFrechet2.apply(x, e, dx, evecs, evals)
             out = term if out is None else out + term
+
         return torch.zeros_like(e) if out is None else out
 
     @staticmethod
@@ -815,6 +842,7 @@ class _FermiFrechet1(torch.autograd.Function):
     ) -> tuple[Tensor | None, Tensor | None, None, None]:
         if gout is None:
             return None, None, None, None
+
         x, e, evecs, evals = ctx.saved_tensors
         gx = (
             _FermiFrechet2.apply(x, e, gout, evecs, evals)
@@ -879,6 +907,7 @@ class _MatrixFermiDK(torch.autograd.Function):
         x, evecs, evals = ctx.saved_for_forward
         if dx is None:
             return torch.zeros_like(x)
+
         return _FermiFrechet1.apply(x, dx, evecs, evals)
 
     @staticmethod
@@ -887,6 +916,7 @@ class _MatrixFermiDK(torch.autograd.Function):
     ) -> tuple[Tensor | None, None, None]:
         if gd is None:
             return None, None, None
+
         x, evecs, evals = ctx.saved_tensors
         return _FermiFrechet1.apply(x, gd, evecs, evals), None, None
 
@@ -910,6 +940,7 @@ def _precompute_fermi_basis(
     diag_eye = torch.eye(
         rel.shape[-1], dtype=torch.bool, device=rel.device
     ).expand(rel.shape)
+
     # Keep active block and detached inactive sentinel diagonal; zero any stray
     # inactive off-diagonals so eigenvectors stay strictly block-diagonal.
     rel_block = torch.where(pair | diag_eye, rel, 0.0)
@@ -942,6 +973,7 @@ def _matrix_fermi(
     else:
         evecs, rel_evals, fin_mat = basis
         keep = pair | eye_2d.to(torch.bool)
+
     fin_in = fin_mat & torch.where(
         act_any, torch.isfinite(shift) & torch.isfinite(kt) & (kt > 0.0), True
     )
@@ -1110,6 +1142,7 @@ def _fermi_free_energy_setup(
         smask = state.orbital_mask
         if smask is not None and smask.ndim == h.ndim:
             smask = smask.select(-2, 0)
+
     h_b, spec_b, act_b = _prepare_matrix(h, li, smask)
 
     h = h_b.unsqueeze(-3).expand(*nel.shape, *h_b.shape[-2:])
@@ -1160,6 +1193,7 @@ def _fermi_free_energy_setup(
         if step == 0:
             gmask = gmask | (dmask & ~nf & ~s_ok)
             dmask = dmask & ~gmask
+
         rc = (tgt - cnt) / torch.where(s_ok, slp, 1.0)
         corr = torch.where(
             nf, float("nan"), torch.where(s_ok & (rc.abs() <= s_bnd), rc, 0.0)
@@ -1213,8 +1247,10 @@ def _fermi_density_from_setup(
             else gap_resp[0]
         )
         d = d + cd[..., None, None] * resp
+
     if s.li is not None:
         d = s.li.mT @ d @ s.li
+
     return (
         torch.where(s.active.unsqueeze(-1) & s.active.unsqueeze(-2), d, 0.0)
         .sum(-3)
@@ -1265,6 +1301,7 @@ def _fermi_free_energy_from_setup(
             ((mu[..., None, None] * ident - s.spectral) / s.safe_kt) * gr.mT
         ).sum((-2, -1))
         q = q + (s.safe_kt * cd) * gterm
+
     st, dev = state.result.status, s.x.device
     vch = (
         st.converged.to(dev)
@@ -1288,12 +1325,15 @@ def _channels_equal_raw(x: Tensor | None, dim: int = -1) -> bool:
     """Return ``True`` on CPU/device when unwrapped 2-channel ``x`` is symmetric."""
     if x is None:
         return True
+
     raw = unwrap_functorch_tensor(x, allow_vmap=True)
     if raw is None or raw.shape[dim] != 2:
         return False
+
     with disable_functorch():
         if raw.stride(dim) == 0:
             return True
+
         return bool(torch.equal(raw.select(dim, 0), raw.select(dim, 1)))
 
 
@@ -1310,10 +1350,13 @@ def _can_collapse_spin_channels(
     # matrix-Fermi and projector work in half.
     if nel.ndim < 1 or nel.shape[-1] != 2 or tracks_derivatives(nel):
         return False
+
     if not _channels_equal_raw(nel, dim=-1):
         return False
+
     if state is None:
         return True
+
     st = state.result.status
     omask = state.orbital_mask
     omask_ok = (
@@ -1352,6 +1395,7 @@ def _slice_state_channel0(state: _FermiCoreState) -> _FermiCoreState:
     omask = state.orbital_mask
     if omask is not None and omask.ndim >= 2 and omask.shape[-2] == 2:
         omask = omask[..., :1, :]
+
     return state.replace(
         result=res0,
         chemical_potential_ref=state.chemical_potential_ref[..., :1, :],
@@ -1501,8 +1545,10 @@ class _MatrixSign(torch.autograd.Function):
             )
         else:
             fin = fin & torch.isfinite(evals).all(dim=-1)
+
             # Return a view when evecs is an input saved by setup_context.
             evecs = evecs.view_as(evecs)
+
         abs_evals = evals.abs()
         singular = fin & (abs_evals == 0.0).any(dim=-1)
         if (
@@ -1513,6 +1559,7 @@ class _MatrixSign(torch.autograd.Function):
             raise torch.linalg.LinAlgError(
                 "Matrix sign is singular at an exact zero eigenvalue."
             )
+
         valid = fin & ~singular
         signs = torch.where(evals >= 0.0, 1.0, -1.0)
         s = _sym((evecs * signs.unsqueeze(-2)) @ evecs.mT)
@@ -1544,7 +1591,9 @@ class _MatrixSign(torch.autograd.Function):
         a, s, evecs, abs_evals = ctx.saved_for_forward
         if da is None:
             return torch.zeros_like(s), None, None
+
         a_sym, da_sym = _sym(a), _sym(da)
+
         # |A| dS + dS |A| = dA - S dA S with Y = sym(A S) = |A|
         y = _sym(a_sym @ s)
         rhs = da_sym - s @ da_sym @ s
@@ -1559,6 +1608,7 @@ class _MatrixSign(torch.autograd.Function):
         n_extra = ctx.n_inputs - 1
         if gs is None:
             return None if n_extra == 0 else (None,) * ctx.n_inputs
+
         a, s, evecs, abs_evals = ctx.saved_tensors
         y = _sym(_sym(a) @ s)
         w = _SylvesterSolve.apply(y, _sym(gs), evecs, abs_evals)
@@ -1590,6 +1640,7 @@ def _projector(
         evecs, ev = _spectral_basis(spectral)
     else:
         evecs, ev = basis
+
     e_lo = ev.gather(-1, (rank - 1).clamp(0, n - 1).unsqueeze(-1)).squeeze(-1)
     e_hi = ev.gather(-1, rank.clamp(0, n - 1).unsqueeze(-1)).squeeze(-1)
     e0 = ev[..., 0]
@@ -1621,6 +1672,7 @@ def _projector(
     x = torch.where(
         zrk[..., None, None], eye, torch.where(frk[..., None, None], -eye, x)
     )
+
     # Reuse evecs of spectral directly: active eigenvalues map to (ev - mu)/scale,
     # inactive padding maps to +2, and boundary ranks map to +/-1.
     x_evals = torch.where(
@@ -1689,5 +1741,6 @@ def aufbau_density_matrix(
     d = occ + (eff - rk.to(h.dtype))[..., None, None] * (frt - occ)
     if li is not None:
         d = li.mT @ d @ li
+
     out = torch.where(pair, d, 0.0).sum(-3).to(hamiltonian.dtype)
     return 2.0 * out if collapse else out

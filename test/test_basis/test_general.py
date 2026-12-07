@@ -105,6 +105,7 @@ def test_fail_higher_orbital_trafo():
                 (coeff[0], coeff[1]),
                 vec,
             )
+
     i = torch.tensor(5)
     for j in range(5):
         with pytest.raises(IntegralTransformError):
@@ -209,6 +210,7 @@ def test_non_valence_orthogonalization_is_metadata_independent() -> None:
     ):
         torch.testing.assert_close(a_cus, a_ref, atol=0.0, rtol=0.0)
         torch.testing.assert_close(a_pm, a_ref, atol=0.0, rtol=0.0)
+
     for c_ref, c_cus, c_pm in zip(
         exp_ref.coeffs, exp_cus.coeffs, exp_pm.coeffs
     ):
@@ -264,6 +266,7 @@ def test_basis_and_wrappers_honor_target_dtype_with_param_module() -> None:
     drivers = [labels.INTDRIVER_PYTORCH]
     if has_libcint:
         drivers.append(labels.INTDRIVER_LIBCINT)
+
     for drv in drivers:
         assert (
             overlap(
@@ -305,6 +308,7 @@ def test_basis_and_wrappers_honor_target_dtype_with_param_module() -> None:
             ).dtype
             == torch.float32
         )
+
     assert pm_f64.dtype == torch.float64
     assert pm_gfn0_f64.dtype == torch.float64
 
@@ -331,6 +335,7 @@ def test_expand_handles_zero_padded_numbers(batched: bool) -> None:
 
     for a_ref, a_act in zip(exp_ref.alphas, exp_pad.alphas[1:]):
         torch.testing.assert_close(a_act, a_ref, atol=0.0, rtol=0.0)
+
     for c_ref, c_act in zip(exp_ref.coeffs, exp_pad.coeffs[1:]):
         torch.testing.assert_close(c_act, c_ref, atol=0.0, rtol=0.0)
 
@@ -432,6 +437,7 @@ def test_custom_multi_nonvalence_s_shells_orthogonalize_to_primary() -> None:
         torch.testing.assert_close(
             diag, torch.ones_like(diag), atol=1e-14, rtol=1e-14
         )
+
     s12 = gaussian_integral(alphas[0], alphas[1], coeffs[0], coeffs[1])
     s13 = gaussian_integral(alphas[0], alphas[2], coeffs[0], coeffs[2])
     s23 = gaussian_integral(alphas[1], alphas[2], coeffs[1], coeffs[2])
@@ -475,6 +481,7 @@ def test_cgto_expansion_container_pytree_and_autograd() -> None:
 
     with pytest.raises(AttributeError):
         expansion.alphas = ()  # type: ignore[misc]
+
     with pytest.raises(AttributeError):
         expansion.extra = 1  # type: ignore[attr-defined]
 
@@ -489,6 +496,7 @@ def test_cgto_expansion_container_pytree_and_autograd() -> None:
     assert type(rebuilt) is CGTOExpansion
     for a_orig, a_reb in zip(expansion.alphas, rebuilt.alphas):
         torch.testing.assert_close(a_reb, a_orig, atol=0.0, rtol=0.0)
+
     for c_orig, c_reb in zip(expansion.coeffs, rebuilt.coeffs):
         torch.testing.assert_close(c_reb, c_orig, atol=0.0, rtol=0.0)
 
@@ -577,6 +585,7 @@ def test_basis_and_setups_keep_parametrization_in_place() -> None:
     # 3. Dispersion & Calculator cross-dtype/device boundary invariants
     with torch.device("meta"):
         disp = new_dispersion(raw_numbers, pm)
+
     assert disp is not None and disp.device == torch.device("cpu")
     with pytest.raises(DeviceError):
         new_dispersion(raw_numbers, pm, device="wrong")  # type: ignore[arg-type]
@@ -604,6 +613,7 @@ def test_basis_and_setups_keep_parametrization_in_place() -> None:
             ),
         )
         eval_sys = calc_f32._active_runner().systems[0]
+
     assert eval_sys.h0_setup.selfenergy.dtype == torch.float32
     assert eval_sys.h0_setup.selfenergy.device == torch.device("cpu")
 

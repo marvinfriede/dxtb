@@ -45,6 +45,7 @@ def _train(key: str, fresh_calculator: bool) -> list[float]:
     for _ in range(3):
         if fresh_calculator:
             calc = Calculator(NUMBERS, par, opts={"verbosity": 0}, **DD)
+
         opt.zero_grad()
         pos = POSITIONS.clone().requires_grad_(True)
         energy = calc.energy(pos)
@@ -52,6 +53,7 @@ def _train(key: str, fresh_calculator: bool) -> list[float]:
         (energy + (grad**2).sum()).backward()
         opt.step()
         energies.append(energy.item())
+
     return energies
 
 
@@ -72,6 +74,7 @@ def test_evaluation_without_grad_after_optimizer_step() -> None:
 
     with torch.no_grad():
         before = calc.energy(POSITIONS)
+
     opt.zero_grad()
     calc.energy(POSITIONS).backward()
     opt.step()
@@ -80,4 +83,5 @@ def test_evaluation_without_grad_after_optimizer_step() -> None:
         after = calc.energy(POSITIONS)
         fresh = Calculator(NUMBERS, par, opts={"verbosity": 0}, **DD)
         assert after == fresh.energy(POSITIONS)
+
     assert after != before

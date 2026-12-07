@@ -94,6 +94,7 @@ def _setup(
         ]
         par.set_differentiable("element", heavy, "gam")
         leaf = par.get(f"element.{heavy}.gam")
+
     config = Config.create(
         method=labels.GFN1_XTB,
         int_driver=labels.INTDRIVER_PYTORCH,
@@ -216,11 +217,13 @@ def run_case(
                 results = evaluate_systems_independently(
                     (system,) * size, positions, charges
                 )
+
             energy = torch.stack([r.energy.sum() for r in results]).sum()
             if mode == "forces":
                 torch.autograd.grad(energy, positions)
             elif mode == "param":
                 torch.autograd.grad(energy, leaf)
+
         _sync(dev)
         timings.append(time.perf_counter() - start)
         energy_sum = float(energy.detach())
@@ -258,6 +261,7 @@ def run_case(
         info["cuda_peak_reserved_mib"] = (
             torch.cuda.max_memory_reserved(dev) / 1024**2
         )
+
     return info
 
 
@@ -292,7 +296,6 @@ def main() -> None:
     parser.add_argument("--mem-gib", type=float, default=8.0)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-
     if args.molecule is not None:
         result = run_case(
             args.molecule,
@@ -388,7 +391,9 @@ def main() -> None:
                             entry = {"status": "failed", "error": reason}
                             if killed:
                                 killed_at = size
+
                             print(f"{tag}: FAILED ({reason})", flush=True)
+
                     entry.update(
                         molecule=name,
                         mode=mode,
@@ -397,6 +402,7 @@ def main() -> None:
                     )
                     report["cases"].append(entry)
                     save()
+
     save()
 
 

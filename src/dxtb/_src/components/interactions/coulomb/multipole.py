@@ -148,6 +148,7 @@ def build_aes2_cache(setup: AES2Setup, positions: Tensor) -> AES2Cache:
         Cache for the anisotropic second-order electrostatics.
     """
     cn = cn_gfn2(Structure(numbers=setup.numbers, positions=positions))
+
     # tblite: coulomb/multipole.f90::get_mrad (Eq.29: CN-damped multipole radii)
     t1 = torch.exp(-setup.kexp * (cn - setup.vcn - setup.shift))
     t2 = (setup.rmax - setup.rad) / (1.0 + t1)
@@ -266,8 +267,10 @@ class AES2(Interaction):
         """
         if numbers is None:
             raise ValueError("Atomic numbers are required for AES2 cache.")
+
         if positions is None:
             raise ValueError("Positions are required for AES2 cache.")
+
         if ihelp is None:
             raise ValueError("IndexHelper is required for AES2 cache creation.")
 
@@ -319,6 +322,7 @@ class AES2(Interaction):
         """
         if positions is None:
             raise ValueError("Positions are required for the AES2 cache.")
+
         return build_aes2_cache(setup, positions)
 
     @override
@@ -365,7 +369,6 @@ class AES2(Interaction):
         # tblite: coulomb/multipole.f90::get_kernel_energy
         # (ke = dk * dot(qdp, qdp)); dkernel has a trailing unit dimension
         ke = (cache.dkernel * qdp * qdp).sum(dim=-1)
-
         return ke + ((vdp_sd + vdp_dd) * qdp).sum(dim=-1)
 
     @override
@@ -408,7 +411,6 @@ class AES2(Interaction):
         # the packed quadrupole count twice
         scale = qqp.new_tensor([1, 2, 1, 2, 2, 1])
         ke = (cache.qkernel * qqp * scale * qqp).sum(dim=-1)
-
         return ke + (vqp * qqp).sum(dim=-1)
 
     @override
@@ -450,7 +452,6 @@ class AES2(Interaction):
             cache.amat_sq.reshape(*lead, nat, nat * 6)
             @ qqp.reshape(*lead, nat * 6, 1)
         ).squeeze(-1)
-
         return vat_sd + vat_sq
 
     @override
@@ -492,7 +493,6 @@ class AES2(Interaction):
 
         # tblite: coulomb/multipole.f90::get_kernel_potential
         kernel_pot_dp = 2 * cache.dkernel * qdp
-
         return vdp_sd + vdp_dd + kernel_pot_dp
 
     @override
@@ -532,7 +532,6 @@ class AES2(Interaction):
         # tblite: coulomb/multipole.f90::get_kernel_potential
         scale = qqp.new_tensor([1, 2, 1, 2, 2, 1])
         kernel_pot_qp = 2 * cache.qkernel * qqp * scale
-
         return vqp + kernel_pot_qp
 
 
@@ -635,7 +634,6 @@ def _build_atom_coulomb_matrix(
         *positions.shape[:-2], nat * 3, nat * 3
     )
     sq = torch.where(pair_mask.unsqueeze(-1), sq, 0.0)
-
     return sd, dd, sq
 
 
@@ -677,7 +675,6 @@ def new_aes2(
     qkernel = par.get_elem_param(unique, "qkernel")
     rad = par.get_elem_param(unique, "mprad")
     vcn = par.get_elem_param(unique, "mpvcn")
-
     return AES2(
         dmp3=par.get("multipole.damped.dmp3").to(**dd),
         dmp5=par.get("multipole.damped.dmp5").to(**dd),

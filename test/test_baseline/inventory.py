@@ -39,6 +39,7 @@ ROOT = Path(__file__).parents[2]
 
 def main(path: str) -> None:
     sys.path.insert(0, str(ROOT))
+
     # pylint: disable=import-outside-toplevel
     from test.conftest import KEYWORD_MARKERS, LAYER_MARKERS
 
@@ -50,9 +51,11 @@ def main(path: str) -> None:
         parts = cls.split(".")
         if parts and parts[-1][:1].isupper():  # test class inside the module
             parts = parts[:-1]
+
         file = "/".join(parts) + ".py"
         if not file.startswith("test/"):
             file = "test/" + file
+
         per_file[file].append(float(case.get("time", 0.0)))
         for tag in ("failure", "error"):
             if case.find(tag) is not None:
@@ -66,6 +69,7 @@ def main(path: str) -> None:
                 prefix
             ) > len(best):
                 best = prefix
+
         names = set(LAYER_MARKERS.get(best, ()))
         names |= {m for k, m in KEYWORD_MARKERS.items() if k in rel.lower()}
         return ", ".join(sorted(names)) or "-"
@@ -78,6 +82,7 @@ def main(path: str) -> None:
         print(
             f"| `{file}` | {len(times)} | {sum(times):.1f} | {markers(file)} |"
         )
+
     if bad:
         print("\nFailed or errored:\n")
         for b in bad:

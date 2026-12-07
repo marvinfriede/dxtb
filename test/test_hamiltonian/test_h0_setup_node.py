@@ -114,6 +114,7 @@ def test_h0_setup_node_schema_roundtrip_dtype_device_and_stack(
             "cn_max",
             "cn_kcn",
         ]
+
     for name in names:
         tensor = getattr(core, name)
         assert any(leaf is tensor for leaf in leaves), name
@@ -143,6 +144,7 @@ def test_h0_geometry_parameter_and_transform_parity(method: str) -> None:
     for parameter in par.parameters():
         if parameter.is_floating_point():
             parameter.requires_grad_(True)
+
     core = setup_h0(numbers, par, ihelp)
     overlap = _eye(ihelp.nao, positions) + 0.03 * (
         torch.ones((ihelp.nao, ihelp.nao), dtype=positions.dtype)

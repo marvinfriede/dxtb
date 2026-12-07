@@ -252,7 +252,6 @@ def main() -> None:
     parser.add_argument("--mode", type=str, default="eager_system_hyperpol")
     parser.add_argument("--maxiter", type=int, default=5)
     args = parser.parse_args()
-
     if args.worker:
         res = _run_worker(args.mode, args.maxiter)
         print("WORKER_JSON:" + json.dumps(res))
@@ -295,6 +294,7 @@ def main() -> None:
             for line in proc.stdout.splitlines():
                 if line.startswith("WORKER_JSON:"):
                     parsed = json.loads(line[len("WORKER_JSON:") :])
+
             if parsed is None:
                 parsed = {
                     "mode": mode,
@@ -310,6 +310,7 @@ def main() -> None:
                 "status": "timeout_90s",
                 "note": "Compilation exceeded 90s wall-clock budget",
             }
+
         results.append(parsed)
         print(json.dumps(parsed, indent=2), flush=True)
 

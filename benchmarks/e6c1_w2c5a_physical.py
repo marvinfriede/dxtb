@@ -77,6 +77,7 @@ def _cpu_name() -> str:
                 return line.split(":", maxsplit=1)[1].strip()
     except OSError:
         pass
+
     return platform.processor() or "unknown"
 
 
@@ -163,6 +164,7 @@ def _check_invalid_shift_safety(stream: Any) -> None:
             atol=0.0,
             rtol=0.0,
         )
+
     assert torch.isfinite(batch_gradient[[0, 4]]).all()
     assert torch.count_nonzero(batch_gradient[[1, 2, 3]]) == 0
     reference, reference_valid = _safe_shift_update(
@@ -277,6 +279,7 @@ class CorrectionRecorder:
                         "density": value.detach().clone(),
                     }
                 )
+
             return value
 
         def observe_density(
@@ -288,6 +291,7 @@ class CorrectionRecorder:
         ) -> torch.Tensor:
             if self.stage.startswith("implicit-response"):
                 return original_density(hamiltonian, nel, kt, state, **kwargs)
+
             record: dict[str, Any] = {
                 "system_id": self.system_id,
                 "observable_kind": "density",
@@ -320,6 +324,7 @@ class CorrectionRecorder:
                 return original_free_energy_setup(
                     hamiltonian, nel, kt, state, *args, **kwargs
                 )
+
             record: dict[str, Any] = {
                 "system_id": self.system_id,
                 "observable_kind": "free-energy",
@@ -377,6 +382,7 @@ class CorrectionRecorder:
                     self._replace(
                         module, name, observe_map(getattr(module, name))
                     )
+
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
@@ -444,6 +450,7 @@ class CorrectionRecorder:
                         "guard_admits": bool(admitted[channel]),
                     }
                 )
+
             self.corrections.append(
                 {
                     "system_id": record["system_id"],
@@ -573,6 +580,7 @@ def _conditioning_diagnostics(recorder: CorrectionRecorder) -> None:
                         ),
                     }
                 )
+
             samples.append(
                 {
                     "system_id": sample["system_id"],
@@ -582,6 +590,7 @@ def _conditioning_diagnostics(recorder: CorrectionRecorder) -> None:
                     "channels": channels,
                 }
             )
+
     if samples:
         _emit(recorder.stream, "selected_density_conditioning", samples=samples)
 
@@ -599,6 +608,7 @@ def run_case(
         raise RuntimeError(
             f"Thread environment must be configured: {mismatches}"
         )
+
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     if (torch.get_num_threads(), torch.get_num_interop_threads()) != (1, 1):
@@ -660,6 +670,7 @@ def run_case(
                 adapter, tensor_parameters, independent_residual, root = (
                     validated
                 )
+
                 # The implicit response linearization differentiates this
                 # same physical map at the validated root. Probe its primal
                 # correction values outside torch.func so the recorder sees
@@ -667,6 +678,7 @@ def run_case(
                 recorder.stage = "response-primal-base-probe"
                 with torch.no_grad():
                     adapter.evaluate(outcome.root_x, *tensor_parameters)
+
                 recorder.stage = "primal-finalization"
                 with torch.no_grad():
                     primal_map = adapter.evaluate(
@@ -675,6 +687,7 @@ def run_case(
                     primal_result, _ = w2c2.finalize_physical_result(
                         prepared, outcome, primal_map
                     )
+
                 if corrections_only:
                     differentiable_result = primal_result
                 else:
@@ -702,6 +715,7 @@ def run_case(
                         raise RuntimeError(
                             "The physical position response failed."
                         )
+
                     _emit(
                         recorder.stream,
                         "implicit_response_completed",
@@ -716,6 +730,7 @@ def run_case(
                             "was attempted inside torch.func transforms"
                         ),
                     )
+
             physical_result = differentiable_result
             solver = outcome
             converged = bool(outcome.converged)
@@ -748,6 +763,7 @@ def run_case(
             calculation_started = time.perf_counter()
             with recorder:
                 result = system.singlepoint(positions)
+
             duration = time.perf_counter() - calculation_started
             solver = result
             converged = bool(result.converged)
@@ -762,6 +778,7 @@ def run_case(
                 recorder.performance_input,
                 output.with_suffix(".matrix-fermi.pt"),
             )
+
         guard_ratios = [
             abs(channel["delta_over_kt"])
             for event in _read_corrections(output)

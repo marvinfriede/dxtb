@@ -290,6 +290,7 @@ def test_actual_parameter_leaf_survives_setup_and_stale_object_mutation() -> (
 
     with torch.no_grad():
         a1.fill_(0.25)
+
     fresh = model.setup(numbers)
     changed = _classical_energy(fresh.singlepoint(positions))
     assert not torch.allclose(changed, after)
@@ -497,6 +498,7 @@ def test_duplicate_classical_d4_labels_are_rejected() -> None:
     subclass = subclass.replace(label="DispersionD4")
     with pytest.raises(ValueError, match="share the label"):
         Model(par=par, classical=(subclass,)).setup(numbers)
+
     with pytest.raises(ValueError, match="share the label"):
         Model(
             par=par,
@@ -549,5 +551,6 @@ def test_core_node_call_q_model_gradients_and_unsupported_types() -> None:
     assert torch.isfinite(dispersion_d4_energy(zero, positions, 0.0)).all()
     with pytest.raises(TypeError, match="model"):
         dispersion.get_cache(numbers, model=object())
+
     with pytest.raises(TypeError, match="rcov"):
         dispersion.get_cache(numbers, rcov=torch.ones(numbers.shape, **DD))

@@ -243,11 +243,13 @@ def assemble_multipole_1d(
     sph = cart
     if itrafo is not None:
         sph = itrafo @ sph
+
     if jtrafo is not None:
         sph = sph @ jtrafo.mT
 
     if len(unique) == len(components):
         return sph
+
     return sph[:, [unique.index(c) for c in components]]
 
 

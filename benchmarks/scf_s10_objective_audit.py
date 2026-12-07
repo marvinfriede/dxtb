@@ -87,6 +87,7 @@ def _minimize_classic(
         results.append(
             (_classic_objective(coefficients, energies, pair), coefficients)
         )
+
     return min(results, key=lambda item: item[0])[1], evaluations
 
 
@@ -180,6 +181,7 @@ def _audit_history(
         coeff = np.clip(result.x, 0.0, 1.0)
         coeff /= coeff.sum()
         exact_min_candidates.append((exact_objective(coeff)[0], coeff))
+
     exact_min, exact_coeff = min(exact_min_candidates, key=lambda item: item[0])
     classic_coeff, classic_evaluations = _minimize_classic(energies, pair)
     quadratic_coeff, quadratic_evaluations = _minimize_classic(
@@ -283,6 +285,7 @@ def _audit_history(
                             1.0 - (first + second + third) / divisions,
                         )
                     )
+
     grid_minimum = float("inf")
     for coefficients in grid_coefficients:
         coeff = torch.tensor(coefficients, dtype=energies.dtype)
@@ -291,6 +294,7 @@ def _audit_history(
             grid_minimum,
             float(electronic_energy_from_density(trial, problem.inputs).sum()),
         )
+
     return {
         "history_size": count,
         "energies": [float(value) for value in energies],

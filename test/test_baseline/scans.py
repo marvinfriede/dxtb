@@ -73,6 +73,7 @@ def step_scan(method: str) -> dict[str, dict[str, float]]:
             lambda f: mx.dipole_ad(*args, positions, charge, field=f), f0, h
         )
         out["polarizability"][f"{h:g}"] = float((fd - alpha).abs().max())
+
     return out
 
 
@@ -93,6 +94,7 @@ def convergence_scan(method: str) -> dict[str, dict[str, float]]:
     finally:
         mx.SCF_OPTIONS.clear()
         mx.SCF_OPTIONS.update(original)
+
     return out
 
 
@@ -106,6 +108,7 @@ def main() -> None:
         print(
             method, json.dumps(data[f"{method}.convergence_scan"]), flush=True
         )
+
     STATUS_DIR.mkdir(exist_ok=True)
     (STATUS_DIR / "scans.json").write_text(json.dumps(data, indent=1) + "\n")
 

@@ -78,6 +78,7 @@ def run_isolated(kind: str, key: str, timeout: float = TIMEOUT) -> dict:
     env = dict(os.environ, OMP_NUM_THREADS="1")
     if kind == "components" and key.startswith("eigensolver."):
         env.update(MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
+
     gb = MEMORY_GB if kind == "matrix" else COMPONENT_MEMORY_GB
     cmd = [sys.executable, "-m", "test.test_baseline.status", "one", kind, key]
     start = time.perf_counter()
@@ -122,6 +123,7 @@ def _one(kind: str, key: str) -> None:  # pragma: no cover (child)
     torch.set_num_threads(1)
     if kind == "components" and key.startswith("eigensolver."):
         torch.set_num_interop_threads(1)
+
     if kind == "matrix":
         from .matrix import CELLS, run_cell
 
@@ -132,6 +134,7 @@ def _one(kind: str, key: str) -> None:  # pragma: no cover (child)
 
         target, check = key.split(":")
         result = run_check(target, check).as_dict()
+
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     result["peak_rss_mb"] = round(peak, 1)
     print(json.dumps(result))
@@ -140,6 +143,7 @@ def _one(kind: str, key: str) -> None:  # pragma: no cover (child)
 def _load(path: Path) -> dict:
     if path.exists():
         return json.loads(path.read_text())
+
     return {}
 
 
@@ -163,6 +167,7 @@ def _run(kind: str, keys: list[str], jobs: int, path: Path) -> None:
             )
             if i % 10 == 0:
                 _save(path, data)
+
     _save(path, data)
     print(f"done in {time.perf_counter() - start:.0f} s -> {path}")
 
@@ -194,6 +199,7 @@ def main() -> None:
     keys = keys_of(args.what)
     if args.filter:
         keys = [k for k in keys if all(f in k for f in args.filter)]
+
     _run(args.what, keys, args.jobs, STATUS_DIR / f"{args.what}.json")
 
 

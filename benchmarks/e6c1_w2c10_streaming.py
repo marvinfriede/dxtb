@@ -103,6 +103,7 @@ def run(nconformers: int, mode: str, chunk_size: int, gradient_mode: str):
     for source_file in source_files:
         source_hash.update(source_file.name.encode())
         source_hash.update(source_file.read_bytes())
+
     source_metadata = {
         "source_sha": subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
@@ -166,6 +167,7 @@ def run(nconformers: int, mode: str, chunk_size: int, gradient_mode: str):
     elif mode == "naive-chunks":
         if gradient_mode != "positions-only":
             raise ValueError("naive-chunks currently measures positions only.")
+
         rss_monitor.phase = "forward"
         for first in range(0, nconformers, chunk_size):
             last = min(first + chunk_size, nconformers)
@@ -190,6 +192,7 @@ def run(nconformers: int, mode: str, chunk_size: int, gradient_mode: str):
                     chunk, positions=positions[first:last], strict=True
                 )
             )
+
         forward_seconds = time.perf_counter() - started
         rss_after_forward = current_rss_mb()
         energy = torch.cat(
@@ -298,6 +301,7 @@ def main():
         torch.set_num_interop_threads(1)
     except RuntimeError:
         pass
+
     report = run(
         args.nconformers,
         args.mode,

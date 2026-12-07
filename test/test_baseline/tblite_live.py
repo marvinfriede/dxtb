@@ -325,6 +325,7 @@ def evaluate_dxtb_reference(
     }
     if res.charges.dipole is not None:
         out["atomic_dipoles"] = res.charges.dipole.detach()
+
     if res.charges.quadrupole is not None:
         out["atomic_quadrupoles"] = res.charges.quadrupole.detach()
 
@@ -376,6 +377,7 @@ def assert_tblite_agrees(
     for key in keys:
         if key not in computed:
             continue
+
         val = computed[key]
         if isinstance(val, torch.Tensor):
             new_dict[key] = val.detach().cpu().numpy().astype(np.float64)
@@ -403,5 +405,7 @@ def assert_tblite_agrees(
                     f"    tblite[{dev.key}] = "
                     f"{np.array2string(tblite_val, precision=12, suppress_small=False) if tblite_val is not None else '<missing>'}"
                 )
+
         raise AssertionError("\n".join(lines))
+
     return deviations

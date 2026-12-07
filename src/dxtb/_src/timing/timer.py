@@ -157,7 +157,6 @@ class _Timers:
 
             self.elapsed_time += time.perf_counter() - self._start_time
             self._start_time = None
-
             return self.elapsed_time
 
         def is_running(self) -> bool:
@@ -171,6 +170,7 @@ class _Timers:
             """
             if self._start_time is not None and self.elapsed_time == 0.0:
                 return True
+
             return False
 
     timers: dict[str, _Timer]
@@ -341,7 +341,6 @@ class _Timers:
 
         t = self.timers[uid]
         elapsed_time = t.stop()
-
         return elapsed_time
 
     def stop_all(self) -> None:
@@ -472,7 +471,6 @@ class _Timers:
             f"'{label}': {timer.elapsed_time:.3f}s"
             for label, timer in self.timers.items()
         )
-
         return (
             f"{self.__class__.__name__}("
             f"label={self.label!r}, "

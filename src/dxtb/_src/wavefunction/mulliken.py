@@ -56,7 +56,6 @@ def get_orbital_populations(
     Tensor
         Orbital populations.
     """
-
     return torch.diagonal(density @ overlap, dim1=-2, dim2=-1)
 
 
@@ -82,7 +81,6 @@ def get_shell_populations(
     Tensor
         Shell populations.
     """
-
     return indexhelper.reduce_orbital_to_shell(
         get_orbital_populations(overlap, density)
     )
@@ -110,7 +108,6 @@ def get_atomic_populations(
     Tensor
         Atom populations.
     """
-
     return indexhelper.reduce_shell_to_atom(
         get_shell_populations(overlap, density, indexhelper)
     )
@@ -142,7 +139,6 @@ def get_mulliken_shell_charges(
     Tensor
         Shell-resolved Mulliken partial charges.
     """
-
     return n0 - get_shell_populations(overlap, density, indexhelper)
 
 
@@ -171,5 +167,4 @@ def get_mulliken_atomic_charges(
     Tensor
         Atom-resolved Mulliken partial charges.
     """
-
     return n0 - get_atomic_populations(overlap, density, indexhelper)

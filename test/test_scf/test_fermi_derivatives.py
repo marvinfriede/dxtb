@@ -87,6 +87,7 @@ def _setup(
     }
     if steps is not None:
         opts["fermi_diff_order"] = 2**steps - 1
+
     numbers_ = torch.tensor(numbers, device=DEVICE)
 
     def energy(pos: Tensor) -> Tensor:
@@ -115,7 +116,9 @@ def _forces_reference(name: str, ktemp: float) -> Tensor:
                 d = torch.zeros_like(pos)
                 d[i, j] = STEP
                 ref[i, j] = (energy(pos + d) - energy(pos - d)) / (2 * STEP)
+
         _REFERENCES[key] = ref
+
     return _REFERENCES[key]
 
 
@@ -136,7 +139,9 @@ def _hessian_reference(name: str, ktemp: float) -> Tensor:
             gp = _gradient(energy, (pos + d).requires_grad_())
             gm = _gradient(energy, (pos - d).requires_grad_())
             ref[i] = ((gp - gm) / (2 * STEP)).flatten()
+
         _REFERENCES[key] = ref
+
     return _REFERENCES[key]
 
 

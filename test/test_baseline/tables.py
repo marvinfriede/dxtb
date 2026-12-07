@@ -42,10 +42,12 @@ def _load(name: str) -> dict:
 def _summary(results: list[dict]) -> str:
     if not results:
         return "–"
+
     c = Counter(r["status"] for r in results)
     if len(c) == 1:
         (status,) = c
         return SYMBOL[status]
+
     return " ".join(f"{SYMBOL[s]}{n}" for s, n in sorted(c.items()))
 
 
@@ -57,6 +59,7 @@ def matrix_tables() -> str:
         c = cells.get(cid)
         if c is None:
             continue
+
         by[(c.quantity, c.path, c.input)].append((c, res))
 
     paths = ("autograd", "functorch", "forward", "numerical")
@@ -75,14 +78,19 @@ def matrix_tables() -> str:
         for q, (order, qpaths, inputs) in mx.QUANTITIES.items():
             if inp not in inputs:
                 continue
+
             row = [q, str(order)]
             for p in paths:
                 if p not in qpaths:
                     row.append("n/a")
                     continue
+
                 row.append(_summary([r for _, r in by[(q, p, inp)]]))
+
             lines.append("| " + " | ".join(row) + " |")
+
         lines.append("")
+
     return "\n".join(lines)
 
 
@@ -95,7 +103,9 @@ def matrix_by_setting() -> str:
         c = cells.get(cid)
         if c is None or c.input != "single":
             continue
+
         count[(c.method, c.driver, c.scf)][res["status"]] += 1
+
     lines = [
         "| method | driver | SCF mode | ✓ | ✗ | E | NaN |",
         "| --- | --- | --- | --- | --- | --- | --- |",
@@ -105,6 +115,7 @@ def matrix_by_setting() -> str:
             f"| {m} | {d} | {s} | {c['pass']} | {c['fail']} | {c['error']} "
             f"| {c['nonfinite']} |"
         )
+
     return "\n".join(lines)
 
 
@@ -116,6 +127,7 @@ def matrix_failures() -> str:
     for cid, res in data.items():
         if res["status"] == "pass":
             continue
+
         msg = res["message"] or (
             f"wrong value (max_abs={res['max_abs']:.1e})"
             if res.get("max_abs") is not None
@@ -124,6 +136,7 @@ def matrix_failures() -> str:
         key = (res["status"], msg.split(" [")[0][:110])
         msgs[key] += 1
         example.setdefault(key, cid)
+
     lines = [
         "| cells | status | message | example cell |",
         "| --- | --- | --- | --- |",
@@ -132,6 +145,7 @@ def matrix_failures() -> str:
         lines.append(
             f"| {n} | {status} | {msg.replace('|', '/')} | `{example[(status, msg)]}` |"
         )
+
     return "\n".join(lines)
 
 
@@ -144,6 +158,7 @@ def matrix_cost() -> str:
             r = data.get(cid)
             if r is None:
                 continue
+
             rows.append(
                 f"| {q} | {p} | {SYMBOL[r['status']]} | "
                 + (
@@ -153,6 +168,7 @@ def matrix_cost() -> str:
                 )
                 + f" | {r['seconds']:.1f} | {r.get('peak_rss_mb') or 0:.0f} |"
             )
+
     head = [
         "GFN2, PyTorch driver, unrolled SCF, water:",
         "",
@@ -173,17 +189,21 @@ def component_table() -> str:
         for c in CHECKS:
             r = data.get(f"{t}:{c}")
             row.append(SYMBOL[r["status"]] if r else "–")
+
         lines.append("| " + " | ".join(row) + " |")
+
     lines += ["", "Messages of the checks that do not pass:", ""]
     msgs = defaultdict(list)
     for key, r in data.items():
         if r["status"] != "pass":
             msgs[r["message"].split(" [")[0][:150]].append(key)
+
     for msg, keys in sorted(msgs.items(), key=lambda x: -len(x[1])):
         lines.append(
             f"- {msg.replace('|', '/')}: "
             + ", ".join(f"`{k}`" for k in sorted(keys))
         )
+
     return "\n".join(lines)
 
 
@@ -191,6 +211,7 @@ def transform_table() -> str:
     data = _load("transforms.json")
     if not data:
         return "–"
+
     names = list(next(iter(data.values())))
     lines = [
         "| check | " + " | ".join(data) + " |",
@@ -200,14 +221,17 @@ def transform_table() -> str:
         lines.append(
             f"| {n} | " + " | ".join(data[k][n]["status"] for k in data) + " |"
         )
+
     lines += ["", "Messages:", ""]
     msgs = defaultdict(list)
     for combo, checks in data.items():
         for n, r in checks.items():
             if r["status"] != "works":
                 msgs[r["message"][:180]].append(f"{combo}: {n}")
+
     for msg, where in msgs.items():
         lines.append(f"- {msg.replace('|', '/')} ({'; '.join(where)})")
+
     return "\n".join(lines)
 
 
@@ -215,6 +239,7 @@ def param_table() -> str:
     data = _load("param_coverage.json")
     if not data:
         return "–"
+
     lines = []
     for method, leaves in data.items():
         skipped = leaves.pop("__not_checked__", {}).get("count", 0)
@@ -239,7 +264,9 @@ def param_table() -> str:
                 lines.append(
                     f"| `{k}` | {r['verdict']} | {r['energy_grad']} | {r['forces_grad']} |"
                 )
+
             lines.append("")
+
         nf = sorted(
             k
             for k, r in leaves.items()
@@ -251,6 +278,7 @@ def param_table() -> str:
                 + ", ".join(f"`{k}`" for k in nf),
                 "",
             ]
+
     return "\n".join(lines)
 
 

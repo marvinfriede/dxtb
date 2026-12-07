@@ -96,6 +96,7 @@ def _model(
             device=DEVICE,
             dtype=DTYPE,
         )
+
     config = Config.create(method=method, **(_SETTINGS | settings))
     return Model(par=par, config=config, auto_int_level=False)
 
@@ -251,6 +252,7 @@ def _differentiated_call(
     inputs: tuple[torch.Tensor, ...] = (*positions, field, *field_grads)
     if spin is None:
         inputs = (*inputs, charges)
+
     grads = torch.autograd.grad(
         result.energy.sum(),
         (*inputs, *params),
@@ -273,6 +275,7 @@ def test_adaptive_matches_static_values_and_derivatives(
     )
     for element in ("O", "H"):
         par.set_differentiable("element", element, "gam")
+
     system = _setup(_model(method, par=par, **settings), H2O)
     trips = _spy_advance_trips(monkeypatch)
 
@@ -299,6 +302,7 @@ def test_adaptive_matches_static_values_and_derivatives(
         if a is not None and b is not None:
             torch.testing.assert_close(a, b, **EXACT)
             nonzero += int(bool(a.abs().max() > 0))
+
     assert nonzero >= 8  # 3 positions, field, 3 field_grads, charges, params
 
 
@@ -314,6 +318,7 @@ def test_adaptive_open_shell_explicit_spin(
         outputs[static] = _differentiated_call(
             system, OH, torch.tensor([1.0, 1.0, 1.0], dtype=DTYPE)
         )
+
     assert trips[0] == system.config.scf.maxiter
     assert 0 < trips[1] < system.config.scf.maxiter
     _assert_same_leaves(outputs[True][0], outputs[False][0])
@@ -406,6 +411,7 @@ def _outcome(
         outcome = ("raised", type(error), str(error))
     else:
         outcome = ("ok", result)
+
     warnings = [(str(w[0]), w[1]) for w in OutputHandler.warnings]
     OutputHandler.clear_warnings()
     return outcome, warnings
@@ -495,6 +501,7 @@ def test_eager_calls_use_the_adaptive_route(
     result = _vmap_singlepoint(calc, positions)
     with torch.no_grad():
         _vmap_singlepoint(calc, positions)
+
     expected_trips = int(result.iterations.max()) - 1
     assert 0 < expected_trips < 60
     assert trips == [expected_trips, expected_trips]
@@ -517,10 +524,13 @@ def test_transforms_use_the_static_schedule(
     def apply_transform() -> torch.Tensor:
         if transform == "jacrev":
             return torch.func.jacrev(energy)(base)
+
         if transform == "jacfwd":
             return torch.func.jacfwd(energy)(base)
+
         if transform == "jvp":
             return torch.func.jvp(energy, (base,), (torch.ones_like(base),))[1]
+
         return torch.func.vmap(energy)(torch.stack([base, base + 0.01]))
 
     trips = _spy_advance_trips(monkeypatch)
@@ -552,6 +562,7 @@ def test_transforms_use_the_static_schedule(
         reference = (
             gradient.sum() if transform == "jvp" else gradient
         ).detach()
+
     torch.testing.assert_close(
         value, reference, rtol=TOL["rtol"], atol=TOL["atol"]
     )
@@ -576,6 +587,7 @@ def test_compiling_requires_the_static_schedule(
     with monkeypatch.context() as m:
         m.setattr(tensors_mod, "is_compiling", always_compiling)
         compiled = _vmap_singlepoint(calc, positions)
+
     assert trips == [maxiter]
     _assert_same_leaves(compiled, early)
 
@@ -600,6 +612,7 @@ def test_forward_mode_dual_tensors_match_static_schedule(
             tangent = fwAD.unpack_dual(energy).tangent
             assert tangent is not None
             tangent_out[static] = tangent.clone()
+
     assert trips[0] == 45
     assert 0 < trips[1] < 45
     assert float(tangent_out[False].abs().max()) > 0.0
@@ -658,10 +671,12 @@ def _snapshot_batched_state(state: object) -> dict[str, torch.Tensor]:
     for path, leaf in tree_leaves_with_path(state):
         if not isinstance(leaf, torch.Tensor) or not ft.is_batchedtensor(leaf):
             continue
+
         raw = unwrap_functorch_tensor(leaf, allow_vmap=True)
         assert raw is not None
         with disable_functorch():
             captured[keystr(path)] = raw.detach().clone()
+
     return captured
 
 
@@ -701,6 +716,7 @@ def test_unequal_lane_iterations_match_and_freeze(
     _assert_same_leaves(static, adaptive)
     for a, b in zip(static_gradient, adaptive_gradient):
         torch.testing.assert_close(a, b, **EXACT)
+
     assert static.iterations.tolist() == iterations
     assert static.converged.tolist() == adaptive.converged.tolist()
 
@@ -718,6 +734,7 @@ def test_unequal_lane_iterations_match_and_freeze(
                     msg=path,
                     **EXACT,
                 )
+
     first, last = min(iterations) - 1, max(iterations) - 1
     late = iterations.index(max(iterations))
     assert any(

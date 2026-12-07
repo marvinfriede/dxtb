@@ -61,6 +61,7 @@ def _read_rss_hwm_mb() -> tuple[float, float]:
                 rss_kb = float(line.split()[1])
             elif line.startswith("VmHWM:"):
                 hwm_kb = float(line.split()[1])
+
     return rss_kb / 1024.0, hwm_kb / 1024.0
 
 

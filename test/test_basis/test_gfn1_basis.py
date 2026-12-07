@@ -195,6 +195,7 @@ def test_unaffected_shells_retain_stewart() -> None:
             for l in range(0, n):
                 if ng == 6 and n in (4, 5) and l in (0, 1):
                     continue
+
                 a_gfn1, c_gfn1 = slater_to_gauss(
                     ng, n, l, zeta, norm=True, sto="gfn1"
                 )
@@ -287,6 +288,7 @@ def test_basis_construction_and_export() -> None:
     pt_setup = pytorch_setup(b_gfn1)
     for a_ref, a_pt in zip(exp_ref.alphas, pt_setup.alphas):
         torch.testing.assert_close(a_ref, a_pt, atol=0.0, rtol=0.0)
+
     for c_ref, c_pt in zip(exp_ref.coeffs, pt_setup.coeffs):
         torch.testing.assert_close(c_ref, c_pt, atol=0.0, rtol=0.0)
 
@@ -295,6 +297,7 @@ def test_basis_construction_and_export() -> None:
         lc_setup = libcint_setup(numbers, b_gfn1)
         for a_ref, a_lc in zip(exp_ref.alphas, lc_setup.alphas):
             torch.testing.assert_close(a_ref.cpu(), a_lc, atol=0.0, rtol=0.0)
+
         for c_ref, c_lc in zip(exp_ref.coeffs, lc_setup.coeffs):
             torch.testing.assert_close(c_ref.cpu(), c_lc, atol=0.0, rtol=0.0)
 

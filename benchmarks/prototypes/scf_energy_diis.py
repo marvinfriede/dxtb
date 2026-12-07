@@ -73,6 +73,7 @@ class ResearchDIISConverger:
             raise NotImplementedError(
                 "The fixed-occupation EDIIS research objective does not support active smearing."
             )
+
         density = physical_state.map_result.spectral.density.detach()
         energy = electronic_energy_from_density(density, problem.inputs).sum()
         fock = context.proposal_x.detach()
@@ -84,6 +85,7 @@ class ResearchDIISConverger:
                 (energy, *converger_state.energies)[: self.capacity],
                 (fock, *converger_state.focks)[: self.capacity],
             )
+
         densities, energies, focks = histories
 
         if len(densities) == 1:
@@ -245,16 +247,19 @@ def _minimize_coefficients(
         failures += int(not result.success)
         if not result.success or not np.isfinite(result.x).all():
             continue
+
         values = np.clip(result.x, 0.0, 1.0)
         if not np.isfinite(values.sum()) or values.sum() <= 0.0:
             failures += 1
             continue
+
         values /= values.sum()
         objective_value = counted_objective(values)[0]
         if np.isfinite(objective_value):
             candidates.append((objective_value, values))
         else:
             failures += 1
+
     used_vertex = False
     vertex_energy = float(torch.min(energy_stack))
     if not candidates or (
@@ -265,6 +270,7 @@ def _minimize_coefficients(
         used_vertex = True
     else:
         _, best = min(candidates, key=lambda item: item[0])
+
     optimizer_seconds = time.perf_counter() - optimizer_started
     return torch.as_tensor(best, dtype=density_stack.dtype), {
         "optimizer_evaluations": evaluation_count,

@@ -52,11 +52,13 @@ def normalize_qmodel(qmod: str) -> str:
     qkey = qmod.lower().strip()
     if qkey == "eeq2019":
         return "eeq"
+
     if qkey in ("eeqbc", "eeqbc2025"):
         raise NotImplementedError(
             f"Charge model '{qmod}' is not supported in this release "
             "because the upstream model is not finalized."
         )
+
     return qkey
 
 
@@ -101,6 +103,7 @@ def get_charges(
     qkey = normalize_qmodel(qmod)
     if qkey in ("gfn2", "gxtb"):
         raise ValueError("This dispersion model requires external charges")
+
     if qkey != "eeq":
         raise ValueError(f"Unknown charge model '{qmod}'.")
 
@@ -111,7 +114,6 @@ def get_charges(
         f"Structure contains unsupported element for '{qkey}' charge model "
         f"(valid range: 1..{MAX_ELEM_EEQ}).",
     )
-
     return get_eeq_charges(
         numbers=numbers,
         positions=positions,

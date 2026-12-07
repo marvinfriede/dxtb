@@ -130,6 +130,7 @@ def test_quadrupole_matches_tblite(
     quad = calc.get_quadrupole(positions, field_grad=field_grad)
 
     assert quad.shape == (6,)
+
     # Diagonal elements (xx, yy, zz) agree directly with tblite; off-diagonal
     # elements (yx, zx, zy) differ by 1.5 * Q_ij of the point charges and
     # dipoles, which tblite's analytical expression counts twice.
@@ -149,5 +150,6 @@ def test_quadrupole_matches_tblite(
     assert torch.allclose(
         expected[offdiag] - quad[offdiag], 1.5 * off, atol=1e-7, rtol=0.0
     )
+
     # traceless
     assert abs(float((quad[0] + quad[2] + quad[5]).detach().item())) < 1e-10

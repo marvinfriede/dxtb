@@ -197,6 +197,7 @@ def test_three_way_d4_parity_values_and_gradients() -> None:
     e_native = tad_dftd.dftd4(mol, p_native)
 
     torch.testing.assert_close(e_dxtb, e_native, atol=1e-13, rtol=1e-13)
+
     # Also compare against the independent reference stored in samples.py (for standard GFN2 D4 params)
     gfn2_param = {
         "s6": torch.tensor(1.0, **dd),

@@ -71,6 +71,7 @@ def run(adaptive: bool) -> dict[str, object]:
     for source_file in source_files:
         source_hash.update(source_file.name.encode())
         source_hash.update(source_file.read_bytes())
+
     source_metadata = {
         "source_sha": subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
@@ -104,6 +105,7 @@ def run(adaptive: bool) -> dict[str, object]:
         )
     finally:
         spectral_module.dense_solve = original_dense_solve
+
     preparation_seconds = time.perf_counter() - started
 
     differentiable_positions = positions.detach().requires_grad_(True)

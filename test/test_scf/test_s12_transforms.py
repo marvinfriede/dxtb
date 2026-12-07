@@ -104,6 +104,7 @@ def test_fixed_trip_capability_matrix() -> None:
         CDIISConverger,
     ):
         assert isinstance(cls(), SCFConverger)
+
     assert CDIISConverger.required_variable is SCFVariable.FOCK
 
 

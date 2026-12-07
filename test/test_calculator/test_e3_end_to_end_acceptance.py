@@ -93,6 +93,7 @@ def test_scalar_and_generalized_overlap_matrix_fixed_point_references() -> None:
             x = torch.zeros_like(theta)
             for _ in range(150):
                 x = torch.tanh(0.4 * x + theta)
+
         return x
 
     def scalar_objective(theta: torch.Tensor) -> torch.Tensor:
@@ -138,8 +139,10 @@ def test_scalar_and_generalized_overlap_matrix_fixed_point_references() -> None:
     s2 = 1.0 - x_star**2
     denom = 1.0 - 0.4 * s2
     dx = s2 / denom
+
     # d/du(sech^2 u) = -2 x* s2, du = 0.4 dx + 1 = 1 / denom
     d2x = (-2.0 * x_star * s2) / (denom**3)
+
     # Objective f = x^2 + 0.5 * theta * x
     exact_1 = 2.0 * x_star * dx + 0.5 * x_star + 0.5 * theta0.detach() * dx
     exact_2 = 2.0 * (dx**2 + x_star * d2x) + dx + 0.5 * theta0.detach() * d2x
@@ -154,10 +157,12 @@ def test_scalar_and_generalized_overlap_matrix_fixed_point_references() -> None:
         torch.testing.assert_close(
             candidate, exact_1, atol=1.0e-11, rtol=1.0e-11
         )
+
     for candidate in (hess_fwd_rev, hess_rev_rev, jvp_2):
         torch.testing.assert_close(
             candidate, exact_2, atol=1.0e-10, rtol=1.0e-10
         )
+
     torch.testing.assert_close(jvp_3, fd_3, atol=1.0e-8, rtol=1.0e-8)
 
     batch_thetas = torch.tensor([0.1, 0.25, -0.2], **_DD)
@@ -201,10 +206,12 @@ def test_scalar_and_generalized_overlap_matrix_fixed_point_references() -> None:
             + 0.3 * torch.diag(state) @ overlap
             + 0.3 * overlap @ torch.diag(state)
         )
+
         # Orthonormalize via S^{-1/2}
         evals_s, evecs_s = torch.linalg.eigh(overlap)
         sinv_sqrt = (evecs_s * evals_s.rsqrt().unsqueeze(-2)) @ evecs_s.T
         f_orth = sinv_sqrt @ fock @ sinv_sqrt
+
         # Smooth Fermi projector at finite temperature around mu = 0.0
         evals, evecs = torch.linalg.eigh(f_orth)
         occ = 2.0 * torch.sigmoid(-evals / 0.2)
@@ -218,6 +225,7 @@ def test_scalar_and_generalized_overlap_matrix_fixed_point_references() -> None:
             x = theta.new_tensor([1.0, 1.0])
             for _ in range(200):
                 x = matrix_step(x, theta)
+
         return x
 
     def matrix_energy(theta: torch.Tensor) -> torch.Tensor:
@@ -281,6 +289,7 @@ def test_charged_and_openshell_systems_transform_matrix(method: object) -> None:
     tangent = torch.tensor([[0.0, 0.0, -0.5], [0.0, 0.0, 0.5]], **_DD)
 
     res0 = sys_charged.singlepoint(pos0, chrg=-1.0)
+
     # Generalized overlap S != I check
     eye = torch.eye(res0.overlap.shape[-1], **_DD)
     assert not torch.allclose(res0.overlap, eye)
@@ -333,6 +342,7 @@ def test_charged_and_openshell_systems_transform_matrix(method: object) -> None:
     # 2. Open-shell OH radical (spin = 1.0, finite temperature = 300 K)
     _, _, sys_open = _build_system(method, (8, 1), maxiter=2, temperature=300.0)
     res_open = sys_open.singlepoint(pos0, chrg=0.0, spin=1.0)
+
     # 7 valence electrons -> fractional / open-shell occupation
     torch.testing.assert_close(
         res_open.occupation.sum(),
@@ -401,6 +411,7 @@ def test_exact_and_near_degenerate_h3_plus_derivatives(method: object) -> None:
 
     res_exact = system.singlepoint(exact_d3h, chrg=1.0)
     res_near = system.singlepoint(near_d3h, chrg=1.0)
+
     # E' symmetry orbitals are degenerate in exact D3h and split in perturbed D3h
     exact_min_gap = float(torch.diff(res_exact.emo).abs().min())
     near_min_gap = float(torch.diff(res_near.emo).abs().min())
@@ -462,6 +473,7 @@ def test_field_fieldgrad_parameter_and_mixed_derivatives() -> None:
         [[0.0, 0.0, -0.72], [-1.43, 0.0, 0.36], [1.43, 0.0, 0.36]], **_DD
     )
     field0 = torch.tensor([0.002, -0.001, 0.003], **_DD)
+
     # Traceless symmetric electric field gradient (3, 3)
     field_grad0 = torch.tensor(
         [

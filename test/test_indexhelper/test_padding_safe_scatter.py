@@ -371,6 +371,7 @@ def _devices() -> list[torch.device]:
     devices = [torch.device("cpu")]
     if torch.cuda.is_available():
         devices.append(torch.device("cuda", torch.cuda.current_device()))
+
     return devices
 
 
@@ -408,6 +409,7 @@ def test_indexhelper_node_transforms_vmap_jac_and_compile(
     assert bool((ihelp_h2.orbitals_to_shell == -999).any())
     assert bool((ihelp_h2.shell_index == -999).any())
     assert bool((ihelp_h2.orbital_index == -999).any())
+
     # Also exercise -1 sentinel alongside -999 in shells_to_atom and orbitals_to_shell
     ihelp_h2.shells_to_atom[-1] = -1
     ihelp_h2.orbitals_to_shell[-1] = -1
@@ -454,6 +456,7 @@ def test_indexhelper_node_transforms_vmap_jac_and_compile(
     expected_1 = kernel(ihelp_h2, orb_batch[1])
     torch.testing.assert_close(vmapped_out[0], expected_0)
     torch.testing.assert_close(vmapped_out[1], expected_1)
+
     # Padded atoms in H2 must be strictly zero
     torch.testing.assert_close(
         vmapped_out[1, invalid_atom_mask_1],
@@ -464,6 +467,7 @@ def test_indexhelper_node_transforms_vmap_jac_and_compile(
     j_rev_1 = jacrev(lambda x: kernel(ihelp_h2, x))(orb_batch[1])
     j_fwd_1 = jacfwd(lambda x: kernel(ihelp_h2, x))(orb_batch[1])
     torch.testing.assert_close(j_rev_1, j_fwd_1)
+
     # Padded orbitals and padded atoms in H2 must have zero derivatives
     torch.testing.assert_close(
         j_rev_1[:, invalid_orb_mask_1],

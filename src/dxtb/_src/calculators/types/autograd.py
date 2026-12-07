@@ -54,6 +54,7 @@ def _require_field_grad(field_grad: Any) -> None:
         raise RuntimeError(
             "An electric field gradient is required; pass field_grad=."
         )
+
     if not isinstance(field_grad, Tensor):
         raise TypeError(
             f"field_grad must be a Tensor or None, not {type(field_grad).__name__}."
@@ -89,6 +90,7 @@ class AutogradCalculator(EnergyCalculator):
         old = timer.cuda_sync
         if kw and "cuda_sync_in_scf" in kw:
             timer.cuda_sync = bool(kw["cuda_sync_in_scf"])
+
         keep_grad = (graph and torch.is_grad_enabled()) or has_functorch_ad()
         ctx = contextlib.nullcontext() if keep_grad else torch.no_grad()
         try:
@@ -99,6 +101,7 @@ class AutogradCalculator(EnergyCalculator):
                 )
         finally:
             timer.cuda_sync = old
+
         self._ncalcs += 1
         return out
 
@@ -220,6 +223,7 @@ class AutogradCalculator(EnergyCalculator):
             graph=bool(create_graph),
             kw=kwargs,
         )
+
         # reshape (..., nat, 3, nat, 3) to (..., nat*3, nat*3) when requested
         dof = 3 * int(self.numbers.shape[-1])
         return h.reshape(*h.shape[:-4], dof, dof) if matrix else h
@@ -645,6 +649,7 @@ class AutogradCalculator(EnergyCalculator):
             "project_translational": project_translational,
             "project_rotational": project_rotational,
         }
+
         # run vibrational analysis first
         vr = self.vibration(
             positions,
@@ -655,6 +660,7 @@ class AutogradCalculator(EnergyCalculator):
             **pkw,
             **kwargs,
         )
+
         # calculate nuclear dipole derivative dmu/dR: (..., 3, nat, 3)
         dmu = self.dipole_deriv(
             positions,
@@ -717,6 +723,7 @@ class AutogradCalculator(EnergyCalculator):
             "project_translational": project_translational,
             "project_rotational": project_rotational,
         }
+
         # run vibrational analysis first
         vr = self.vibration(
             positions,
@@ -727,6 +734,7 @@ class AutogradCalculator(EnergyCalculator):
             **pkw,
             **kwargs,
         )
+
         # d(..., 3, 3) / d(..., nat, 3) -> (..., 3, 3, nat, 3)
         da = self.pol_deriv(
             positions,

@@ -45,10 +45,12 @@ def test_tblite_spin_uhf_alias_normalization(
     assert _resolve_uhf(None, None) is None
     with pytest.raises(ValueError, match="Conflicting"):
         _resolve_uhf(1, 2)
+
     with pytest.raises(
         ValueError, match="integer number of unpaired electrons"
     ):
         _resolve_uhf(None, 0.5)
+
     with pytest.raises(ValueError, match="non-negative"):
         _resolve_uhf(None, -1)
 
@@ -59,10 +61,12 @@ def test_tblite_spin_uhf_alias_normalization(
     assert Structure(nums, pos, uhf=None, spin=None).uhf is None
     with pytest.raises(ValueError, match="Conflicting"):
         Structure(nums, pos, uhf=1, spin=2)
+
     with pytest.raises(
         ValueError, match="integer number of unpaired electrons"
     ):
         Structure(nums, pos, spin=1.5)
+
     with pytest.raises(ValueError, match="non-negative"):
         Structure(nums, pos, spin=-2)
 
@@ -78,10 +82,12 @@ def test_tblite_spin_uhf_alias_normalization(
     assert base.replace(spin=None).uhf is None
     with pytest.raises(ValueError, match="Conflicting"):
         base.replace(uhf=1, spin=2)
+
     with pytest.raises(
         ValueError, match="integer number of unpaired electrons"
     ):
         base.replace(uhf=None, spin=0.25)
+
     with pytest.raises(ValueError, match="non-negative"):
         base.replace(uhf=-1, spin=None)
 
@@ -105,10 +111,12 @@ def test_tblite_spin_uhf_alias_normalization(
     assert _coerce_structure(obj_none_spin1, uhf=None, spin=None).uhf == 1
     with pytest.raises(ValueError, match="Conflicting"):
         _coerce_structure(obj_conflict)
+
     with pytest.raises(
         ValueError, match="integer number of unpaired electrons"
     ):
         _coerce_structure(obj_frac)
+
     with pytest.raises(ValueError, match="non-negative"):
         _coerce_structure(obj_neg)
 
@@ -120,20 +128,28 @@ def test_tblite_spin_uhf_alias_normalization(
             nat = int(nums.shape[0])
             if key == "energy":
                 return -10.0
+
             if key == "energies":
                 return np.zeros(nat, dtype=np.float64)
+
             if key == "gradient":
                 return np.zeros((nat, 3), dtype=np.float64)
+
             if key == "charges":
                 return np.zeros(nat, dtype=np.float64)
+
             if key == "dipole":
                 return np.zeros(3, dtype=np.float64)
+
             if key == "quadrupole":
                 return np.zeros(6, dtype=np.float64)
+
             if key in ("orbital-energies", "orbital-occupations"):
                 return np.zeros(4, dtype=np.float64)
+
             if key == "density-matrix":
                 return np.zeros((4, 4), dtype=np.float64)
+
             raise KeyError(key)
 
     class _StubCalculator:
@@ -191,14 +207,17 @@ def test_tblite_spin_uhf_alias_normalization(
         tblite_singlepoint(
             {"numbers": nums, "positions": pos, "uhf": 1, "spin": 2}
         )
+
     with pytest.raises(ValueError, match="Conflicting"):
         tblite_singlepoint({"numbers": nums, "positions": pos}, uhf=1, spin=2)
+
     with pytest.raises(
         ValueError, match="integer number of unpaired electrons"
     ):
         tblite_singlepoint(
             {"numbers": nums, "positions": pos, "uhf": None, "spin": 0.5}
         )
+
     with pytest.raises(ValueError, match="non-negative"):
         tblite_singlepoint(
             {"numbers": nums, "positions": pos, "uhf": -1, "spin": None}

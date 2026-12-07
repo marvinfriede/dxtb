@@ -289,6 +289,7 @@ def test_grad_pos_tblite(dtype: torch.dtype) -> None:
 
     if pos.grad is None:
         assert False
+
     grad_backward = pos.grad.clone()
 
     torch.testing.assert_close(

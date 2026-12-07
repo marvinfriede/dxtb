@@ -116,6 +116,7 @@ def _lane_inputs(case: str):
         base = mols[name]["positions"].to(DTYPE)
         noise = 0.03 * torch.randn(base.shape, generator=generator, dtype=DTYPE)
         lanes.append((name, mols[name]["numbers"], base + noise))
+
     return lanes
 
 
@@ -160,6 +161,7 @@ def run(case: str, strategy: str, repeats: int) -> dict[str, object]:
         start = time.perf_counter()
         with torch.no_grad():
             result = calc.singlepoint(positions)
+
         total = time.perf_counter() - start
         phases = dict(_TIMES)
         top = ("integrals", "scf_prep", "scf_solve", "split", "pack")
@@ -172,6 +174,7 @@ def run(case: str, strategy: str, repeats: int) -> dict[str, object]:
                 "iterations": result.iterations.tolist(),
             }
         )
+
     best = min(runs, key=lambda entry: entry["total_s"])
     return {
         "case": case,
@@ -192,7 +195,6 @@ def main() -> None:
     parser.add_argument("--mem-gib", type=float, default=8.0)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-
     if args.case is not None:
         print(json.dumps(run(args.case, args.strategy, args.repeats)))
         return
@@ -233,6 +235,7 @@ def main() -> None:
                     {"case": case, "strategy": strategy, "error": reason}
                 )
                 continue
+
             entry = json.loads(out.strip().splitlines()[-1])
             phases = ", ".join(
                 f"{name} {value:.2f}"

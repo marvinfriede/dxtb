@@ -145,7 +145,9 @@ def _fd_hyperpol_from_pol(
             dpol_dk = (p_m2 - 8.0 * p_m1 + 8.0 * p_p1 - p_p2) / (12.0 * step)
         else:
             dpol_dk = (p_p1 - p_m1) / (2.0 * step)
+
         cols.append(dpol_dk)
+
     return torch.stack(cols, dim=-1)
 
 
@@ -347,6 +349,7 @@ def main() -> None:
                 (fd_unr[:, :, 2] - fd_imp[:, :, 2]).abs().max().item()
             ),
         }
+
     report["fd_step_sweep_lih"] = {
         "pol_unrolled_vs_implicit_max_abs": float(
             (pol_sys_unr - pol_calc_imp).abs().max().item()

@@ -150,6 +150,7 @@ class Molecule:
             mu_p = self.dipole(positions, f0 + e)
             mu_m = self.dipole(positions, f0 - e)
             alpha[:, j] = (mu_p - mu_m) / (2 * h)
+
         return alpha
 
     def hessian(self) -> np.ndarray:
@@ -164,6 +165,7 @@ class Molecule:
                 p[a, x] -= 2 * h
                 gm = self.gradient(p)
                 hess[a, x] = (gp - gm) / (2 * h)
+
         # symmetrize: the finite difference error is not symmetric
         flat = hess.reshape(3 * nat, 3 * nat)
         return (0.5 * (flat + flat.T)).reshape(nat, 3, nat, 3)
@@ -177,6 +179,7 @@ class Molecule:
             a_p = self.polarizability(field=e)
             a_m = self.polarizability(field=-e)
             beta[:, :, k] = (a_p - a_m) / (2 * h)
+
         return beta
 
     def dipole_deriv(self) -> np.ndarray:
@@ -191,6 +194,7 @@ class Molecule:
                 p[a, x] -= 2 * h
                 mu_m = self.dipole(p)
                 out[:, a, x] = (mu_p - mu_m) / (2 * h)
+
         return out
 
     def pol_deriv(self) -> np.ndarray:
@@ -205,6 +209,7 @@ class Molecule:
                 p[a, x] -= 2 * h
                 a_m = self.polarizability(p)
                 out[:, :, a, x] = (a_p - a_m) / (2 * h)
+
         return out
 
 
@@ -222,6 +227,7 @@ def _molecules(system: System, method: str) -> list[Molecule]:
     for nums, pos, chrg in zip(numbers, positions, charge):
         nat = int(np.count_nonzero(nums))
         out.append(Molecule(method, nums[:nat], pos[:nat], float(chrg), uhf))
+
     return out
 
 
