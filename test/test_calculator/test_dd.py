@@ -29,11 +29,13 @@ from dxtb import GFN0_XTB, GFN1_XTB, Calculator, labels
 
 
 def test_fail_dtype() -> None:
+    dd = {"dtype": torch.float64}
     numbers = torch.tensor([3, 1])
-    positions = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
-    charge = torch.tensor(0.0)
-    spin = torch.tensor(0.0)
+    positions = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]], **dd)
+    charge = torch.tensor(0.0, **dd)
+    spin = torch.tensor(0.0, **dd)
 
+    # The parametrization, and hence the Calculator, defaults to float64.
     calc = Calculator(numbers, GFN1_XTB, opts={"verbosity": 0})
 
     # same dtype works
@@ -41,13 +43,13 @@ def test_fail_dtype() -> None:
     assert isinstance(e, Tensor)
 
     with pytest.raises(DtypeError):
-        calc.get_energy(positions.type(torch.double), charge, spin)
+        calc.get_energy(positions.type(torch.float), charge, spin)
 
     with pytest.raises(DtypeError):
-        calc.get_energy(positions, charge.type(torch.double), spin)
+        calc.get_energy(positions, charge.type(torch.float), spin)
 
     with pytest.raises(DtypeError):
-        calc.get_energy(positions, charge, spin.type(torch.double))
+        calc.get_energy(positions, charge, spin.type(torch.float))
 
 
 def test_fail_device() -> None:
