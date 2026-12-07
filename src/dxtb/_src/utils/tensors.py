@@ -42,6 +42,7 @@ __all__ = [
     "has_batched_jvp",
     "has_functorch_ad",
     "has_functorch_interpreter",
+    "inputs_are_functorch_wrapped",
     "inputs_track_derivatives",
     "is_batched",
     "normalize_device",
@@ -154,6 +155,23 @@ def inputs_track_derivatives(inputs: Any) -> bool:
     """Return ``True`` if any floating tensor leaf of ``inputs`` tracks AD."""
     return any(
         isinstance(leaf, Tensor) and tracks_derivatives(leaf)
+        for leaf in tree_leaves(inputs)
+    )
+
+
+def inputs_are_functorch_wrapped(inputs: Any) -> bool:
+    """
+    Return ``True`` if any tensor leaf of ``inputs`` is a ``torch.func``
+    wrapper.
+
+    Besides ``vmap`` batching, ``torch.func.grad`` wraps every tensor of
+    every argument at its level, also those it does not differentiate.
+    Such a wrapper does not track derivatives, but it is only valid while
+    its transform level is active.
+    """
+    is_wrapped = torch._C._functorch.is_functorch_wrapped_tensor
+    return any(
+        isinstance(leaf, Tensor) and is_wrapped(leaf)
         for leaf in tree_leaves(inputs)
     )
 

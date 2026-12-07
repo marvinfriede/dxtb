@@ -57,6 +57,7 @@ from dxtb._src.constants import labels
 from dxtb._src.utils.tensors import (
     has_batched_jvp,
     has_functorch_interpreter,
+    inputs_are_functorch_wrapped,
     inputs_track_derivatives,
     is_batched,
     tracks_derivatives,
@@ -632,9 +633,12 @@ def _eval_pair_local(
 
     - ``torch.compile`` traces the call;
     - no multi-tangent forward-mode transform (``jacfwd``) is active;
-    - ``vmap`` batches the primitive data ``pg`` or the pair plan ``grp``,
-      or ``pg`` tracks derivatives (e.g., parameter gradients): the
-      Function's AD and ``vmap`` rules only see ``vec`` as an input;
+    - a transform wraps the primitive data ``pg`` or the pair plan ``grp``
+      (``vmap`` batching, or ``torch.func.grad`` taken with the System as
+      an argument), or ``pg`` tracks derivatives (e.g., parameter
+      gradients): the Function's AD and ``vmap`` rules only see ``vec`` as
+      an input, and its forward runs below all transform levels, where a
+      wrapper captured in ``fn`` is no longer valid;
     - ``vec`` does not track derivatives (nothing to compress).
 
     Parameters
@@ -656,8 +660,7 @@ def _eval_pair_local(
     if (
         is_compiling()
         or not has_batched_jvp()
-        or is_batched(pg.mu)
-        or (grp is not None and is_batched(grp.atom_b))
+        or inputs_are_functorch_wrapped((pg, grp))
         or inputs_track_derivatives(pg)
         or not tracks_derivatives(vec)
     ):

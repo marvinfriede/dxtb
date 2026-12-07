@@ -352,6 +352,38 @@ def test_pair_local_activation_gating() -> None:
         assert calls > 0
 
 
+def test_pair_local_bypassed_for_setup_wrapped_by_grad() -> None:
+    """
+    ``grad`` wraps every tensor of every argument, so a setup passed as an
+    argument must bypass ``_PairLocal``: its forward runs below all transform
+    levels, where a wrapper captured in ``fn`` is invalid.
+    """
+    dd: DD = {"dtype": torch.double, "device": DEVICE}
+    sample = samples["H2O"]
+    numbers = sample["numbers"].to(DEVICE)
+    positions = sample["positions"].to(**dd)
+
+    setup = _make_setup(
+        numbers, labels.INTDRIVER_PYTORCH, labels.INTLEVEL_QUADRUPOLE, dd
+    )
+    assert setup.pytorch is not None
+    pt_setup = setup.pytorch
+    weights = _make_moments_weights(pt_setup, positions, dd)
+
+    def grad_setup_arg(pos: Tensor) -> Tensor:
+        return grad(_moments_objective)(pos, pt_setup, weights)
+
+    obj = functools.partial(
+        _moments_objective, pt_setup=pt_setup, weights=weights
+    )
+    torch.testing.assert_close(
+        jacfwd(grad_setup_arg)(positions),
+        jacfwd(grad(obj))(positions),
+        atol=1e-12,
+        rtol=1e-12,
+    )
+
+
 def test_pair_local_all_ad_modes_parity_against_unwrapped() -> None:
     """Pair-local pure-AD wrapper matches unwrapped fn(vec) across all AD modes."""
     dd: DD = {"dtype": torch.double, "device": DEVICE}
